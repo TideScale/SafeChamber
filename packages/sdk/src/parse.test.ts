@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 
 import { OPENCHAMBER_SDK_API_VERSION } from './api-version.ts';
-import { GUEST_PROVIDER_LOGOS_MAX, clampStatusSectionHeight, hasGuestPage, requestedGuestCapabilities, toPublicNotifications, toPublicQuota, toPublicSessionEvents, toPublicSourceControl, resolveAttachEntry, resolvePageEntry, resolveStatusSectionEntry, resolveStatusSectionSource, resolveAttachMode, resolveIntegrationApi, toPublicIntegration, type OpenChamberContributes, isOpenCodeProviderId, isTrackerUrlTemplate, toPublicTracker } from './manifest.ts';
+import { GUEST_PROVIDER_LOGOS_MAX, GUEST_TONES, GUEST_TOOL_CARD_FIELDS_MAX, GUEST_TOOL_CARD_TONES_MAX, GUEST_TOOL_CARD_TONE_KEY_MAX, GUEST_TOOL_TEMPLATE_MAX, guestToolLinkSettingIds, clampStatusSectionHeight, hasGuestPage, requestedGuestCapabilities, toPublicNotifications, toPublicQuota, toPublicSessionEvents, toPublicSourceControl, resolveAttachEntry, resolvePageEntry, resolvePageMobile, resolveStatusSectionEntry, resolveStatusSectionSource, resolveAttachMode, resolveIntegrationApi, toPublicIntegration, type OpenChamberContributes, isOpenCodeProviderId, isTrackerUrlTemplate, toPublicTracker } from './manifest.ts';
 import type { JsonValue } from './contract.ts';
 import type { LinksContribution } from './manifest.ts';
 import { parseManifest, parseManifestJson } from './parse.ts';
+import { WAIT_CHECK_INTERVAL_DEFAULT, toPublicWaits } from './waits.ts';
 
 const validBlock = {
   apiVersion: OPENCHAMBER_SDK_API_VERSION,
@@ -942,6 +943,196 @@ describe('contributes.tools', () => {
   });
 });
 
+describe('contributes.tools card', () => {
+  const integration = {
+    name: 'Tracker',
+    description: 'Issues from a tracker',
+    token: { scheme: 'bearer' as const, apiOrigin: 'https://api.tracker.example' },
+    settings: [{ id: 'site', label: 'Site' }, { id: 'api-key', label: 'API key', secret: true as const }],
+  };
+  const withCard = (card: JsonValue, extra: { [key: string]: JsonValue } = {}) => parseManifest({
+    apiVersion: 1,
+    contributes: { panel: validBlock.contributes.panel, tools: [{ match: 'tracker_issue', output: 'card', card }], ...extra },
+  });
+  const message = (result: ReturnType<typeof parseManifest>): string => (result.ok ? 'ok' : `${result.code}: ${result.message}`);
+
+  test('reads a card with every part, at each bound', () => {
+    const card = {
+      label: '{output.key} · {output.fields.issuetype.name}',
+      title: `{output.fields.summary}${'t'.repeat(GUEST_TOOL_TEMPLATE_MAX - '{output.fields.summary}'.length)}`,
+      status: {
+        value: '{output.fields.status.name}',
+        tones: Object.fromEntries(new Array(GUEST_TOOL_CARD_TONES_MAX).fill(null).map((_, index) => [
+          index === 0 ? 's'.repeat(GUEST_TOOL_CARD_TONE_KEY_MAX) : `Status ${index}`, GUEST_TONES[index % GUEST_TONES.length],
+        ])),
+      },
+      fields: new Array(GUEST_TOOL_CARD_FIELDS_MAX).fill(null).map((_, index) => ({ label: `Field ${index}`, value: `{output.fields.${index}}` })),
+      link: { label: 'Open in tracker', url: '{output.url}' },
+    };
+    const result = withCard(card);
+    expect(message(result)).toBe('ok');
+    if (result.ok) expect(result.manifest.contributes.tools?.[0]?.card).toEqual(card);
+  });
+
+  test('one part is a card, and a link alone is not', () => {
+    for (const card of [{ label: '{output.key}' }, { title: '{output}' }, { status: { value: '{output.state}' } }, { fields: [{ label: 'Owner', value: '{output.owner}' }] }]) {
+      expect(message(withCard(card))).toBe('ok');
+    }
+    expect(withCard({ link: { label: 'Open', url: '{output.url}' } })).toMatchObject({
+      ok: false, code: 'invalid-tools', message: 'contributes.tools[0].card: needs label, title, status or fields; a link alone is not a card.',
+    });
+    expect(withCard({})).toMatchObject({ ok: false, code: 'invalid-tools' });
+  });
+
+  test('card and output "card" come together', () => {
+    const withTool = (tool: { [key: string]: JsonValue }) => parseManifest({ apiVersion: 1, contributes: { panel: validBlock.contributes.panel, tools: [{ match: 'x', ...tool }] } });
+    for (const tool of [{ output: 'card' }, { card: { title: '{output.title}' } }, { output: 'table', columns: ['id'], card: { title: '{output.title}' } }]) {
+      expect(withTool(tool)).toMatchObject({
+        ok: false, code: 'invalid-tools', message: 'contributes.tools[0].card: card and output "card" come together: declare both or neither.',
+      });
+    }
+  });
+
+  test('rejects a card outside its shape', () => {
+    const cases: unknown[] = [
+      null,
+      'card',
+      { title: '{output.title}', footer: '{output.footer}' },
+      { title: '' },
+      { title: `{output.t}${'t'.repeat(GUEST_TOOL_TEMPLATE_MAX)}` },
+      { title: 7 },
+      { status: '{output.state}' },
+      { status: { tones: { Done: 'success' } } },
+      { status: { value: '{output.state}', tone: 'info' } },
+      { status: { value: '{output.state}', tones: { Done: 'green' } } },
+      { status: { value: '{output.state}', tones: { Done: 'accent' } } },
+      { status: { value: '{output.state}', tones: { ['s'.repeat(GUEST_TOOL_CARD_TONE_KEY_MAX + 1)]: 'info' } } },
+      { status: { value: '{output.state}', tones: { '': 'info' } } },
+      { status: { value: '{output.state}', tones: Object.fromEntries(new Array(GUEST_TOOL_CARD_TONES_MAX + 1).fill(null).map((_, index) => [`s${index}`, 'info'])) } },
+      { status: { value: '{output.state}', tones: ['info'] } },
+      { fields: [] },
+      { fields: new Array(GUEST_TOOL_CARD_FIELDS_MAX + 1).fill({ label: 'Owner', value: '{output.owner}' }) },
+      { fields: [{ value: '{output.owner}' }] },
+      { fields: [{ label: 'Owner' }] },
+      { fields: [{ label: 'l'.repeat(41), value: '{output.owner}' }] },
+      { fields: [{ label: 'Owner', value: '{output.owner}', tone: 'info' }] },
+      { title: '{output.title}', link: '{output.url}' },
+      { title: '{output.title}', link: { url: '{output.url}' } },
+      { title: '{output.title}', link: { label: 'Open', url: '{output.url}', target: '_self' } },
+      { title: '{output.title}', link: { label: 'l'.repeat(41), url: '{output.url}' } },
+    ];
+    for (const card of cases) {
+      expect(withCard(card)).toMatchObject({ ok: false, code: 'invalid-tools' });
+    }
+  });
+
+  test('a card template reads the output and nothing else', () => {
+    expect(withCard({ title: 'Issue' })).toMatchObject({
+      ok: false, message: 'contributes.tools[0].card.title: needs at least one {output.path} placeholder.',
+    });
+    expect(withCard({ title: '{output.key} for {input.project}' })).toMatchObject({
+      ok: false, message: "contributes.tools[0].card.title: a card reads the tool's output only: write {output.path} where it says {input.project}.",
+    });
+    for (const card of [
+      { label: '{metadata.key}' },
+      { status: { value: '{output.state} {settings.site}' } },
+      { fields: [{ label: 'Owner', value: '{input.owner}' }] },
+      // Not placeholders, so nothing reads the output.
+      { title: '{output.}' },
+      { title: '{ output.title }' },
+      { title: '{output.a b}' },
+      { title: '{outputs.title}' },
+    ]) {
+      expect(withCard(card)).toMatchObject({ ok: false, code: 'invalid-tools' });
+    }
+  });
+
+  test('a link is one placeholder or an https address written around placeholders', () => {
+    const link = (url: JsonValue, extra?: { [key: string]: JsonValue }) => withCard({ title: '{output.title}', link: { label: 'Open', url } }, extra);
+    for (const url of [
+      '{output.url}',
+      '{output.links.0.href}',
+      'https://tracker.example/browse/{output.key}',
+      'https://tracker.example/{output.project}/issues/{output.number}?from=chat#activity',
+      'https://{output.site}/browse/{output.key}',
+      'https://{output.team}.tracker.example/browse/{output.key}',
+      'https://tracker.{output.region}.example/{output.key}',
+      'https://tracker.example?issue={output.key}',
+    ]) {
+      expect(message(link(url))).toBe('ok');
+    }
+    for (const url of [
+      'https://tracker.example/browse',
+      'https://tracker.example/browse/{input.key}',
+      'https://tracker.example/browse/{metadata.key}',
+      'http://tracker.example/browse/{output.key}',
+      '{output.origin}/browse/{output.key}',
+      '{output.url}?from=chat',
+      ' {output.scheme}://tracker.example/{output.key}',
+      '//tracker.example/browse/{output.key}',
+      '/browse/{output.key}',
+      'javascript:open({output.key})',
+      'https://user:{output.token}@tracker.example/{output.key}',
+      'https://{output.user}@tracker.example/{output.key}',
+      'https://tracker.example:{output.port}/browse/{output.key}',
+      `https://tracker.example/{output.key}/${'p'.repeat(GUEST_TOOL_TEMPLATE_MAX)}`,
+      7,
+    ]) {
+      expect(link(url)).toMatchObject({ ok: false, code: 'invalid-tools' });
+    }
+    expect(link('ftp://tracker.example/{output.key}')).toMatchObject({
+      message: 'contributes.tools[0].card.link.url: an address written around placeholders starts with https://, has no user name or password, and takes no placeholder as its port.',
+    });
+    // A value keeps its dots when it is encoded, so a placeholder joined to the host's text could carry the host on.
+    for (const url of [
+      'https://tracker.example{output.path}',
+      'https://tracker.example{output.path}/browse/{output.key}',
+      'https://{output.team}tracker.example/{output.key}',
+      'https://tracker-{output.region}.example/{output.key}',
+      'https://{output.a}{output.b}.example/{output.key}',
+    ]) {
+      expect(link(url)).toMatchObject({ ok: false, code: 'invalid-tools' });
+    }
+    expect(link('https://tracker.example{output.path}')).toMatchObject({
+      message: 'contributes.tools[0].card.link.url: in the host {output.path} stands between dots or at either end, like https://{settings.site}/… or https://{output.team}.tracker.example/…; start the path with / before a placeholder.',
+    });
+  });
+
+  test('a link reads a declared setting that is not a secret', () => {
+    const link = (url: string, extra: { [key: string]: JsonValue } = { integration }) => withCard({ title: '{output.title}', link: { label: 'Open', url } }, extra);
+
+    expect(message(link('https://{settings.site}/browse/{output.key}'))).toBe('ok');
+    expect(link('https://{settings.host}/browse/{output.key}')).toMatchObject({
+      ok: false, code: 'invalid-tools', message: 'contributes.tools[0].card.link.url: {settings.host} names no contributes.integration.settings field.',
+    });
+    expect(link('https://{settings.api-key}/browse/{output.key}')).toMatchObject({
+      ok: false, code: 'invalid-tools', message: 'contributes.tools[0].card.link.url: {settings.api-key} names a secret field, and a link reads only a field without "secret".',
+    });
+    // Without an integration there is no field to name.
+    expect(link('https://{settings.site}/browse/{output.key}', {})).toMatchObject({
+      ok: false, code: 'invalid-tools', message: 'contributes.tools[0].card.link.url: {settings.site} names no contributes.integration.settings field.',
+    });
+    for (const url of ['https://{settings.site}/browse', 'https://{settings}/{output.key}', 'https://{settings.site.host}/{output.key}', 'https://{settings.Site}/{output.key}', '{settings.site}']) {
+      expect(link(url)).toMatchObject({ ok: false, code: 'invalid-tools' });
+    }
+    // A title is not a link: there the text stays as written and names nothing.
+    expect(message(parseManifest({
+      apiVersion: 1,
+      contributes: { panel: validBlock.contributes.panel, tools: [{ match: 'x', title: '{settings.site} {input.key}' }] },
+    }))).toBe('ok');
+  });
+
+  test('names the settings the card links read, each once', () => {
+    expect(guestToolLinkSettingIds([
+      { match: 'a', output: 'card', card: { title: '{output.t}', link: { label: 'Open', url: 'https://{settings.site}/{settings.space}/{output.key}' } } },
+      { match: 'b', output: 'card', card: { title: '{output.t}', link: { label: 'Open', url: 'https://{settings.site}/{output.key}' } } },
+      { match: 'c', title: '{settings.other}', output: 'card', card: { title: '{output.t}', link: { label: 'Open', url: '{output.url}' } } },
+      { match: 'd' },
+    ])).toEqual(['site', 'space']);
+    expect(guestToolLinkSettingIds(undefined)).toEqual([]);
+  });
+});
+
 describe('page-less extensions', () => {
   const pageless = { id: 'tools-only', name: 'Tools Only', icon: 'tools' };
   const withContributes = (extra: Partial<Omit<OpenChamberContributes, 'panel'>>) => parseManifest({
@@ -1190,7 +1381,7 @@ describe('contributes.statusSection', () => {
 
   test('refuses entries outside the package, non-HTML entries, and out-of-range sizes', () => {
     for (const statusSection of [false, {}, { entry: '../status.html' }, { entry: 'status/main.js' }, { entry: 'https://example.com/a.html' },
-      { entry: 'status/index.html', height: 10 }, { entry: 'status/index.html', height: 400 }, { entry: 'status/index.html', height: 100.5 },
+      { entry: 'status/index.html', height: 10 }, { entry: 'status/index.html', height: 481 }, { entry: 'status/index.html', height: 100.5 },
       { entry: 'status/index.html', title: '' }, { entry: 'status/index.html', title: 'x'.repeat(61) }]) {
       expect(parse({ panel: pageless, statusSection })).toMatchObject({ ok: false, code: 'invalid-status-section' });
     }
@@ -1235,9 +1426,11 @@ describe('contributes.statusSection', () => {
   });
 
   test('clamps heights to the host range', () => {
+    expect(parse({ panel: pageless, statusSection: { entry: 'status/index.html', height: 480 } })).toMatchObject({ ok: true });
     expect(clampStatusSectionHeight(5)).toBe(24);
     expect(clampStatusSectionHeight(200.4)).toBe(200);
-    expect(clampStatusSectionHeight(5000)).toBe(320);
+    expect(clampStatusSectionHeight(400)).toBe(400);
+    expect(clampStatusSectionHeight(5000)).toBe(480);
     expect(clampStatusSectionHeight(Number.NaN)).toBe(120);
   });
 });
@@ -1282,6 +1475,12 @@ describe('contributes.sourceControl', () => {
   }));
   const withSourceControl = <T,>(patch: T) => manifest({ sourceControl: { ...sourceControl, ...patch } });
 
+  test('an optional URL conversion path uses the existing service path grammar', () => {
+    const presentation = { ...sourceControl.presentation, urls: { ...sourceControl.presentation.urls, resolve: '/handle-url' } };
+    expect(withSourceControl({ presentation })).toMatchObject({ ok: true, manifest: { contributes: { sourceControl: { presentation } } } });
+    expect(withSourceControl({ presentation: { ...presentation, urls: { ...presentation.urls, resolve: 'https://other.example.test/handle-url' } } }).ok).toBe(false);
+  });
+
   test('accepts service login alone or beside a token, and requires at least one', () => {
     const login = { kind: 'service', hint: 'Run teahouse auth login on the OpenChamber server' };
     const result = withSourceControl({ token: undefined, login });
@@ -1304,11 +1503,29 @@ describe('contributes.sourceControl', () => {
     const parsed = result.manifest.contributes.sourceControl;
     expect(parsed?.capabilities).toEqual({
       projects: true, issues: true, changeRequests: true, draftChangeRequests: false, merge: { methods: ['merge'] },
-      ci: false, comments: false, reviews: false, state: false, labels: false, reviewers: false,
+      ci: false, comments: false, commentEdit: false, reviews: false, state: false, labels: false, reviewers: false,
+      reviewThreads: { reply: false, resolve: false },
       changeRequestPatch: false, liveSummaries: true,
     });
-    expect(parsed?.presentation.features).toEqual({ authorCanReview: false, issueCloseReason: false });
+    expect(parsed?.presentation.features).toEqual({ authorCanReview: false, issueCloseReason: false, issueAssignees: false, baseChange: false, updateBranch: false, rebase: false });
     expect(parsed && toPublicSourceControl(parsed)).toEqual({ label: 'Teahouse', defaultInstances: ['https://tea.example.com'], custom: true });
+  });
+
+  test('issueAssignees is off unless declared, and a non-boolean reads as off', () => {
+    const declared = withSourceControl({
+      presentation: { ...sourceControl.presentation, features: { issueAssignees: true } },
+    });
+    expect(declared.ok).toBe(true);
+    if (declared.ok) {
+      expect(declared.manifest.contributes.sourceControl?.presentation.features).toMatchObject({ issueAssignees: true });
+    }
+    const degraded = withSourceControl({
+      presentation: { ...sourceControl.presentation, features: { issueAssignees: 'yes' } },
+    });
+    expect(degraded.ok).toBe(true);
+    if (degraded.ok) {
+      expect(degraded.manifest.contributes.sourceControl?.presentation.features).toMatchObject({ issueAssignees: false });
+    }
   });
 
   test('the role and the contribution come together', () => {
@@ -1348,7 +1565,7 @@ describe('contributes.sourceControl', () => {
     expect(token({ header: 'authorization', scheme: 'none' })).toMatchObject({ ok: false, code: 'invalid-service' });
     expect(withSourceControl({ capabilities: { ...sourceControl.capabilities, uploads: true } })).toMatchObject({ ok: false, code: 'invalid-service' });
     expect(withSourceControl({ trackedItems: { batchLimit: 51 } })).toMatchObject({ ok: false, code: 'invalid-service' });
-    // Review threads stay off for an extension's Git host, so the flag is not declarable.
+    // Threads are declared through `capabilities.reviewThreads`; this presentation flag is not declarable.
     expect(withSourceControl({ presentation: { ...sourceControl.presentation, features: { startThread: true } } }))
       .toMatchObject({ ok: false, code: 'invalid-service' });
     expect(withSourceControl({ presentation: { ...sourceControl.presentation, iconPath: '"/><script>' } }))
@@ -1372,9 +1589,84 @@ describe('contributes.sourceControl', () => {
     expect(parsed?.terminology.changeRequest).toBe('change');
     expect(parsed?.capabilities).toMatchObject({ merge: { methods: ['submit'] }, reviewModel: 'votes', revisions: true });
     expect(parsed?.token).toMatchObject({ scheme: 'basic', username: true });
-    expect(parsed?.presentation.features).toEqual({ authorCanReview: false, issueCloseReason: false, submitRequirements: true });
+    expect(parsed?.presentation.features).toEqual({ authorCanReview: false, issueCloseReason: false, issueAssignees: false, baseChange: false, updateBranch: false, rebase: false, submitRequirements: true });
     expect(withSourceControl({ capabilities: { ...sourceControl.capabilities, reviewModel: 'stars' } })).toMatchObject({ ok: false, code: 'invalid-service' });
     expect(withSourceControl({ terminology: { changeRequest: 'patch', ci: 'checks' } })).toMatchObject({ ok: false, code: 'invalid-service' });
+  });
+
+  test('an edit-capable host declares issueEdit and changeRequestEdit', () => {
+    const result = withSourceControl({
+      presentation: { ...sourceControl.presentation, features: { issueEdit: true, changeRequestEdit: true } },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.contributes.sourceControl?.presentation.features)
+      .toMatchObject({ issueEdit: true, changeRequestEdit: true });
+    expect(withSourceControl({ presentation: { ...sourceControl.presentation, features: { issueEdit: 'yes' } } }))
+      .toMatchObject({ ok: false, code: 'invalid-service' });
+  });
+
+  test('a host declares baseChange and updateBranch, and a non-boolean reads as off', () => {
+    const declared = withSourceControl({
+      presentation: { ...sourceControl.presentation, features: { baseChange: true, updateBranch: true } },
+    });
+    expect(declared.ok).toBe(true);
+    if (declared.ok) {
+      expect(declared.manifest.contributes.sourceControl?.presentation.features)
+        .toMatchObject({ baseChange: true, updateBranch: true });
+    }
+    const degraded = withSourceControl({
+      presentation: { ...sourceControl.presentation, features: { baseChange: 'yes', updateBranch: 1 } },
+    });
+    expect(degraded.ok).toBe(true);
+    if (degraded.ok) {
+      expect(degraded.manifest.contributes.sourceControl?.presentation.features)
+        .toMatchObject({ baseChange: false, updateBranch: false });
+    }
+  });
+
+  test('declares replying to and resolving review threads, and degrades a bad value', () => {
+    const threads = withSourceControl({
+      capabilities: { ...sourceControl.capabilities, reviewThreads: { reply: true } },
+    });
+    expect(threads).toMatchObject({
+      ok: true,
+      manifest: { contributes: { sourceControl: { capabilities: { reviewThreads: { reply: true, resolve: false } } } } },
+    });
+    const degradedThread = withSourceControl({
+      capabilities: { ...sourceControl.capabilities, reviewThreads: { reply: 'yes', resolve: true } },
+    });
+    if (!degradedThread.ok) throw new Error(degradedThread.message);
+    expect(degradedThread.manifest.contributes.sourceControl?.capabilities.reviewThreads)
+      .toEqual({ reply: false, resolve: true });
+    // Starting a thread is not declarable.
+    expect(withSourceControl({
+      capabilities: { ...sourceControl.capabilities, reviewThreads: { start: true, reply: true } },
+    })).toMatchObject({ ok: false, code: 'invalid-service' });
+  });
+
+  test('declares review drafts and degrades a bad fileComments value', () => {
+    const drafts = withSourceControl({
+      capabilities: { ...sourceControl.capabilities, reviewDrafts: { fileComments: true } },
+    });
+    expect(drafts).toMatchObject({
+      ok: true,
+      manifest: { contributes: { sourceControl: { capabilities: { reviewDrafts: { fileComments: true } } } } },
+    });
+    const degradedFileComments = withSourceControl({
+      capabilities: { ...sourceControl.capabilities, reviewDrafts: { fileComments: 'yes' } },
+    });
+    if (!degradedFileComments.ok) throw new Error(degradedFileComments.message);
+    expect(degradedFileComments.manifest.contributes.sourceControl?.capabilities.reviewDrafts)
+      .toEqual({ fileComments: false });
+  });
+
+  test('declares review dismissal and degrades a bad value', () => {
+    expect(withSourceControl({ capabilities: { ...sourceControl.capabilities, reviewDismiss: 'others' } }))
+      .toMatchObject({ ok: true, manifest: { contributes: { sourceControl: { capabilities: { reviewDismiss: 'others' } } } } });
+    const degradedDismiss = withSourceControl({ capabilities: { ...sourceControl.capabilities, reviewDismiss: 'mine' } });
+    if (!degradedDismiss.ok) throw new Error(degradedDismiss.message);
+    expect(degradedDismiss.manifest.contributes.sourceControl?.capabilities.reviewDismiss).toBeUndefined();
   });
 
   test('submit is the only merge method when present', () => {
@@ -1488,6 +1780,44 @@ describe('contributes.sessionEvents', () => {
     expect(result).toMatchObject({ ok: true });
     if (!result.ok) throw new Error(result.message);
     expect(requestedGuestCapabilities(result.manifest.contributes)).toEqual(['files', 'service']);
+  });
+});
+
+describe('contributes.waits', () => {
+  const pageless = { id: 'wait-kit', name: 'Wait Kit', icon: 'timer' };
+  const service = { entry: 'service/main.js', runtime: 'host' };
+  const timer = { id: 'timer', title: 'Timer', description: 'Wakes the session after some seconds', params: { seconds: { type: 'number', required: true } }, interval: 10_000 };
+  const parse = <T,>(contributes: T) => parseManifestJson(JSON.stringify({ apiVersion: OPENCHAMBER_SDK_API_VERSION, contributes }));
+
+  test('a service-only package may declare waits and asks for wake', () => {
+    const result = parse({ panel: pageless, service, waits: [timer, { id: 'url-ready', title: 'URL ready', description: 'Wakes when a URL answers' }] });
+    if (!result.ok) throw new Error(result.message);
+    expect(requestedGuestCapabilities(result.manifest.contributes)).toEqual(['service', 'wake']);
+    expect(toPublicWaits(result.manifest.contributes.waits!)).toEqual([
+      { id: 'timer', title: 'Timer', description: 'Wakes the session after some seconds', params: { seconds: { type: 'number', required: true } }, interval: 10_000 },
+      { id: 'url-ready', title: 'URL ready', description: 'Wakes when a URL answers', params: {}, interval: WAIT_CHECK_INTERVAL_DEFAULT },
+    ]);
+  });
+
+  test('needs contributes.service, and its fields are checked', () => {
+    expect(parse({ panel: pageless, waits: [timer] })).toMatchObject({
+      ok: false, code: 'invalid-waits', message: expect.stringContaining('declare contributes.service'),
+    });
+    const invalid = [
+      [],
+      [timer, timer],
+      [{ ...timer, id: 'Timer' }],
+      [{ ...timer, title: '' }],
+      [{ ...timer, interval: 1_000 }],
+      [{ ...timer, params: { seconds: { type: 'date' } } }],
+      [{ ...timer, params: { seconds: { type: 'number', required: false } } }],
+      [{ ...timer, params: { 'two words': { type: 'string' } } }],
+      [{ ...timer, params: Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`p${index}`, { type: 'string' }])) }],
+      [{ ...timer, schedule: 'daily' }],
+    ];
+    for (const waits of invalid) {
+      expect(parse({ panel: pageless, service, waits })).toMatchObject({ ok: false, code: 'invalid-waits' });
+    }
   });
 });
 
@@ -1717,6 +2047,24 @@ describe('services that act on their own', () => {
   test('mentions need no frame', () => {
     expect(parse({ panel: pageless, service, mentions: { label: 'Notes' } }).ok).toBe(true);
   });
+
+  test('marks are true, need a service and no frame, and ask for their own capability', () => {
+    const running = { ...service, keepRunning: true };
+    const accepted = parse({ panel: pageless, service: running, marks: true });
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) {
+      expect(accepted.manifest.contributes.marks).toBe(true);
+      expect(requestedGuestCapabilities(accepted.manifest.contributes)).toEqual(['service', 'marks']);
+    }
+    expect(parse({ panel: { ...pageless, entry: 'panel/index.html' }, marks: true })).toMatchObject({
+      ok: false, code: 'invalid-marks', message: "contributes.marks is served by the extension's service; declare contributes.service.",
+    });
+    const refused: JsonValue[] = [false, 'true', 1, {}, { icon: 'alert' }, [], null];
+    for (const hostile of refused) {
+      expect(parse({ panel: pageless, service: running, marks: hostile }), JSON.stringify(hostile)).toMatchObject({ ok: false, code: 'invalid-marks', message: 'contributes.marks is true.' });
+    }
+    expect(requestedGuestCapabilities({ service: { entry: 'service/main.js', runtime: 'host' } })).toEqual(['service']);
+  });
 });
 
 describe('contributes.blocks', () => {
@@ -1772,7 +2120,14 @@ describe('contributes.links', () => {
   });
 
   test('refuses an origin that is not a public https origin', () => {
-    for (const origin of ['http://tasks.example.com', 'javascript:alert(1)', 'https://tasks.example.com/app', 'https://user@tasks.example.com', 'https://localhost', 'https://127.0.0.1', 'https://[::1]', 'https://*.example.com']) {
+    for (const origin of ['http://tasks.example.com', 'javascript:alert(1)', 'https://tasks.example.com/app', 'https://user@tasks.example.com', 'https://localhost', 'https://127.0.0.1', 'https://[::1]']) {
+      expect(parse({ action: 'open', urls: { ...urls, origin } }), origin).toMatchObject({ ok: false, code: 'invalid-links' });
+    }
+  });
+
+  test('a wildcard origin is the whole leftmost label of a domain with two labels or more, with no port', () => {
+    expect(parse({ action: 'open', urls: { ...urls, origin: 'https://*.example.com' } }).ok).toBe(true);
+    for (const origin of ['https://*.com', 'https://a.*.example.com', 'https://*example.com', 'http://*.example.com', 'https://*.example.com/x', 'https://*.example.com:8443', 'https://*.*.example.com', 'https://*.10.0.0.1']) {
       expect(parse({ action: 'open', urls: { ...urls, origin } }), origin).toMatchObject({ ok: false, code: 'invalid-links' });
     }
   });
@@ -1787,10 +2142,50 @@ describe('contributes.links', () => {
     expect(parse({ action: 'attach', identifier: { keys: ['DEMO'] } })).toMatchObject({ ok: false, code: 'invalid-links' });
     expect(parse({ action: 'attach', identifier: { keys: ['SC'] }, urls: { ...urls, identifier: 'number', item: ['/story/{id}'] } })).toMatchObject({ ok: false, code: 'invalid-links' });
     expect(parse({ action: 'open', identifier: { keys: ['SC'] }, urls: { ...urls, identifier: 'number', item: ['/story/{id}'] } }).ok).toBe(true);
+    expect(parse({ action: 'attach', identifier: { keys: ['DEMO'] }, urls: { ...urls, origin: 'https://*.example.com' } })).toMatchObject({ ok: false, code: 'invalid-links' });
+    expect(parse({ action: 'attach', urls: { ...urls, origin: 'https://*.example.com' } }).ok).toBe(true);
     expect(parse({ action: 'attach', urls: { ...urls, item: ['/{segment}/{id}'] } })).toMatchObject({ ok: false, code: 'invalid-links' });
     expect(parse({ action: 'open', urls }, { id: 'tasks', name: 'Tasks', icon: 'task' })).toMatchObject({ ok: false, code: 'invalid-links' });
     expect(parse({ action: 'attach', urls }, { id: 'tasks', name: 'Tasks', icon: 'task' }).ok).toBe(true);
     expect(parse({ action: 'open' })).toMatchObject({ ok: false, code: 'invalid-links' });
     expect(parse({ action: 'jump', urls })).toMatchObject({ ok: false, code: 'invalid-links' });
+  });
+});
+
+describe('phone opt-in', () => {
+  const onPhone = (contributes: Partial<OpenChamberContributes>) => parseManifest({
+    apiVersion: 1,
+    contributes: { panel: { id: 'kit', name: 'Kit', icon: 'box' }, ...contributes },
+  });
+
+  test('the panel and the page opt in to the phone; a page of true follows the panel', () => {
+    const panelOnPhone = onPhone({ panel: { id: 'kit', name: 'Kit', icon: 'box', entry: 'index.html', mobile: true }, page: true });
+    if (!panelOnPhone.ok) throw new Error(panelOnPhone.message);
+    expect(panelOnPhone.manifest.contributes.panel.mobile).toBe(true);
+    expect(resolvePageMobile(panelOnPhone.manifest.contributes)).toBe(true);
+
+    const pageOnly = onPhone({ page: { entry: 'page/index.html', mobile: true } });
+    if (!pageOnly.ok) throw new Error(pageOnly.message);
+    expect(pageOnly.manifest.contributes.panel.mobile).toBeUndefined();
+    expect(resolvePageMobile(pageOnly.manifest.contributes)).toBe(true);
+
+    // Absent stays desktop-only, and a page object does not inherit the panel's opt-in.
+    const absent = onPhone({ panel: { id: 'kit', name: 'Kit', icon: 'box', entry: 'index.html' }, page: true });
+    if (!absent.ok) throw new Error(absent.message);
+    expect(resolvePageMobile(absent.manifest.contributes)).toBe(false);
+    const ownPage = onPhone({ panel: { id: 'kit', name: 'Kit', icon: 'box', entry: 'index.html', mobile: true }, page: { entry: 'page/index.html' } });
+    if (!ownPage.ok) throw new Error(ownPage.message);
+    expect(resolvePageMobile(ownPage.manifest.contributes)).toBe(false);
+
+    expect(onPhone({ panel: { id: 'kit', name: 'Kit', icon: 'box', entry: 'index.html', mobile: 'yes' } })).toMatchObject({ ok: false, code: 'invalid-panel' });
+    expect(onPhone({ page: { entry: 'page/index.html', mobile: false } })).toMatchObject({ ok: false, code: 'invalid-page' });
+  });
+
+  test('a host without the phone opt-in drops it and keeps the manifest', () => {
+    // Older hosts parse with a schema that has no `mobile`; the non-strict panel and page objects strip unknown keys.
+    const result = onPhone({ panel: { id: 'kit', name: 'Kit', icon: 'box', entry: 'index.html', futureKey: true }, page: { entry: 'page/index.html', futureKey: true } });
+    if (!result.ok) throw new Error(result.message);
+    expect('futureKey' in result.manifest.contributes.panel).toBe(false);
+    expect(result.manifest.contributes.page).toEqual({ entry: 'page/index.html' });
   });
 });

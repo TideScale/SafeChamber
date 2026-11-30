@@ -1,8 +1,8 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 
 import { createMessageSearchIndexer } from './indexer.js';
 import { loadSqliteOpener } from './sqlite.js';
-import { buildSnippet, MATCH_END, MATCH_START, openMessageSearchStore, toMatchExpression } from './store.js';
+import { buildSnippet, countMatches, MATCH_END, MATCH_START, openMessageSearchStore, toMatchExpression } from './store.js';
 
 // A fake OpenCode that pages the way v2 does (message.ts): ascending order,
 // an opaque cursor naming the last item of the page, filtered by type.
@@ -100,6 +100,28 @@ describe.skipIf(!open)('message search index', () => {
     indexer = createMessageSearchIndexer({ store, createClient: () => fake.client, pageSize: 2, liveDebounceMs: 0, backfillPauseMs: 0, logger: { warn: () => {} } });
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('migrates schema 3 without dropping indexed rows or cursors', () => {
+    const legacy = open(':memory:');
+    legacy.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, directory TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, revert_id TEXT, user_cursor TEXT, assistant_cursor TEXT, user_anchor TEXT, assistant_anchor TEXT, synced_updated_at INTEGER);
+      CREATE TABLE messages (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, message_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL, text TEXT NOT NULL);
+      CREATE VIRTUAL TABLE messages_fts USING fts5(text, content='messages', content_rowid='seq', tokenize='trigram');
+      CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN INSERT INTO messages_fts (rowid, text) VALUES (new.seq, new.text); END;
+      CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN INSERT INTO messages_fts (messages_fts, rowid, text) VALUES ('delete', old.seq, old.text); END;
+      CREATE TRIGGER messages_au AFTER UPDATE OF text ON messages BEGIN INSERT INTO messages_fts (messages_fts, rowid, text) VALUES ('delete', old.seq, old.text); INSERT INTO messages_fts (rowid, text) VALUES (new.seq, new.text); END;`);
+    legacy.run("INSERT INTO meta (key, value) VALUES ('schema', '3')");
+    legacy.run("INSERT INTO sessions (id, directory, title, user_cursor) VALUES ('a', '/repo/a', 'A', 'cursor')");
+    legacy.run("INSERT INTO messages (id, message_id, session_id, role, created_at, text) VALUES ('m', 'm', 'a', 'user', 1, 'legacy searchable')");
+
+    const migrated = openMessageSearchStore(legacy);
+    expect(migrated.readSession('a')).toMatchObject({ user_cursor: 'cursor', lifecycle_known: 0 });
+    expect(migrated.search({ match: toMatchExpression('searchable'), limit: 20 })).toHaveLength(1);
+  });
+
   const backfill = async () => {
     indexer.onConnected();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -127,62 +149,42 @@ describe.skipIf(!open)('message search index', () => {
     expect(hit.text).toContain('reinstall');
   });
 
-  it('indexes reasoning as its own row of the same message when asked, and can leave it out of a search', async () => {
-    indexer = createMessageSearchIndexer({
-      store,
-      createClient: () => fake.client,
-      pageSize: 2,
-      liveDebounceMs: 0,
-      backfillPauseMs: 0,
-      includeReasoning: () => true,
-      logger: { warn: () => {} },
-    });
-    fake.session('a');
-    fake.assistant('a', 'r1', [
-      { type: 'reasoning', text: 'weighing the packaging options' },
-      { type: 'text', text: 'Use the packaging script.' },
+  it('keeps excluded sessions in grouped hits while removing them from totals', () => {
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', lifecycleKnown: true });
+    store.upsertSession({ id: 'b', directory: '/repo/b', title: 'B', lifecycleKnown: true });
+    store.putMessages([
+      { id: 'a1', sessionId: 'a', role: 'user', createdAt: 1, text: 'common needle' },
+      { id: 'b1', sessionId: 'b', role: 'user', createdAt: 2, text: 'common needle' },
     ]);
-    await backfill();
 
-    expect(search('packaging').map((hit) => [hit.id, hit.role])).toEqual([['r1', 'reasoning'], ['r1', 'assistant']]);
-    expect(search('packaging', { includeReasoning: false }).map((hit) => hit.role)).toEqual(['assistant']);
-    expect(search('weighing', { role: 'reasoning' })).toHaveLength(1);
-
-    // Pages by row, so a reply and its reasoning both come through.
-    const [first] = search('packaging', { limit: 1 });
-    const rest = search('packaging', { before: { createdAt: first.createdAt, id: first.rowId } });
-    expect(rest.map((hit) => hit.role)).toEqual(['assistant']);
-
-    store.deleteRole('reasoning');
-    expect(search('weighing')).toEqual([]);
-    expect(search('packaging')).toHaveLength(1);
+    const result = store.searchSessions({ match: toMatchExpression('common'), exclude: ['b'], limit: 20, withTotals: true });
+    expect(result.hits.map((hit) => hit.sessionId)).toEqual(['b', 'a']);
+    expect(result.totals).toEqual({ sessions: 1, byDirectory: { '/repo/a': 1 } });
   });
 
-  it('reads agent records again after rereadAssistantRecords, picking up reasoning it skipped', async () => {
-    let includeReasoning = false;
-    indexer = createMessageSearchIndexer({
-      store,
-      createClient: () => fake.client,
-      pageSize: 2,
-      liveDebounceMs: 0,
-      backfillPauseMs: 0,
-      includeReasoning: () => includeReasoning,
-      logger: { warn: () => {} },
-    });
-    fake.session('a');
-    fake.user('a', 'u1', 'plan the release');
-    fake.assistant('a', 'r1', [{ type: 'reasoning', text: 'thinking about changelog order' }, { type: 'text', text: 'Done.' }]);
-    await backfill();
-    expect(search('changelog')).toEqual([]);
+  it('omits grouped totals when matching rows reach the configured cap', () => {
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', lifecycleKnown: true });
+    store.putMessages(Array.from({ length: 20_000 }, (_, index) => ({
+      id: `a${index}`,
+      sessionId: 'a',
+      role: 'user',
+      createdAt: index,
+      text: 'common needle',
+    })));
 
-    includeReasoning = true;
-    await backfill();
-    expect(search('changelog')).toEqual([]);
+    const result = store.searchSessions({ match: toMatchExpression('common'), limit: 20, withTotals: true });
+    expect(result.hits).toHaveLength(1);
+    expect(result.hits[0].matchCount).toBe(20_000);
+    expect(result.totals).toBeNull();
+  });
 
-    store.rereadAssistantRecords();
-    await backfill();
-    expect(search('changelog').map((hit) => hit.role)).toEqual(['reasoning']);
-    expect(search('release')).toHaveLength(1);
+  it('updates archive state from raw archive and translated restore events without reading messages', async () => {
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A' });
+    await indexer.processArchiveEvent({ type: 'session.archived', created: 123, data: { sessionID: 'a' } });
+    expect(store.readSession('a')).toMatchObject({ archived_at: 123, lifecycle_known: 1 });
+
+    await indexer.processPayload({ type: 'session.unarchived', properties: { sessionID: 'a' } });
+    expect(store.readSession('a')).toMatchObject({ archived_at: null, lifecycle_known: 1 });
   });
 
   it('matches inside words in any script and ignores case', async () => {
@@ -305,10 +307,339 @@ describe.skipIf(!open)('message search index', () => {
     await backfill();
     fake.user('a', 'u1', 'live message');
     fake.touch('a');
+    vi.useFakeTimers();
     indexer.processPayload({ type: 'session.idle', properties: { sessionID: 'a' } });
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await vi.advanceTimersByTimeAsync(0);
     await indexer.idle();
     expect(search('live')).toHaveLength(1);
+  });
+
+  it('keeps an archive mutation protecting an older sync after a newer full walk commits it', async () => {
+    let resolveSession;
+    const pendingSession = new Promise((resolve) => { resolveSession = resolve; });
+    const sessionRequested = Promise.withResolvers();
+    const activeSession = { id: 'a', title: 'A', location: { directory: '/repo/a' }, time: { created: 1, updated: 10 } };
+    const archivedSession = { ...activeSession, time: { ...activeSession.time, archived: 123 } };
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', lifecycleKnown: true });
+    store.markSynced('a', 10);
+    const client = {
+      session: {
+        get: () => { sessionRequested.resolve(); return pendingSession; },
+        list: async () => ({ data: [archivedSession], cursor: {} }),
+        message: { get: async () => { throw new Error('message does not exist'); } },
+      },
+      message: { list: async () => ({ data: [], cursor: {} }) },
+    };
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => client,
+      getArchivedSessions: async () => ({}),
+      liveDebounceMs: 0,
+      backfillPauseMs: 0,
+      logger: { warn: () => {} },
+    });
+
+    const olderSync = indexer.syncSession('a', '');
+    await sessionRequested.promise;
+    await indexer.processArchiveEvent({ type: 'session.archived', created: 123, data: { sessionID: 'a' } });
+    indexer.onConnected();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(store.readSession('a')).toMatchObject({ archived_at: 123, lifecycle_known: 1 });
+
+    resolveSession(activeSession);
+    await olderSync;
+    expect(store.readSession('a')).toMatchObject({ archived_at: 123, lifecycle_known: 1 });
+  });
+
+  it('takes the root sessions from the session index instead of walking the list', async () => {
+    const client = {
+      session: {
+        get: async () => { throw new Error('no record read expected'); },
+        list: async () => { throw new Error('the list must not be walked'); },
+        message: { get: async () => { throw new Error('message does not exist'); } },
+      },
+      message: { list: async () => ({ data: [], cursor: {} }) },
+    };
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => client,
+      getArchivedSessions: async () => ({}),
+      listRootSessions: async () => [{ id: 'root', title: 'Root', location: { directory: '/repo' }, time: { created: 1, updated: 2 } }],
+      liveDebounceMs: 0,
+      backfillPauseMs: 0,
+      logger: { warn: () => {} },
+    });
+    indexer.onConnected();
+    await indexer.idle();
+    expect(store.readSession('root')).toMatchObject({ title: 'Root', directory: '/repo', lifecycle_known: 1 });
+  });
+
+  it('keeps the effective active state while an archive event waits for an explicit restore overlay', async () => {
+    const overlayRequested = Promise.withResolvers();
+    let resolveOverlay;
+    const overlay = new Promise((resolve) => { resolveOverlay = resolve; });
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', lifecycleKnown: true });
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => fake.client,
+      getArchivedSessions: () => { overlayRequested.resolve(); return overlay; },
+      applyOwnedArchiveState: (session, archived) => {
+        if (!Object.prototype.hasOwnProperty.call(archived, session.id)) return session;
+        const time = { ...(session.time ?? {}) };
+        delete time.archived;
+        return { ...session, time };
+      },
+      logger: { warn: () => {} },
+    });
+
+    const archiving = indexer.processArchiveEvent({ type: 'session.archived', created: 123, data: { sessionID: 'a' } });
+    await overlayRequested.promise;
+    expect(store.readSession('a')).toMatchObject({ archived_at: null, lifecycle_known: 1 });
+
+    resolveOverlay({ a: null });
+    await archiving;
+    expect(store.readSession('a')).toMatchObject({ archived_at: null, lifecycle_known: 1 });
+  });
+
+  it('keeps the prior effective state when a lifecycle overlay read fails', async () => {
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', lifecycleKnown: true });
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => fake.client,
+      getArchivedSessions: async () => { throw new Error('overlay unavailable'); },
+      logger: { warn: () => {} },
+    });
+
+    await indexer.processArchiveEvent({ type: 'session.archived', created: 456, data: { sessionID: 'a' } });
+
+    expect(store.readSession('a')).toMatchObject({ archived_at: null, lifecycle_known: 1 });
+  });
+
+  it('lets a full walk confirm a failed event before an older sync completes', async () => {
+    const sessionRequested = Promise.withResolvers();
+    let resolveSession;
+    const pendingSession = new Promise((resolve) => { resolveSession = resolve; });
+    const activeSession = { id: 'a', title: 'A', location: { directory: '/repo/a' }, time: { created: 1, updated: 10 } };
+    const archivedSession = { ...activeSession, time: { ...activeSession.time, archived: 123 } };
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', lifecycleKnown: true });
+    store.markSynced('a', 10);
+    let overlayReads = 0;
+    const client = {
+      session: {
+        get: () => { sessionRequested.resolve(); return pendingSession; },
+        list: async () => ({ data: [archivedSession], cursor: {} }),
+        message: { get: async () => { throw new Error('message does not exist'); } },
+      },
+      message: { list: async () => ({ data: [], cursor: {} }) },
+    };
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => client,
+      getArchivedSessions: async () => {
+        overlayReads += 1;
+        if (overlayReads === 2) throw new Error('overlay unavailable');
+        return {};
+      },
+      liveDebounceMs: 0,
+      backfillPauseMs: 0,
+      logger: { warn: () => {} },
+    });
+
+    const olderSync = indexer.syncSession('a', '');
+    await sessionRequested.promise;
+    await indexer.processArchiveEvent({ type: 'session.archived', created: 123, data: { sessionID: 'a' } });
+    expect(store.readSession('a')).toMatchObject({ archived_at: null, lifecycle_known: 1 });
+
+    indexer.onConnected();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(store.readSession('a')).toMatchObject({ archived_at: 123, lifecycle_known: 1 });
+
+    resolveSession(activeSession);
+    await olderSync;
+    expect(store.readSession('a')).toMatchObject({ archived_at: 123, lifecycle_known: 1 });
+  });
+
+  it('keeps the effective archived state while a restore event waits for its overlay', async () => {
+    const overlayRequested = Promise.withResolvers();
+    let resolveOverlay;
+    const overlay = new Promise((resolve) => { resolveOverlay = resolve; });
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', archivedAt: 50, lifecycleKnown: true });
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => fake.client,
+      getArchivedSessions: () => { overlayRequested.resolve(); return overlay; },
+      logger: { warn: () => {} },
+    });
+
+    const restoring = indexer.processPayload({ type: 'session.unarchived', properties: { sessionID: 'a' } });
+    await overlayRequested.promise;
+    expect(store.readSession('a')).toMatchObject({ archived_at: 50, lifecycle_known: 1 });
+
+    resolveOverlay({});
+    await restoring;
+    expect(store.readSession('a')).toMatchObject({ archived_at: null, lifecycle_known: 1 });
+  });
+
+  it('preserves a live archive event that arrives during an async session sync', async () => {
+    const overlayRequested = Promise.withResolvers();
+    let resolveOverlay;
+    const overlay = new Promise((resolve) => { resolveOverlay = resolve; });
+    fake.session('a');
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => fake.client,
+      pageSize: 2,
+      getArchivedSessions: () => { overlayRequested.resolve(); return overlay; },
+      logger: { warn: () => {} },
+    });
+
+    const syncing = indexer.syncSession('a', '');
+    await overlayRequested.promise;
+    const archiving = indexer.processArchiveEvent({ type: 'session.archived', created: 123, data: { sessionID: 'a' } });
+    resolveOverlay({});
+    await Promise.all([syncing, archiving]);
+
+    expect(store.readSession('a')).toMatchObject({ archived_at: 123, lifecycle_known: 1 });
+  });
+
+  it('preserves a live archive event that arrives after a pending active walk snapshot', async () => {
+    const listRequested = Promise.withResolvers();
+    let resolveList;
+    const listed = new Promise((resolve) => { resolveList = resolve; });
+    const client = {
+      session: {
+        list: () => { listRequested.resolve(); return listed; },
+        get: async () => { throw new Error('message sync must not run'); },
+      },
+    };
+    indexer = createMessageSearchIndexer({ store, createClient: () => client, liveDebounceMs: 0, backfillPauseMs: 0, logger: { warn: () => {} } });
+
+    indexer.onConnected();
+    await listRequested.promise;
+    await indexer.processArchiveEvent({ type: 'session.archived', created: 123, data: { sessionID: 'a' } });
+    resolveList({ data: [{ id: 'a', title: 'A', location: { directory: '/repo/a' }, time: { created: 1, updated: 1 } }], cursor: {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await indexer.idle();
+
+    expect(store.readSession('a')).toMatchObject({ archived_at: 123, lifecycle_known: 1 });
+    expect((await indexer.status()).lifecycleComplete).toBe(true);
+  });
+
+  it('preserves a live restore event that arrives after a pending archived walk snapshot', async () => {
+    const listRequested = Promise.withResolvers();
+    let resolveList;
+    const listed = new Promise((resolve) => { resolveList = resolve; });
+    const client = { session: { list: () => { listRequested.resolve(); return listed; }, get: async () => { throw new Error('message sync must not run'); } } };
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', archivedAt: 50, lifecycleKnown: true });
+    indexer = createMessageSearchIndexer({ store, createClient: () => client, liveDebounceMs: 0, backfillPauseMs: 0, logger: { warn: () => {} } });
+
+    indexer.onConnected();
+    await listRequested.promise;
+    await indexer.processPayload({ type: 'session.unarchived', properties: { sessionID: 'a' } });
+    resolveList({ data: [{ id: 'a', title: 'A', location: { directory: '/repo/a' }, time: { created: 1, updated: 1, archived: 50 } }], cursor: {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await indexer.idle();
+
+    expect(store.readSession('a')).toMatchObject({ archived_at: null, lifecycle_known: 1 });
+  });
+
+  it('applies explicit legacy archive overlays to raw archive and translated restore events', async () => {
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', lifecycleKnown: true });
+    store.upsertSession({ id: 'b', directory: '/repo/b', title: 'B', lifecycleKnown: true });
+    store.upsertSession({ id: 'c', directory: '/repo/c', title: 'C', lifecycleKnown: true });
+    const archivedById = { a: null, b: 123 };
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => fake.client,
+      getArchivedSessions: async () => archivedById,
+      applyOwnedArchiveState: (session, archived) => {
+        if (!Object.prototype.hasOwnProperty.call(archived, session.id)) return session;
+        const value = archived[session.id];
+        const time = { ...(session.time ?? {}) };
+        if (value === null) delete time.archived;
+        else time.archived = value;
+        return { ...session, time };
+      },
+      logger: { warn: () => {} },
+    });
+
+    await indexer.processArchiveEvent({ type: 'session.archived', created: 456, data: { sessionID: 'a' } });
+    await indexer.processPayload({ type: 'session.unarchived', properties: { sessionID: 'b' } });
+    await indexer.processArchiveEvent({ type: 'session.archived', created: 789, data: { sessionID: 'c' } });
+
+    expect(store.readSession('a')).toMatchObject({ archived_at: null, lifecycle_known: 1 });
+    expect(store.readSession('b')).toMatchObject({ archived_at: 123, lifecycle_known: 1 });
+    expect(store.readSession('c')).toMatchObject({ archived_at: 789, lifecycle_known: 1 });
+  });
+
+  it('includes pending lifecycle overlays in idle shutdown work', async () => {
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', lifecycleKnown: true });
+    let resolveOverlay;
+    const overlay = new Promise((resolve) => { resolveOverlay = resolve; });
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => fake.client,
+      getArchivedSessions: () => overlay,
+      logger: { warn: () => {} },
+    });
+
+    const archiving = indexer.processArchiveEvent({ type: 'session.archived', created: 456, data: { sessionID: 'a' } });
+    const idle = indexer.idle();
+    resolveOverlay({});
+    // The event must finish before shutdown can report the indexer idle.
+    expect(await Promise.race([archiving.then(() => 'archive'), idle.then(() => 'idle')])).toBe('archive');
+    await Promise.all([archiving, idle]);
+    expect(store.readSession('a')).toMatchObject({ archived_at: 456, lifecycle_known: 1 });
+  });
+
+  it('does not let a late archive overlay completion overwrite a newer restore event', async () => {
+    store.upsertSession({ id: 'a', directory: '/repo/a', title: 'A', lifecycleKnown: true });
+    let resolveFirst;
+    let calls = 0;
+    const first = new Promise((resolve) => { resolveFirst = resolve; });
+    indexer = createMessageSearchIndexer({
+      store,
+      createClient: () => fake.client,
+      getArchivedSessions: () => (++calls === 1 ? first : Promise.resolve({})),
+      applyOwnedArchiveState: (session, archived) => {
+        if (!Object.prototype.hasOwnProperty.call(archived, session.id)) return session;
+        return { ...session, time: { ...(session.time ?? {}), archived: archived[session.id] } };
+      },
+      logger: { warn: () => {} },
+    });
+
+    const archive = indexer.processArchiveEvent({ type: 'session.archived', created: 456, data: { sessionID: 'a' } });
+    const restore = indexer.processPayload({ type: 'session.unarchived', properties: { sessionID: 'a' } });
+    await restore;
+    resolveFirst({ a: 999 });
+    await archive;
+
+    expect(calls).toBe(2);
+    expect(store.readSession('a')).toMatchObject({ archived_at: null, lifecycle_known: 1 });
+  });
+
+  it('keeps lifecycle state and completeness after a later session-list page fails', async () => {
+    store.upsertSession({ id: 'kept', directory: '/repo/kept', title: 'Kept', archivedAt: 77, lifecycleKnown: true });
+    store.markLifecycleComplete();
+    let calls = 0;
+    const page = Array.from({ length: 200 }, (_, index) => ({ id: `partial-${index}`, title: 'Partial', location: { directory: '/partial' }, time: { created: 1, updated: 1 } }));
+    const client = {
+      session: {
+        list: async () => {
+          calls += 1;
+          if (calls === 1) return { data: page, cursor: { next: 'next-page' } };
+          throw new Error('later page failed');
+        },
+      },
+    };
+    indexer = createMessageSearchIndexer({ store, createClient: () => client, logger: { warn: () => {} } });
+
+    indexer.onConnected();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    expect(store.readSession('kept')).toMatchObject({ archived_at: 77, lifecycle_known: 1 });
+    expect(store.readSession('partial-0')).toBeNull();
+    expect((await indexer.status()).lifecycleComplete).toBe(true);
   });
 
   it('filters by session, directory and author, and pages without repeats', async () => {
@@ -355,5 +686,12 @@ describe('snippets', () => {
   it('centres on the longest word of the query', () => {
     const text = `see github first ${'filler '.repeat(40)} then git rebase later`;
     expect(mark(buildSnippet(text, ['git', 'rebase'], 20))).toContain('[rebase]');
+  });
+});
+
+describe('match counts', () => {
+  it('counts each word of the query in any case, the way the chat paints matches', () => {
+    expect(countMatches('Git rebase onto github, then GIT push', ['git', 'rebase'])).toBe(4);
+    expect(countMatches('aaaa', ['aaa'])).toBe(1);
   });
 });

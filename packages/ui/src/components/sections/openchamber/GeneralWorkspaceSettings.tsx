@@ -18,7 +18,6 @@ import {
   SETTINGS_NUMBER_INPUT_CLASS,
   SETTINGS_NUMBER_STEPPER_ROW_CLASS,
   SETTINGS_NUMBER_UNIT_CLASS,
-  SettingsBadge,
   SETTINGS_OPTION_STACK_CLASS,
   SETTINGS_SELECT_ROW_TRIGGER_CLASS,
 } from '@/components/sections/shared/SettingsSection';
@@ -35,9 +34,9 @@ import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { formatShortcutForDisplay } from '@/lib/shortcuts';
 import { isTerminalShell } from '@/lib/terminalShell';
 import { useConfigStore } from '@/stores/useConfigStore';
+import { useEnterpriseMode, useEnterprisePolicyStore } from '@/stores/useEnterprisePolicyStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { MobileWorkspaceTabsSettings } from './MobileWorkspaceTabsSettings';
-import { isNewSetting } from '@/lib/settings/newSettings';
 
 const MESSAGE_STREAM_TRANSPORT_OPTIONS: Array<{ id: 'auto' | 'ws' | 'sse'; labelKey: I18nKey; descriptionKey: I18nKey }> = [
   {
@@ -57,7 +56,6 @@ const MESSAGE_STREAM_TRANSPORT_OPTIONS: Array<{ id: 'auto' | 'ws' | 'sse'; label
   },
 ];
 
-/** Files and the editor: keymap, tree side, saving, hidden files, preview. */
 const FilesAndEditorSection: React.FC = () => {
   const { t } = useI18n();
   const { isMobile } = useDeviceInfo();
@@ -94,9 +92,6 @@ const FilesAndEditorSection: React.FC = () => {
         <SettingsFieldRow
           label={t('settings.openchamber.visual.field.fileEditorKeymap')}
           settingsItem="appearance.file-editor-keymap"
-          labelAccessory={isNewSetting('appearance.file-editor-keymap') ? (
-            <SettingsBadge>{t('settings.view.badge.new')}</SettingsBadge>
-          ) : undefined}
         >
           <SettingsChipGroup
             value={fileEditorKeymap}
@@ -157,9 +152,6 @@ const FilesAndEditorSection: React.FC = () => {
           ariaLabel={t('settings.openchamber.visual.field.autoSaveEnabledAria')}
           info={t('settings.openchamber.visual.field.autoSaveEnabledInfo')}
           settingsItem="appearance.auto-save-enabled"
-          labelAccessory={isNewSetting('appearance.auto-save-enabled') ? (
-            <SettingsBadge>{t('settings.view.badge.new')}</SettingsBadge>
-          ) : undefined}
         />
         {showTreeControls ? (
           <SettingsCheckboxRow
@@ -191,7 +183,6 @@ const FilesAndEditorSection: React.FC = () => {
   );
 };
 
-/** The built-in terminal: which shell, login mode, quick keys. Not in VS Code. */
 const TerminalSection: React.FC = () => {
   const { t } = useI18n();
   const { isMobile } = useDeviceInfo();
@@ -204,6 +195,8 @@ const TerminalSection: React.FC = () => {
   const setShowTerminalQuickKeysOnDesktop = useUIStore((state) => state.setShowTerminalQuickKeysOnDesktop);
   const terminalCloseOnExit = useUIStore((state) => state.terminalCloseOnExit);
   const setTerminalCloseOnExit = useUIStore((state) => state.setTerminalCloseOnExit);
+  const terminalOpenOnProjectAction = useUIStore((state) => state.terminalOpenOnProjectAction);
+  const setTerminalOpenOnProjectAction = useUIStore((state) => state.setTerminalOpenOnProjectAction);
   const [availableTerminalShells, setAvailableTerminalShells] = React.useState<TerminalShellOption[]>([]);
   const [terminalShellRuntimeEpoch, setTerminalShellRuntimeEpoch] = React.useState(0);
 
@@ -285,6 +278,16 @@ const TerminalSection: React.FC = () => {
         />
         {!isMobile ? (
           <SettingsCheckboxRow
+            checked={terminalOpenOnProjectAction}
+            onChange={setTerminalOpenOnProjectAction}
+            label={t('settings.openchamber.visual.field.terminalOpenOnProjectAction')}
+            ariaLabel={t('settings.openchamber.visual.field.terminalOpenOnProjectAction')}
+            info={t('settings.openchamber.visual.field.terminalOpenOnProjectActionInfo')}
+            settingsItem="appearance.terminal-open-on-project-action"
+          />
+        ) : null}
+        {!isMobile ? (
+          <SettingsCheckboxRow
             checked={showTerminalQuickKeysOnDesktop}
             onChange={setShowTerminalQuickKeysOnDesktop}
             label={t('settings.openchamber.visual.field.terminalQuickKeys')}
@@ -301,7 +304,6 @@ const TerminalSection: React.FC = () => {
   );
 };
 
-/** How the window behaves: header tabs, panel motion, scrollbars, where links open. */
 const PanelsAndLinksSection: React.FC = () => {
   const { t } = useI18n();
   const { isMobile } = useDeviceInfo();
@@ -404,7 +406,6 @@ const PanelsAndLinksSection: React.FC = () => {
   );
 };
 
-/** How the window behaves, and the phone's workspace tabs. Not in VS Code. */
 export const GeneralInterfaceSettings: React.FC = () => {
   const { isMobile } = useDeviceInfo();
   if (isVSCodeRuntime()) return null;
@@ -416,7 +417,6 @@ export const GeneralInterfaceSettings: React.FC = () => {
   );
 };
 
-/** Files and the editor, then the terminal. VS Code keeps only the editor settings it applies. */
 export const GeneralFilesAndTerminalSettings: React.FC = () => (
   <>
     <FilesAndEditorSection />
@@ -424,13 +424,19 @@ export const GeneralFilesAndTerminalSettings: React.FC = () => (
   </>
 );
 
-/** The last sections of General: how messages stream in, and usage reports. */
 export const GeneralConnectionAndPrivacySettings: React.FC = () => {
   const { t } = useI18n();
   const messageStreamTransport = useConfigStore((state) => state.settingsMessageStreamTransport);
   const setMessageStreamTransport = useConfigStore((state) => state.setSettingsMessageStreamTransport);
   const reportUsage = useUIStore((state) => state.reportUsage);
   const setReportUsage = useUIStore((state) => state.setReportUsage);
+  const enterpriseMode = useEnterpriseMode();
+  const doNotTrack = useEnterprisePolicyStore((state) => state.doNotTrack);
+  const usageReportsBlockedKey: I18nKey | null = enterpriseMode
+    ? 'settings.openchamber.visual.field.sendAnonymousUsageReportsOffByEnterprise'
+    : doNotTrack
+      ? 'settings.openchamber.visual.field.sendAnonymousUsageReportsOffByDoNotTrack'
+      : null;
   const selectedTransport = MESSAGE_STREAM_TRANSPORT_OPTIONS.find((option) => option.id === messageStreamTransport);
 
   const handleMessageStreamTransportChange = React.useCallback((mode: 'auto' | 'ws' | 'sse') => {
@@ -438,7 +444,6 @@ export const GeneralConnectionAndPrivacySettings: React.FC = () => {
     void updateDesktopSettings({ messageStreamTransport: mode });
   }, [setMessageStreamTransport]);
 
-  // Sync reportUsage changes to server settings
   const handleReportUsageChange = React.useCallback((enabled: boolean) => {
     setReportUsage(enabled);
     void updateDesktopSettings({ reportUsage: enabled });
@@ -466,8 +471,10 @@ export const GeneralConnectionAndPrivacySettings: React.FC = () => {
       </SettingsSection>
       <SettingsSection title={t('settings.openchamber.visual.section.privacy')}>
         <SettingsCheckboxRow
-          checked={reportUsage}
+          checked={reportUsage && usageReportsBlockedKey === null}
           onChange={handleReportUsageChange}
+          disabled={usageReportsBlockedKey !== null}
+          description={usageReportsBlockedKey ? t(usageReportsBlockedKey) : undefined}
           label={t('settings.openchamber.visual.field.sendAnonymousUsageReports')}
           info={t('settings.openchamber.visual.field.sendAnonymousUsageReportsHint')}
           ariaLabel={t('settings.openchamber.visual.field.sendAnonymousUsageReportsAria')}

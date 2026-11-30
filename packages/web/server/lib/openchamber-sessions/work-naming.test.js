@@ -60,6 +60,24 @@ describe('work.name', () => {
     expect(records.get('root').title).toBe('Untitled');
   });
 
+  it("names a lead's direction as its session title, and keeps a name the user gave it", async () => {
+    const lead = { openchamber: { lead: { at: 1 } } };
+    const { namer, records, renameSession, setWorktreeTaskTitle } = setup({
+      sessions: [
+        { id: 'lead', title: 'Untitled', location: { directory: '/wt/feature' }, metadata: lead },
+        { id: 'named', title: 'Mine', location: { directory: '/repo' }, metadata: { openchamber: { ...lead.openchamber, workTitle: { title: 'Mine', by: 'user' } } } },
+      ],
+      worktrees: [{ path: '/repo' }, { path: '/wt/feature' }],
+    });
+
+    expect(await namer.name({ sessionId: 'lead', title: 'Server TS migration' })).toEqual({ task: 'lead', sessionId: 'lead', title: 'Server TS migration', named: true });
+    expect(records.get('lead').title).toBe('Server TS migration');
+    expect(setWorktreeTaskTitle).not.toHaveBeenCalled();
+
+    expect(await namer.name({ sessionId: 'named', title: 'Agent name' })).toMatchObject({ task: 'lead', title: 'Mine', named: false });
+    expect(renameSession).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a name the user gave, by marker or by renaming after the agent', async () => {
     const byMarker = setup({
       sessions: [{ id: 's', title: 'Mine', location: { directory: '/repo' }, metadata: { openchamber: { workTitle: { title: 'Mine', by: 'user' } } } }],
@@ -146,15 +164,15 @@ describe('carrying a task name into a new worktree', () => {
     await namer.carryToWorktree({ sessionId: 'agent', worktree: '/wt/a' });
     await namer.carryToWorktree({ sessionId: 'renamed', worktree: '/wt/b' });
 
-    expect(setWorktreeTaskTitle).toHaveBeenNthCalledWith(1, '/wt/a', { title: 'Login fix', by: 'agent' });
-    expect(setWorktreeTaskTitle).toHaveBeenNthCalledWith(2, '/wt/b', { title: 'My login fix', by: 'agent' });
+    expect(setWorktreeTaskTitle).toHaveBeenNthCalledWith(1, '/wt/a', { title: 'Login fix', by: 'agent', session: 'agent' });
+    expect(setWorktreeTaskTitle).toHaveBeenNthCalledWith(2, '/wt/b', { title: 'My login fix', by: 'agent', session: 'renamed' });
   });
 
   it('carries generated session titles as agent-owned without requiring metadata', async () => {
     const { namer, setWorktreeTaskTitle } = setup({ sessions: [{ id: 's', title: 'New session - 2026-10-27' }] });
 
     await namer.carryToWorktree({ sessionId: 's', worktree: '/wt/a' });
-    expect(setWorktreeTaskTitle).toHaveBeenCalledWith('/wt/a', { title: 'New session - 2026-10-27', by: 'agent' });
+    expect(setWorktreeTaskTitle).toHaveBeenCalledWith('/wt/a', { title: 'New session - 2026-10-27', by: 'agent', session: 's' });
   });
 
   it('preserves explicit user ownership and skips a missing session', async () => {
@@ -162,7 +180,7 @@ describe('carrying a task name into a new worktree', () => {
       { id: 's', title: 'Mine now', metadata: { openchamber: { workTitle: { title: 'Mine', by: 'user' } } } },
     ] });
     await namer.carryToWorktree({ sessionId: 's', worktree: '/wt/a' });
-    expect(setWorktreeTaskTitle).toHaveBeenCalledWith('/wt/a', { title: 'Mine now', by: 'user' });
+    expect(setWorktreeTaskTitle).toHaveBeenCalledWith('/wt/a', { title: 'Mine now', by: 'user', session: 's' });
     expect(await namer.carryToWorktree({ sessionId: 'missing', worktree: '/wt/a' })).toBeNull();
   });
 });

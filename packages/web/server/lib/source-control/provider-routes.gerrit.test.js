@@ -156,6 +156,7 @@ describe('Gerrit through the route shell', () => {
     const { app, gerrit } = await appWith({
       [`POST ${CHANGE}/submit`]: { ...fixtures.change, status: 'MERGED' },
       [`POST ${CHANGE}/ready`]: () => new Response('', { status: 200 }),
+      [`POST ${CHANGE}/wip`]: () => new Response('', { status: 200 }),
       [`POST ${CHANGE}/abandon`]: { ...fixtures.change, status: 'ABANDONED' },
       [`POST ${CHANGE}/revisions/current/review`]: fixtures.reviewResult,
       [`POST ${CHANGE}/revisions/${PS3}/review`]: fixtures.reviewResult,
@@ -173,6 +174,7 @@ describe('Gerrit through the route shell', () => {
       ['/pr/comment', { body: 'A note' }],
       ['/pr/merge', { method: 'submit' }],
       ['/pr/ready', {}],
+      ['/pr/draft', {}],
       ['/pr/state', { state: 'closed' }],
       ['/pr/reviewers', { reviewers: ['1000098'] }],
     ]) {
@@ -204,7 +206,7 @@ describe('Gerrit through the route shell', () => {
     for (const [method, url] of [
       ['post', '/pr/create'], ['post', '/pr/update'], ['post', '/pr/labels'], ['post', '/issues/comment'], ['post', '/issues/state'],
       ['post', '/issues/labels'], ['get', '/issues/list'], ['get', '/issues/get'], ['get', '/issues/comments'],
-      ['post', '/pr/thread/start'], ['post', '/pr/thread/reply'], ['post', '/pr/thread/resolve'], ['get', '/references/labels'],
+      ['post', '/pr/thread/start'], ['post', '/pr/thread/resolve'], ['get', '/references/labels'],
       ['get', `/uploads/${'0'.repeat(32)}/a.png`], ['get', '/references'], ['post', '/references/across'],
       ['get', '/references/detail'], ['get', '/references/status'], ['post', '/auth/start'], ['post', '/auth/complete'], ['post', '/auth/cli'],
     ]) {

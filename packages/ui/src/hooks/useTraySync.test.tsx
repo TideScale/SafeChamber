@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, setSystemTime, test } from 'bun:test';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Window } from 'happy-dom';
@@ -12,9 +12,14 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { getPinnedSessionKey } from '@/lib/sessionPins';
+import { EMPTY_SIDEBAR_SECTION_FILTER } from '@/lib/sidebarSections';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { useI18nStore } from '@/lib/i18n';
+import { dict as germanDictionary } from '@/lib/i18n/messages/de';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useUIStore } from '@/stores/useUIStore';
+import { useQuotaStore } from '@/stores/useQuotaStore';
+import type { ProviderResult } from '@/types/quota';
 import { applyBackgroundShellEvents } from '@/sync/background-shells';
 import { replaceGlobalSessionStatusById, setSessionParentResolver } from '@/sync/global-session-status';
 import {
@@ -34,6 +39,10 @@ const Harness = () => {
   return null;
 };
 
+const flush = () => act(async () => {
+  jest.advanceTimersByTime(500);
+});
+
 const originalHomeInfo = opencodeClient.getFilesystemHomeInfo;
 opencodeClient.getFilesystemHomeInfo = async () => ({ home: '/home' });
 await ensureChatsRootDirectory();
@@ -44,16 +53,18 @@ describe('Dock badge with the macOS menu bar disabled', () => {
   let root: Root;
   const counts: number[] = [];
   const unreadLists: { id: string; title: string; directory: string }[][] = [];
+  const trayLists: string[][] = [];
   let listenerCount = 0;
   let intervalCount = 0;
-  const invoke = async (command: string, args?: { dockBadgeCount?: number; dockUnreadSessions?: { id: string; title: string; directory: string }[] }) => {
+  const invoke = async (command: string, args?: { dockBadgeCount?: number; dockUnreadSessions?: { id: string; title: string; directory: string }[]; sessions?: { id: string }[] }) => {
     if (command === 'desktop_tray_actions_ready') return null;
     expect(command).toBe('desktop_tray_update');
     if (args?.dockBadgeCount !== undefined) counts.push(args.dockBadgeCount);
+    if (args?.sessions) trayLists.push(args.sessions.map((item) => item.id));
     if (args?.dockUnreadSessions) unreadLists.push(args.dockUnreadSessions);
     return null;
   };
-  const listen = async () => { listenerCount += 1; return () => {}; };
+  const listen = async (event: string) => { if (event === 'openchamber:tray-action') listenerCount += 1; return () => {}; };
   const intervals = () => { intervalCount += 1; return 1; };
   let clock = 1;
   const patchSession = (id: string, patch: (time: Session['time']) => Session['time']) => useGlobalSessionsStore.setState((state) => ({
@@ -62,17 +73,16 @@ describe('Dock badge with the macOS menu bar disabled', () => {
   // A turn ends: OpenCode stamps `time.idle`, which leaves the session unread.
   const finishTurn = (id: string) => patchSession(id, (time) => ({ ...time, idle: ++clock }));
   const view = (id: string) => patchSession(id, (time) => ({ ...time, viewed: time.idle }));
-  const flush = async () => {
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 550)); });
-  };
-
   beforeEach(() => {
     dom = new Window({ url: 'http://localhost/' });
+    jest.useFakeTimers();
     Object.assign(dom, {
       __OPENCHAMBER_PLATFORM__: 'darwin',
       __OPENCHAMBER_ELECTRON__: { runtime: 'electron', trayEnabled: false },
       __OPENCHAMBER_DESKTOP__: { invoke, listen },
       setInterval: intervals,
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
     });
     Object.assign(globalThis, {
       window: dom, document: dom.document, navigator: dom.navigator,
@@ -84,6 +94,7 @@ describe('Dock badge with the macOS menu bar disabled', () => {
     useSessionDisplayStore.setState({ showChatsSection: true, showPinnedSection: true, showWorkSection: true });
     counts.length = 0;
     unreadLists.length = 0;
+    trayLists.length = 0;
     listenerCount = 0;
     intervalCount = 0;
     root = createRoot(document.createElement('div'));
@@ -92,6 +103,7 @@ describe('Dock badge with the macOS menu bar disabled', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     useProjectsStore.setState({ projects: [] });
+    jest.useRealTimers();
     await dom.happyDOM.close();
   });
 
@@ -116,20 +128,141 @@ describe('Dock badge with the macOS menu bar disabled', () => {
 
   test('counts a chat while the Chats section is shown', async () => {
     useProjectsStore.setState({ projects: [{ id: 'moved-chat', path: '/tmp/chats' }] });
-    // Pinned and in work, it still has no row elsewhere: those zones leave chats out.
+    // Pinned and in work: In work leaves chats out, and with Pinned hidden too it has no row.
     useGlobalSessionsStore.setState({
       activeSessions: [{
         ...session('chat', undefined, '/tmp/chats', CHAT_DRAFT_PROJECT_ID),
         metadata: { openchamber: { pinned: { at: 1 }, work: { state: 'open' } } },
       }],
     });
-    useSessionDisplayStore.setState({ showChatsSection: false });
+    useSessionDisplayStore.setState({ showChatsSection: false, showPinnedSection: false });
     finishTurn('chat');
     await act(async () => root.render(<Harness />));
     expect(counts).toEqual([0]);
     useSessionDisplayStore.setState({ showChatsSection: true });
     await flush();
     expect(counts).toEqual([0, 1]);
+  });
+
+  describe('a pinned chat with the Chats section hidden', () => {
+    const chatDir = '/home/.config/openchamber/chats/2026-10-26/session-1';
+    const pinnedChat = (list?: string) => {
+      useGlobalSessionsStore.setState({
+        activeSessions: [{
+          ...session('chat', undefined, chatDir, CHAT_DRAFT_PROJECT_ID),
+          metadata: { openchamber: { pinned: list ? { at: 1, list } : { at: 1 } } },
+        }],
+      });
+      const pinKey = getPinnedSessionKey(getRuntimeKey(), chatDir, 'chat');
+      useSessionPinnedStore.setState({ ids: new Set(pinKey ? [pinKey] : []) });
+      finishTurn('chat');
+    };
+    const namedSection = (id: string, pins: string[]) => ({
+      kind: 'custom' as const, id, name: id, grouping: 'time' as const,
+      filter: { ...EMPTY_SIDEBAR_SECTION_FILTER, pins }, claims: false, hideWhenEmpty: true,
+    });
+    let savedSections: ReturnType<typeof useSessionDisplayStore.getState>['sections'];
+    beforeEach(() => {
+      savedSections = useSessionDisplayStore.getState().sections;
+      useSessionDisplayStore.setState({ showChatsSection: false });
+    });
+    afterEach(() => {
+      useSessionPinnedStore.setState({ ids: new Set() });
+      useSessionDisplayStore.setState({ sections: savedSections, hiddenSections: [] });
+    });
+
+    test('counts once while Pinned lists it, and opening it clears the entry', async () => {
+      pinnedChat();
+      await act(async () => root.render(<Harness />));
+      expect(counts).toEqual([1]);
+      expect(unreadLists.at(-1)).toEqual([{ id: 'chat', title: 'chat', directory: chatDir }]);
+      // Shown under Chats as well, it still counts once.
+      useSessionDisplayStore.setState({ showChatsSection: true });
+      await flush();
+      expect(counts).toEqual([1]);
+      view('chat');
+      await flush();
+      expect(counts).toEqual([1, 0]);
+      expect(unreadLists.at(-1)).toEqual([]);
+    });
+
+    test('drops out when Pinned is hidden and no pin section lists it', async () => {
+      pinnedChat();
+      useSessionDisplayStore.setState({ showPinnedSection: false });
+      await act(async () => root.render(<Harness />));
+      expect(counts).toEqual([0]);
+    });
+
+    test('counts a chat in a named list only while a visible section matches that list', async () => {
+      pinnedChat('later');
+      useSessionDisplayStore.setState({ sections: [...savedSections, namedSection('other', ['elsewhere'])] });
+      await act(async () => root.render(<Harness />));
+      // A named list is not the default Pinned list, and the only section asks for another list.
+      expect(counts).toEqual([0]);
+      useSessionDisplayStore.setState({ sections: [...savedSections, namedSection('later-section', ['later'])] });
+      await flush();
+      expect(counts).toEqual([0, 1]);
+      expect(unreadLists.at(-1)?.map((entry) => entry.id)).toEqual(['chat']);
+      useSessionDisplayStore.setState({ hiddenSections: ['later-section'] });
+      await flush();
+      expect(counts).toEqual([0, 1, 0]);
+    });
+
+    const activitySection = (id: string, filter: Partial<typeof EMPTY_SIDEBAR_SECTION_FILTER>) => ({
+      ...namedSection(id, ['later']), filter: { ...EMPTY_SIDEBAR_SECTION_FILTER, pins: ['later'], ...filter },
+    });
+
+    test('reads an archived subtask as the chat activity, as the sidebar does', async () => {
+      pinnedChat('later');
+      useGlobalSessionsStore.setState({
+        archivedSessions: [{ ...session('subtask', 'chat', chatDir, CHAT_DRAFT_PROJECT_ID), time: { created: 1, updated: Date.now(), archived: Date.now() } }],
+      });
+      useSessionDisplayStore.setState({ sections: [...savedSections, activitySection('today', { activity: 'today' })] });
+      try {
+        await act(async () => root.render(<Harness />));
+        expect(counts).toEqual([1]);
+      } finally {
+        useGlobalSessionsStore.setState({ archivedSessions: [] });
+      }
+    });
+
+    test('drops a chat from a Today pin section once the day passes', async () => {
+      const lateEvening = new Date();
+      lateEvening.setHours(23, 30, 0, 0);
+      setSystemTime(lateEvening);
+      try {
+        pinnedChat('later');
+        useGlobalSessionsStore.setState((state) => ({
+          activeSessions: state.activeSessions.map((item) => ({ ...item, time: { ...item.time, updated: lateEvening.getTime() } })),
+        }));
+        useSessionDisplayStore.setState({ sections: [...savedSections, activitySection('today', { activity: 'today' })] });
+        await act(async () => root.render(<Harness />));
+        expect(counts).toEqual([1]);
+        await act(async () => {
+          jest.advanceTimersByTime(31 * 60_000);
+        });
+        expect(counts).toEqual([1, 0]);
+        expect(intervalCount).toBe(0);
+      } finally {
+        setSystemTime();
+      }
+    });
+
+    test('counts a chat in a Needs answer pin section when its question arrives', async () => {
+      pinnedChat('later');
+      useSessionDisplayStore.setState({ sections: [...savedSections, activitySection('asks', { states: ['needs-answer'] })] });
+      try {
+        await act(async () => root.render(<Harness />));
+        expect(counts).toEqual([0]);
+        applyGlobalBlockingRequestEvents(chatDir, [
+          { type: 'permission.asked', properties: { id: 'ask', sessionID: 'chat', action: 'bash', resources: ['ls'] } },
+        ]);
+        await flush();
+        expect(counts).toEqual([0, 1]);
+      } finally {
+        resetGlobalBlockingRequests();
+      }
+    });
   });
 
   test('never counts an unregistered destination through the Pinned or In work zones', async () => {
@@ -215,6 +348,22 @@ describe('Dock badge with the macOS menu bar disabled', () => {
     replaceGlobalSessionStatusById(new Map());
     await flush();
     expect(counts).toEqual([0, 1, 0, 1]);
+
+    view('root');
+    await flush();
+    applyBackgroundShellEvents('/project', [{
+      type: 'shell.started',
+      properties: { shell: { id: 'sh_child', sessionID: 'child', command: 'sleep 300', file: '/tmp/sh_child.out', startedAt: 1 } },
+    }]);
+    finishTurn('root');
+    await flush();
+    expect(counts).toEqual([0, 1, 0, 1, 0]);
+    applyBackgroundShellEvents('/project', [{
+      type: 'shell.ended',
+      properties: { shellID: 'sh_child', end: { kind: 'exited', status: 'exited', exit: 0 }, endedAt: 2 },
+    }]);
+    await flush();
+    expect(counts).toEqual([0, 1, 0, 1, 0, 1]);
     setSessionParentResolver(() => undefined);
   });
 
@@ -245,6 +394,16 @@ describe('Dock badge with the macOS menu bar disabled', () => {
     expect(unreadLists.at(-1)?.map((item) => item.id)).toEqual(
       Array.from({ length: 10 }, (_, index) => `root-${24 - index}`),
     );
+  });
+
+  test('lists the most recent chats first in the tray menu, up to its limit', async () => {
+    Object.assign(dom, { __OPENCHAMBER_ELECTRON__: { runtime: 'electron', trayEnabled: true } });
+    const order = [7, 29, 3, 18, 0, 25, 11, 22, 14, 5, 27, 9, 20, 1, 16, 24, 6, 13, 28, 2, 19, 10, 26, 4, 15, 21, 8, 23, 12, 17];
+    useGlobalSessionsStore.setState({
+      activeSessions: order.map((rank) => ({ ...session(`root-${rank}`), time: { created: 1, updated: 100 + rank } })),
+    });
+    await act(async () => root.render(<Harness />));
+    expect(trayLists.at(-1)).toEqual(Array.from({ length: 20 }, (_, index) => `root-${29 - index}`));
   });
 
   test('keeps the dock unread list in snapshots with the tray enabled too', async () => {
@@ -283,25 +442,27 @@ describe('tray approvals carry whether a permission can be remembered', () => {
   const previousProjects = useProjectsStore.getState().projects;
   let dom: Window;
   let root: Root;
-  const snapshots: Array<{ approvals?: Array<{ id: string; canSave: boolean }> }> = [];
+  const snapshots: Array<{ approvals?: Array<{ id: string; canSave: boolean }>; instanceName?: string }> = [];
   const invoke = async (command: string, args?: { approvals?: Array<{ id: string; canSave: boolean }> }) => {
     if (command === 'desktop_tray_update') snapshots.push(args as never);
     return null;
   };
   const listen = async () => () => {};
-  const flush = async () => {
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 550)); });
-  };
   const canSaveById = () => Object.fromEntries(
     (snapshots.at(-1)?.approvals ?? []).map((a) => [a.id, a.canSave]),
   );
 
   beforeEach(() => {
     dom = new Window({ url: 'http://localhost/' });
+    jest.useFakeTimers();
     Object.assign(dom, {
       __OPENCHAMBER_PLATFORM__: 'darwin',
       __OPENCHAMBER_ELECTRON__: { runtime: 'electron', trayEnabled: true },
       __OPENCHAMBER_DESKTOP__: { invoke, listen },
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
     });
     Object.assign(globalThis, {
       window: dom, document: dom.document, navigator: dom.navigator,
@@ -319,6 +480,7 @@ describe('tray approvals carry whether a permission can be remembered', () => {
     await act(async () => root.unmount());
     resetGlobalBlockingRequests();
     useProjectsStore.setState({ projects: previousProjects });
+    jest.useRealTimers();
     await dom.happyDOM.close();
   });
 
@@ -331,6 +493,20 @@ describe('tray approvals carry whether a permission can be remembered', () => {
     await flush();
 
     expect(canSaveById()).toEqual({ 'live-save': true, 'live-once': false });
+  });
+
+  test('updates the local instance label when the language changes', async () => {
+    const original = useI18nStore.getState().dictionary;
+    try {
+      await act(async () => root.render(<Harness />));
+      await flush();
+      expect(snapshots.at(-1)?.instanceName).toBe('Local OpenChamber');
+      useI18nStore.setState({ dictionary: germanDictionary });
+      await flush();
+      expect(snapshots.at(-1)?.instanceName).toBe('Lokales OpenChamber');
+    } finally {
+      useI18nStore.setState({ dictionary: original });
+    }
   });
 
   test('a seeded ask does too, so an unopened directory does not lose the option', async () => {
@@ -367,6 +543,73 @@ describe('tray approvals carry whether a permission can be remembered', () => {
   });
 });
 
+describe('tray usage names the account its meters belong to', () => {
+  let dom: Window;
+  let root: Root;
+  const previousQuota = useQuotaStore.getState();
+  const groups: Array<Array<{ provider: string; account: string | null }>> = [];
+  const invoke = async (command: string, args?: { usage?: { groups: Array<{ provider: string; account: string | null }> } }) => {
+    if (command === 'desktop_tray_update') groups.push(args?.usage?.groups ?? []);
+    return null;
+  };
+  const listen = async () => () => {};
+  const goResult = (accountLabel: string): ProviderResult => ({
+    providerId: 'opencode-go', providerName: 'OpenCode Go', ok: true, configured: true, accountLabel, fetchedAt: 1,
+    usage: { windows: { '5h': {
+      usedPercent: 25, remainingPercent: 75, windowSeconds: 18_000, resetAfterSeconds: null,
+      resetAt: null, resetAtFormatted: null, resetAfterFormatted: null,
+    } } },
+  });
+
+  beforeEach(() => {
+    dom = new Window({ url: 'http://localhost/' });
+    jest.useFakeTimers();
+    Object.assign(dom, {
+      __OPENCHAMBER_PLATFORM__: 'darwin',
+      __OPENCHAMBER_ELECTRON__: { runtime: 'electron', trayEnabled: true },
+      __OPENCHAMBER_DESKTOP__: { invoke, listen },
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
+    });
+    Object.assign(globalThis, {
+      window: dom, document: dom.document, navigator: dom.navigator,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    // Already loaded for this runtime, so mounting the tray starts no quota read.
+    useQuotaStore.setState({ loadedRuntimeKey: getRuntimeKey(), dropdownProviderIds: ['opencode-go'], results: [] });
+    groups.length = 0;
+    root = createRoot(document.createElement('div'));
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    useQuotaStore.setState(previousQuota, true);
+    jest.useRealTimers();
+    await dom.happyDOM.close();
+  });
+
+  test('a switch between accounts with equal meters still reaches the tray', async () => {
+    await act(async () => root.render(<Harness />));
+    useQuotaStore.setState({ results: [goResult('outlook')] });
+    await flush();
+    expect(groups.at(-1)).toMatchObject([{ provider: 'OpenCode Go', account: 'outlook' }]);
+
+    useQuotaStore.setState({ results: [goResult('solar tool')] });
+    await flush();
+    expect(groups.at(-1)).toMatchObject([{ provider: 'OpenCode Go', account: 'solar tool' }]);
+  });
+
+  test('a Codex sign-in email stays out of the tray heading', async () => {
+    useQuotaStore.setState({ dropdownProviderIds: ['codex'] });
+    await act(async () => root.render(<Harness />));
+    useQuotaStore.setState({ results: [{ ...goResult('cli@example.com'), providerId: 'codex', providerName: 'Codex' }] });
+    await flush();
+    expect(groups.at(-1)).toMatchObject([{ provider: 'Codex', account: null }]);
+  });
+});
+
 type TraySnapshotForTest = {
   sessions?: Array<{ id: string }>;
   approvals?: Array<{ id: string }>;
@@ -386,17 +629,19 @@ describe('Tray sessions follow the configured projects', () => {
     return null;
   };
   const listen = async () => () => {};
-  const flush = async () => {
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 550)); });
-  };
   const lastSnapshot = () => snapshots.at(-1);
 
   beforeEach(() => {
     dom = new Window({ url: 'http://localhost/' });
+    jest.useFakeTimers();
     Object.assign(dom, {
       __OPENCHAMBER_PLATFORM__: 'darwin',
       __OPENCHAMBER_ELECTRON__: { runtime: 'electron', trayEnabled: true },
       __OPENCHAMBER_DESKTOP__: { invoke, listen },
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
     });
     Object.assign(globalThis, {
       window: dom, document: dom.document, navigator: dom.navigator,
@@ -421,6 +666,7 @@ describe('Tray sessions follow the configured projects', () => {
     resetGlobalBlockingRequests();
     useProjectsStore.setState({ projects: [] });
     useSessionUIStore.setState({ availableWorktreesByProject: new Map() });
+    jest.useRealTimers();
     await dom.happyDOM.close();
   });
 

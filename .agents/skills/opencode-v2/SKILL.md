@@ -91,13 +91,13 @@ it drops". Behaviour that may be intended goes up as "bug or intended?", not
 as a fix.
 
 Open asks upstream (OpenCode Slack): declaring 500 bodies on session
-mutations; `provider.list` and `agent.list` waiting for plugin activation the
-way `model.list` does since 2.0.27 (done in 2.2.0; the cold-catalog
-recovery in `useConfigStore` can go); built-in provider plugins setting
+mutations; built-in provider plugins setting
 attribution headers only when the client has not set its own, so a client can
 name itself to a provider (today some plugins overwrite provider-level
 headers). Dropped: an import route for missing 1.x
-sessions (the top-up workaround is enough). Check the newest tag before re-asking.
+sessions (the top-up workaround is enough); `agent.list` waiting for plugin
+activation (2.4.0 made every route answer at once, and waiting is the
+client's job). Check the newest tag before re-asking.
 
 Watched upstream issues, checked on every new tag (status with
 `gh issue view <n> --repo anomalyco/opencode`, then the tag's diff):
@@ -106,10 +106,51 @@ Watched upstream issues, checked on every new tag (status with
   #44773, so each call starts a second copy of every local MCP server. Until
   it is fixed, Jev stays off OpenCode's `generate/decisions`; once it is,
   Jev calls can move to that route (`routing/DOCUMENTATION.md`).
-- **#59606**: `PredicateQuestion` has no `criteria`, so the Jev features that
-  ask yes/no questions with true/false criteria (`session-work/questions.js`,
-  `session-goal/audit.js`) cannot move to `generate/decisions` without
-  re-measured wording.
+- **#59606** (closed): `PredicateQuestion` had no `criteria`. 2.2.7 adds an optional
+  `criteria: { true?, false? }` (#62819), so the Jev
+  features that ask yes/no questions with true/false criteria
+  (`session-work/questions.js`, `session-goal/audit.js`) can move once #59605
+  is fixed, after re-measuring their wording against OpenCode's prompt.
+
+## Patches over OpenCode's bugs
+
+The bundled server carries patches in `packages/web/scripts/prepare-opencode-server.mjs` and `packages/web/opencode-server/` (reasons in `packages/web/opencode-server/DOCUMENTATION.md`). On every new tag, read
+`git diff vPINNED..vNEWEST -- packages/core/src/filesystem/watcher.ts packages/core/src/filesystem/location-watcher.ts packages/core/src/vcs.ts packages/core/src/mcp/stdio.ts packages/core/src/mcp/pool.ts packages/cli/script/build.ts`
+and say for each patch whether it stays:
+
+- **Deleted folder** (`fs.watch` wrapper in `windows-folder-watch.mjs`): goes when `watcher.ts` itself closes
+  a watch whose event carries an absolute path, or stops using `fs.watch` for
+  folders. Nothing fails when OpenCode changes here, so only this check finds
+  a patch that is no longer needed or no longer reached.
+- **Unchanged `HEAD`** (`headWatchPlugin` in
+  `packages/web/scripts/prepare-opencode-server.mjs`): goes when OpenCode
+  ignores a `HEAD` event whose file did not change. Bundling fails when the
+  rewritten text is gone: port the rewrite, or remove it if OpenCode fixed the
+  cause. The build cannot see a `HEAD` watch that moved to another path while
+  the old text stayed, so check that `location-watcher.ts` still subscribes
+  with `type: "file"`.
+- **MCP pooling defaults and chat `cwd` pooling** (`mcpPoolCwdPlugin` in
+  `packages/web/scripts/prepare-opencode-server.mjs` + `packages/web/opencode-server/mcp-pool-cwd.mjs`):
+  rewrites `makeEntry` so non-legacy remote MCP servers pool unless
+  `pool: false`, non-legacy local stdio MCP servers under the managed chats root
+  pool under `<chatsRoot>` unless `pool: false` (preserving explicit `cwd`), and
+  local servers in regular projects keep `pool: false` unless opted in. Bundling
+  fails if `makeEntry`, its `pooled` expression, the shared slot's `spec` in `open`,
+  or the pool key's `McpStdio.resolveCwd` call changes: port the rewrite, or
+  remove it if OpenCode changes its default pooling and chat-directory keying.
+  The private fallback keeps the original location directory. Never rewrite the
+  `makeEntry` directory: legacy negotiation and refused shared handshakes reuse
+  it for private connections.
+- **Bundled worker threads** (`workerUrlPlugin` and `workerEntries` in
+  `packages/web/scripts/prepare-opencode-server.mjs`): bundles `photon-worker`
+  and `claude-folder-worker` as `.mjs` files beside `chunks/`. Bundling fails if
+  either specifier or entrypoint disappears, and checking `packages/cli/script/build.ts`
+  catches any new worker thread OpenCode adds on a new tag.
+
+A patch is removed or ported only after its Windows scenario ran on the new
+tag's staged server: delete an open worktree and see idle CPU fall back to
+near zero; change only the access time of `.git/HEAD` repeatedly and see no
+git commands; switch a branch and see `/api/vcs` report it.
 
 ## Settled: ours stays, rejected
 
@@ -131,14 +172,34 @@ tag brings a capability that answers the stated reason.
 Verified against live 2.x servers; re-check on a newer tag before relying on a
 gap.
 
-- **A cold location's catalog is not authoritative.** The first provider/model
-  read for a directory not started yet answers an empty list, then a partial
-  one without plugin providers, and the full list about two seconds later,
-  announced by `provider.updated` / `model.updated` with that
-  `location.directory`. Recovery rides on those events (`markConfigCatalogStale`).
-  Since 2.0.27 `model.list` and `model.default` wait up to 5 seconds for the
-  location's plugins; `provider.list` and `agent.list` still answer early, so
-  the recovery stays.
+- **A cold location's catalog is not authoritative, and the client waits.**
+  Since 2.4.0 no route waits for plugins (#63814): the first model, provider,
+  agent or default-model read of a directory not started yet answers an empty
+  list (`null` default), and the full one comes once the plugins activated,
+  about half a second later on a bare config, announced by `*.updated` events
+  with that `location.directory`. `plugin.list` stays empty until the first
+  activation ends, so every catalog read first calls `waitForLocationPlugins`
+  (`packages/ui/src/lib/opencode/location-plugins.ts` for the UI,
+  `packages/web/server/lib/opencode/location-plugins.ts` for the server and
+  VS Code, `waitForPluginList` there for raw-fetch readers such as the message
+  queue and session warming): it polls `plugin.list` every 25 ms for up to 5 seconds, as
+  OpenCode's own CLI does (`packages/cli/src/services/plugin-startup.ts`).
+  On a warm location that is one quick request. A failed probe or a runtime
+  switch counts as not ready: catalog reads that would commit an empty answer
+  throw, readers that only refine (agents, skills) read anyway. `listAgents` reads first and
+  waits only on an empty answer; committing the empty list made the agent
+  picker flag the session's agent as missing. Server session selection
+  (`openchamber-sessions/selection-inputs.ts`) refuses default selection with
+  503 when the wait runs out, or when an OpenCode before 2.4 answers
+  `ServiceUnavailableError` with `service: 'plugin'`. Recovery after a
+  partial read still rides on the events (`markConfigCatalogStale`). A new
+  catalog read goes through the wait too.
+- **`generate.*` runs in the global config location** (`~/.config/opencode`),
+  whatever directory the request names, and no longer waits for its plugins:
+  the first call after start, or after an hour idle, answers
+  `ModelNotFoundError` for a model a plugin provides. Small-model generation,
+  the VS Code commit-message bridge and `image.generate` retry that error with
+  backoff.
 - **Plugin providers exist only in the running OpenCode.** Nothing about them
   reaches `opencode.json` or `auth.json`; `/api/provider` is the only view, and
   it strips `options.fetch`, so nothing tells a directly callable provider from
@@ -154,6 +215,47 @@ gap.
   subagent's child session (no job-cancel route) reports "Subagent cancelled".
   Agents relaunch either, so `stopBackgroundShell` and `stopSubagent` post a
   cancellation note to the agent first.
+- **Subagents always run in the background since 2.3.0.** The `subagent`
+  call settles at once with `metadata.status: "running"`, and the parent gets
+  a `<background-result kind="subagent">` report every time the child goes
+  idle (`<subagent>` before 2.4.0; `background-result.ts` reads both). Foreground calls exist
+  only in older history; `readBackgroundSubagentChildID` tells the two apart.
+- **Any session created with `parentID` reports to its parent** (2.3.0):
+  every busy period that ends with an assistant message sends a `<background-result kind="subagent">`
+  report into the parent's inbox and wakes it for a model turn, whoever
+  prompted the child. There is no opt-out (`subagent.notify` was removed in
+  #63413). A session OpenChamber runs and collects itself, such as a workflow
+  agent, is created without `parentID` and linked by metadata
+  (`workflows/DOCUMENTATION.md`).
+- **A plugin tool that reads `context.signal` opts into a cooperative stop**
+  (2.3.0): on the user's Stop the signal aborts and whatever the tool returns
+  is stored as the call's result. The `agent-tool` plugin reads it, so its
+  generated `execute` rethrows once the signal aborted
+  (`agent-tool/DOCUMENTATION.md`).
+- **A shell call the user stops fails with the output so far** (2.3.0):
+  `metadata.interrupted: true` and `metadata.notice` (the model's note at the
+  end of the message). The row shows it as stopped (`toInterruptedShellPart`).
+- **Built-in tool names moved in 2.4.0.** The image tool is `generate_image`
+  (was `experimental_image_generate`, also the image-job notice's `source`);
+  automations have their own `automation` namespace (`automation_list` in the
+  registry, `automation.list` in Code Mode) and session tools sit under
+  `opencode.session` (`opencode_session_rename`, `opencode.session.rename`).
+  `opencodeNamespaceTool` reads every form; plugin IDs did not change.
+- **MCP skills** (2.4.2, flag `mcp_skills`, off in releases): `skill.list`
+  returns a server's skill as `<server>:<skill>` with path
+  `skill://<id>/SKILL.md` and an empty `content`; the body comes from
+  `experimental.skill.file`, and a prompt that attaches one can fail with
+  `SkillLoadError` (502). OpenCode caches a read body per digest for the life
+  of the process, so testing a failing read needs a fresh OpenCode.
+- **Tool results carry no structured output on the wire.** The UI reads
+  `content` text and `metadata`; a tool's `output` schema change (2.3.0 made
+  edit/write strings and patch `{}`) does not reach it.
+- **`time.firstToken`** on assistant messages (2.3.0, event
+  `session.step.first-token`) marks the first output of any kind, a tool call
+  included, so it is not a text TTFT.
+- **`settings.tls` on a provider** (2.3.0) presents a client certificate on
+  model requests only: web fetch, remote MCP servers and OpenChamber's own
+  requests do not get it, which is why model discovery presents it itself.
 - **`opencode run --agent X` uses the default model**, not the agent's: pass
   `-m provider/model#variant` in batch runs.
 - **A shell allowlist is code execution** for an agent that reads untrusted
@@ -183,27 +285,29 @@ gap.
 - Minimum supported version: `MINIMUM_OPENCODE_VERSION` in
   `packages/web/server/lib/opencode/compatibility.js`; raise it when OpenChamber
   starts depending on a route a newer tag added.
-- Pinned version: `opencodeCli.version` in `packages/electron/package.json`
-  (the bundled binary) and `@opencode/client` / `@opencode/schema` in the
-  root, ui, web and vscode manifests, plus `@opencode/cli@` in the
-  Dockerfile. They move together, including `opencode.url` in `flake.nix`
-  (see the bump steps).
+- Pinned version: the `@opencode/*` devDependencies in
+  `packages/web/package.json` and `packages/electron/package.json` (`@opencode/server` and the packages the
+  bundled server imports, `packages/web/opencode-server`), the four native wrapper packages in `packages/web/package.json` `dependencies` (`@lydell/node-pty`, `@parcel/watcher`, `@ff-labs/fff-node`, `@opencode/pty`), and
+  `@opencode/client` / `@opencode/schema` in the root, ui, web and vscode
+  manifests. They move together,
+  including `opencode.url` in `flake.nix` (see the bump steps).
 
 ## "What's new in OpenCode 2.x?"
 
 Answer from the diff. Done when every API-facing change between the pinned
 tag and the newest tag is classified.
 
-1. In the reference checkout: `git fetch origin --tags`, pinned = `opencodeCli.version`,
+1. In the reference checkout: `git fetch origin --tags`, pinned = the `@opencode/server` version in `packages/electron/package.json`,
    newest = `git tag -l 'v2.*' | sort -V | tail -1`, then
    `git diff --stat vPINNED..vNEWEST -- packages/schema/src packages/protocol/src packages/server/src packages/client packages/plugin/src`. Ignore `packages/tui`, `packages/app`, `packages/web`.
 2. Classify each change to a route, event, schema or plugin hook:
    **breaks us** (name the consuming OpenChamber file), **fixes a workaround**
    (name the one above that can go and what the user gains), **closes an open
    ask**, or **neutral**.
-3. Check every watched upstream issue above against the new tag.
+3. Check every watched upstream issue and every patch above (*Patches over
+   OpenCode's bugs*) against the new tag.
 4. Report in that order with the maintainer's decisions explicit: remove,
-   adopt, still ask, and which watched issue the tag closes.
+   adopt, still ask, which watched issue the tag closes, and which patch stays.
 
 ## Bumping the pinned OpenCode
 
@@ -211,8 +315,19 @@ Move every pin to the same tag and check out that tag in the reference
 checkout (`git checkout vX.Y.Z` in `~/projects/opencode`), `bun install`, then `bun run type-check`
 (it covers `packages/ui`, `packages/web` and `packages/vscode`); the isolated ui suites; web vitest; vscode
 tests. A new message `type` or event needs a case in `model.ts` and
-`events.ts` before it renders. Verify `@opencode/cli@<tag>` exists on npm:
-the desktop packaging and the Docker image install it.
+`events.ts` before it renders.
+
+Both `@openchamber/web` (including the Docker image) and desktop bundle OpenCode's server from those npm packages
+(`packages/web/opencode-server`), and `server.mjs` there copies the
+option mapping of OpenCode's `packages/cli/src/server-process.ts`. Diff that
+file between the tags (`git diff vOLD..vNEW -- packages/cli/src/server-process.ts packages/cli/src/node packages/cli/vite.node.config.ts`)
+and carry over every change to the `default` and `stdio` modes: a new
+environment variable, option or startup step, and a new native loader or
+rewrite in the Node build. Then `bun run --cwd packages/web prepare:opencode-server`,
+`bun run --cwd packages/electron prepare:opencode-server` and `verify:opencode-server`,
+and one real turn through the staged server
+(`packages/web/opencode-server/DOCUMENTATION.md`). A bump also runs the check in
+*Patches over OpenCode's bugs*.
 
 Set `opencode.url` in `flake.nix` to the same `vX.Y.Z` tag and run
 `nix flake update opencode` from the OpenChamber root. Include `flake.nix` and
@@ -231,9 +346,17 @@ mismatch, add an entry for the new tag with all three systems and drop the old
 tag's entry:
 
 - **aarch64-darwin**: the `got:` of a local `nix build --no-link .#openchamber`.
-- **aarch64-linux**: `colima start`, then
-  `docker run --rm --platform linux/arm64 nixos/nix sh -c "nix --extra-experimental-features 'nix-command flakes' build --no-link github:anomalyco/opencode/vX.Y.Z#node_modules_updater"`
-  prints `got:`. Leave colima in the state you found it.
-- **x86_64-linux**: the `got:` in the `nix-eval` CI job's mismatch output.
-  An Apple Silicon Mac cannot compute it: `nixos/nix` under Rosetta or qemu
+- **x86_64-linux and aarch64-linux**: push the bump, then
+  `gh workflow run nix-eval.yml --ref <branch>`; each failing job's log shows
+  `got:`. Add both, push, and run it again until all three jobs pass. Building
+  OpenCode's own flake in Docker (`node_modules_updater`) gives a different
+  hash, because it uses OpenCode's nixpkgs and Bun, not ours. An Apple Silicon
+  Mac cannot compute x86_64-linux at all: `nixos/nix` under Rosetta or qemu
   fails on the pty, and Bun crashes under qemu (no AVX).
+
+The Linux half is part of the bump, not a separate decision: once the bump is
+committed and the local darwin build passes, push the branch and run
+`nix-eval` without asking, then fix the hashes, commit, push and rerun until
+all three jobs pass. The bump is done only then. A darwin mismatch means the
+Linux hashes are stale too, so run `nix-eval` even when you cannot see them fail
+locally.

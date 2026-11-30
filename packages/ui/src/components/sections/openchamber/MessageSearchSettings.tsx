@@ -17,10 +17,7 @@ import {
 } from '@/lib/messageSearch';
 import { useUIStore } from '@/stores/useUIStore';
 
-// The server follows the switch after the debounced settings save, and fills
-// the index in the background: the status is read again until it settles.
 const STATUS_POLL_MS = 2_000;
-const REASONING_WALK_GRACE_POLLS = 3;
 
 type StatusView =
   | { kind: 'loading' }
@@ -42,40 +39,22 @@ const formatSize = (bytes: number): string => {
   }).format(megabytes);
 };
 
-/**
- * Settings → Chat → Message search. One opt-in switch: off, the server keeps
- * no index running and the palette and chat offer no message search. The
- * index row stays visible either way, with rebuild while on and delete while
- * off. Not offered in VS Code, which has no OpenChamber server.
- */
 export const MessageSearchSettings: React.FC = () => {
   const { t } = useI18n();
   const enabled = useUIStore((state) => state.messageSearchEnabled);
   const setEnabled = useUIStore((state) => state.setMessageSearchEnabled);
-  const reasoning = useUIStore((state) => state.messageSearchReasoningEnabled);
-  const setReasoning = useUIStore((state) => state.setMessageSearchReasoningEnabled);
   const [view, setView] = React.useState<StatusView>({ kind: 'loading' });
   const [working, setWorking] = React.useState(false);
 
-  // Turning reasoning on starts a walk that re-reads every conversation. The
-  // save reaches the server after a debounce, so a settled answer right after
-  // the switch may predate it: a few more reads wait for the walk to show up.
-  const previousReasoningRef = React.useRef(reasoning);
   React.useEffect(() => {
-    const expectWalk = enabled && reasoning && !previousReasoningRef.current;
-    previousReasoningRef.current = reasoning;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let grace = expectWalk ? REASONING_WALK_GRACE_POLLS : 0;
     const poll = () => {
       readMessageSearchStatus(controller.signal)
         .then((status) => {
           if (controller.signal.aborted) return;
           setView({ kind: 'ready', status });
-          if (status.index?.backfill.state === 'running') grace = 0;
-          const waitForWalk = grace > 0;
-          grace -= 1;
-          if (!isSettled(status, enabled) || waitForWalk) timer = setTimeout(poll, STATUS_POLL_MS);
+          if (!isSettled(status, enabled)) timer = setTimeout(poll, STATUS_POLL_MS);
         })
         .catch(() => {
           if (!controller.signal.aborted) setView({ kind: 'error' });
@@ -86,7 +65,7 @@ export const MessageSearchSettings: React.FC = () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [enabled, reasoning]);
+  }, [enabled]);
 
   const handleDelete = React.useCallback(() => {
     setWorking(true);
@@ -122,7 +101,6 @@ export const MessageSearchSettings: React.FC = () => {
       size,
     });
   } else {
-    // Switched on, the server has not picked it up yet.
     statusText = t('settings.openchamber.messageSearch.status.loading');
   }
 
@@ -138,15 +116,6 @@ export const MessageSearchSettings: React.FC = () => {
         info={t('settings.openchamber.messageSearch.field.enabledInfo')}
       />
       <SettingsInset>
-        <SettingsCheckboxRow
-          settingsItem="chat.message-search-reasoning"
-          checked={enabled && reasoning}
-          onChange={setReasoning}
-          disabled={!enabled || unsupported}
-          label={t('settings.openchamber.messageSearch.field.reasoning')}
-          ariaLabel={t('settings.openchamber.messageSearch.field.reasoning')}
-          info={t('settings.openchamber.messageSearch.field.reasoningInfo')}
-        />
         <SettingsFieldRow label={t('settings.openchamber.messageSearch.field.index')}>
           {enabled ? (
             <Button

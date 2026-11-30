@@ -30,10 +30,6 @@ export const getAuthoritativeSessionFolderOwnerKey = (
 
 const WORK_FOLDER_OWNER_PREFIX = 'work:';
 
-/**
- * A worktree or a space lists its own sessions and is filed whole, so its
- * sessions are not the project's to file: they own only the folders inside it.
- */
 export const getWorkFolderOwnerKey = (directory: string): string => `${WORK_FOLDER_OWNER_PREFIX}${directory}`;
 
 export const getGroupFolderOwnerKey = (
@@ -46,7 +42,16 @@ export const getGroupFolderOwnerKey = (
     : getSessionFolderOwnerKey(projectId, group.directory);
 };
 
-/** The directory of the worktree or space whose folders an owner key names, or null. */
+export const resolveSessionFolderOwnerKey = (
+  session: Session,
+  owner: DirectoryOwner | undefined,
+  isRunLane: boolean,
+): string | null => (
+  owner && owner.kind !== 'project' && !isRunLane
+    ? getWorkFolderOwnerKey(owner.scopeDirectory)
+    : getAuthoritativeSessionFolderOwnerKey(session, owner)
+);
+
 export const getWorkFolderScope = (ownerKey: string | null | undefined): string | null => (
   ownerKey?.startsWith(WORK_FOLDER_OWNER_PREFIX) ? ownerKey.slice(WORK_FOLDER_OWNER_PREFIX.length) : null
 );

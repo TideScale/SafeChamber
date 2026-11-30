@@ -4,6 +4,7 @@ import type {
   CreateChangeRequestInput,
   MergeChangeRequestInput,
   ReadyChangeRequestInput,
+  DraftChangeRequestInput,
   SourceControlCreateMutationTarget,
   SourceControlExistingMutationTarget,
   SourceControlIdentity,
@@ -12,9 +13,12 @@ import type {
   UpdateChangeRequestInput,
 } from '@openchamber/ui/lib/api/types';
 import { SourceControlInstanceOtherProviderError } from '@openchamber/ui/lib/api/types';
+import type { RuntimeFetchOptions } from '@openchamber/ui/lib/runtime-fetch';
+import { buildManagedAccountOptions } from '@openchamber/ui/lib/source-control/identity';
+import { githubLikeDescriptor } from '@openchamber/ui/lib/source-control/providers/descriptor.fixture';
 import { configureWebTransportBinding, createWebSourceControlAPI, removeWebTransportBinding } from './source-control';
 
-const runtimeFetchMock = vi.fn(async (): Promise<Response> => Response.json({}));
+const runtimeFetchMock = vi.fn(async (_input?: string, _init?: RuntimeFetchOptions): Promise<Response> => Response.json({}));
 const identity: SourceControlIdentity = { provider: 'github', instance: 'https://GitHub.com/' };
 const readContext: SourceControlReadContext = {
   ...identity,
@@ -40,6 +44,7 @@ interface MutationTestResult {
   merged?: boolean | string;
   message?: string;
   ready?: boolean;
+  draft?: boolean | string;
   commented?: boolean | string;
   state?: string;
   unexpected?: boolean;
@@ -266,6 +271,22 @@ describe('createWebSourceControlAPI', () => {
     }));
     await expect(createWebSourceControlAPI({ fetch: runtimeFetchMock }).repositoryContext('/repo'))
       .rejects.toThrow('invalid repository remote');
+  });
+
+  it('keeps a remote\'s resolved SSH alias host only when it is a host name', async () => {
+    const endpoint = { displayUrl: 'git@gh-work:team/repo.git', fingerprint: 'alias' };
+    const context = (sshHostName: unknown) => Response.json({
+      supported: true, repositoryId: 'repo_one', configRevision: 'config_one', bare: false,
+      remotes: [{ name: 'origin', fetch: endpoint, push: endpoint, sshHostName }],
+    });
+    runtimeFetchMock.mockResolvedValueOnce(context('github.com'));
+    await expect(createWebSourceControlAPI({ fetch: runtimeFetchMock }).repositoryContext('/repo'))
+      .resolves.toMatchObject({ remotes: [{ name: 'origin', sshHostName: 'github.com' }] });
+    for (const value of ['-oProxyCommand=x', 'github.com/evil', 42]) {
+      runtimeFetchMock.mockResolvedValueOnce(context(value));
+      const read = await createWebSourceControlAPI({ fetch: runtimeFetchMock }).repositoryContext('/repo');
+      expect(read.remotes[0]).not.toHaveProperty('sshHostName');
+    }
   });
 
   it('serializes exact remote removal and confirmed full reset intents without retry', async () => {
@@ -592,6 +613,63 @@ describe('createWebSourceControlAPI', () => {
     });
   });
 
+  it('asks for an issue\'s cross-references only when the caller does', async () => {
+    const issue = {
+      ...githubIdentity, id: 'acme/app#1', number: 1, project: githubProject('acme', 'app'),
+      title: 'First issue', url: 'https://github.com/acme/app/issues/1', state: 'open',
+      references: [{
+        kind: 'issue', number: 5, title: 'Mentioning issue', url: 'https://github.com/acme/app/issues/5',
+        repo: 'acme/app', createdAt: '2026-11-12T16:47:27Z', author: { login: 'gaojunran' }, willCloseTarget: false,
+      }],
+    };
+    const queries: string[] = [];
+    let call = 0;
+    const fetch = vi.fn(async (_input?: string, init?: RuntimeFetchOptions): Promise<Response> => {
+      queries.push(String(init?.query ?? ''));
+      call += 1;
+      return Response.json(call === 1 ? issue : { ...issue, references: undefined });
+    });
+    const api = createWebSourceControlAPI({ fetch });
+
+    const asked = await api.issueGet(readContext, 1, { owner: 'acme', name: 'app' }, { includeReferences: true });
+    expect(asked?.references).toHaveLength(1);
+    expect(asked?.references?.[0]).toMatchObject({ kind: 'issue', number: 5, repo: 'acme/app', author: { login: 'gaojunran' } });
+    expect(queries[0]).toContain('references=1');
+
+    const plain = await api.issueGet(readContext, 1, { owner: 'acme', name: 'app' });
+    expect(plain).not.toHaveProperty('references');
+    expect(queries[1]).not.toContain('references=1');
+  });
+
+  it('drops malformed cross-references and leaves the field out when none survive', async () => {
+    const link = {
+      kind: 'issue', number: 5, url: 'https://github.com/acme/app/issues/5', createdAt: '2026-11-12T16:47:27Z',
+    };
+    const malformed = [{ ...link, kind: 'sticky' }, { ...link, url: 'javascript:alert(1)' }];
+    const issue = {
+      ...githubIdentity, id: 'acme/app#1', number: 1, project: githubProject('acme', 'app'),
+      title: 'First issue', url: 'https://github.com/acme/app/issues/1', state: 'open',
+    };
+    const pull = {
+      ...githubIdentity, id: 'acme/app#2', number: 2, project: githubProject('acme', 'app'), title: 'Fix', url: 'https://github.com/acme/app/pull/2',
+      state: 'open', draft: false, base: 'main', head: 'fix', headSha: 'abc',
+    };
+    const context = {
+      identity: githubIdentity, project: githubProject('acme', 'app'), changeRequest: pull,
+      issueComments: [], reviewComments: [], files: [], diff: '', ci: null, fetchedAt: 1,
+    };
+    const answers = [
+      { ...issue, references: malformed },
+      { ...context, references: malformed },
+      { ...context, references: [...malformed, link] },
+    ];
+    const api = createWebSourceControlAPI({ fetch: vi.fn(async () => Response.json(answers.shift())) });
+
+    expect(await api.issueGet(readContext, 1, undefined, { includeReferences: true })).not.toHaveProperty('references');
+    expect(await api.changeRequestContext(readContext, 2, { includeReferences: true })).not.toHaveProperty('references');
+    expect((await api.changeRequestContext(readContext, 2, { includeReferences: true })).references).toEqual([link]);
+  });
+
   it('rejects malformed issue and project read payloads', async () => {
     const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
 
@@ -684,6 +762,45 @@ describe('createWebSourceControlAPI', () => {
         user: { provider: 'github', instance: 'github.com', id: '8', username: 'cli-user' },
       },
     });
+  });
+
+  it('keeps every usable gh login selectable from the adapter into the account picker', async () => {
+    // An older server leaves `usable` out entirely; a newer one states it.
+    const olderCliAccount = (id: string, login: string, current: boolean) => ({
+      id: `github.com#cli:${id}`, credentialId: `github.com#cli:${id}`, credentialRevision: 1,
+      providerUserId: `github.com#${id}`, providerUserStatus: 'available', user: githubUser(id, login),
+      current, source: 'cli', status: 'valid',
+    });
+    const cliAccount = (id: string, login: string, current: boolean, usable: boolean) => ({
+      ...olderCliAccount(id, login, current), usable,
+    });
+    const statusWith = (accounts: unknown[]) => Response.json({
+      ...githubIdentity, status: 'disconnected', connected: false, accounts,
+      cli: { available: true, disabled: false, active: true, user: githubUser('8', 'personal') },
+    });
+    const githubPickerIdentity = { provider: 'github', instance: 'github.com' } as const;
+    const githubWithGhTransport = githubLikeDescriptor();
+    githubWithGhTransport.auth = { ...githubWithGhTransport.auth, cliTransport: true };
+    const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
+    const pickable = async (accounts: unknown[]) => {
+      runtimeFetchMock.mockResolvedValueOnce(statusWith(accounts));
+      const status = await api.authStatus(identity);
+      return buildManagedAccountOptions(githubPickerIdentity, githubWithGhTransport, status.accounts ?? [], () => 'CLI')
+        .map((option) => option.reference.accountId);
+    };
+
+    // Two logins on one host, both usable, only one current: both stay pickable.
+    await expect(pickable([cliAccount('8', 'personal', true, true), cliAccount('9', 'work', false, true)]))
+      .resolves.toEqual(['github.com#cli:8', 'github.com#cli:9']);
+    // An explicit false is kept, even on the current login.
+    await expect(pickable([cliAccount('8', 'personal', true, false), cliAccount('9', 'work', false, true)]))
+      .resolves.toEqual(['github.com#cli:9']);
+    // An older server that does not state `usable` keeps the current-only rule.
+    await expect(pickable([olderCliAccount('8', 'personal', true), olderCliAccount('9', 'work', false)]))
+      .resolves.toEqual(['github.com#cli:8']);
+    // Anything but a boolean is a broken response, not a guess.
+    runtimeFetchMock.mockResolvedValueOnce(statusWith([{ ...olderCliAccount('8', 'personal', true), usable: 'yes' }]));
+    await expect(api.authStatus(identity)).rejects.toThrow('Source control response contained an invalid auth credential');
   });
 
   it('keeps gh CLI metadata when GitHub is disconnected', async () => {
@@ -837,7 +954,7 @@ describe('createWebSourceControlAPI', () => {
         headSha: 'abc',
         author: githubUser('7', 'octocat'),
       },
-      issueComments: [{ ...githubIdentity, id: '10', url: 'https://example/comment/10', body: 'Looks good', author: githubUser('9', 'reviewer') }],
+      issueComments: [{ ...githubIdentity, id: '10', url: 'https://example/comment/10', body: 'Looks good', author: githubUser('9', 'reviewer'), canUpdate: true, canDelete: false }],
       reviewComments: [{ ...githubIdentity, id: '11', url: 'https://example/comment/11', body: 'Nit', path: 'api.ts', line: 5, position: null }],
       files: [{ path: 'api.ts', status: 'modified', additions: 8, deletions: 2, changes: 10, patch: '@@' }],
       diff: 'diff text',
@@ -870,7 +987,7 @@ describe('createWebSourceControlAPI', () => {
     });
     expect(result).toMatchObject({ identity: githubIdentity, fetchedAt: 42, diff: 'diff text', project: { id: 'openchamber/openchamber' } });
     expect(result.changeRequest).toMatchObject({ id: 'openchamber/openchamber#4', headSha: 'abc', author: { id: '7', username: 'octocat' } });
-    expect(result.issueComments[0]).toMatchObject({ id: '10', author: { id: '9', username: 'reviewer' } });
+    expect(result.issueComments[0]).toMatchObject({ id: '10', author: { id: '9', username: 'reviewer' }, canUpdate: true, canDelete: false });
     expect(result.reviewComments[0]).toMatchObject({ id: '11', path: 'api.ts', line: 5, position: null });
     expect(result.files).toEqual([{ path: 'api.ts', status: 'modified', additions: 8, deletions: 2, changes: 10, patch: '@@' }]);
     expect(result.ci).toMatchObject({
@@ -889,6 +1006,71 @@ describe('createWebSourceControlAPI', () => {
     )).resolves.toEqual({
       identity: githubIdentity, project: null, changeRequest: null, issueComments: [], reviewComments: [], files: [], ci: null,
     });
+  });
+
+  it("carries the context's reviews only when the host sends them, dropping a malformed list", async () => {
+    const context = { ...identity, directory: '/workspace', repositoryId: 'repo_one', accountId: 'github.com#7', bindingRevision: 4, primaryRemote: 'upstream' };
+    const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
+    const payload = (reviews?: unknown[]) => {
+      const body = { identity: githubIdentity, project: null, changeRequest: null, issueComments: [], reviewComments: [], files: [] };
+      return reviews === undefined ? body : { ...body, reviews };
+    };
+    const review = { id: 'PRR_one', state: 'approved', author: { login: 'hubot' }, submittedAt: null };
+
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(payload([review])));
+    await expect(api.changeRequestContext(context, 4)).resolves.toMatchObject({ reviews: [review] });
+
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(payload()));
+    const absent = await api.changeRequestContext(context, 4);
+    expect('reviews' in absent).toBe(false);
+
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(payload([{ ...review, state: 'approved-ish' }])));
+    const malformed = await api.changeRequestContext(context, 4);
+    expect('reviews' in malformed).toBe(false);
+  });
+
+  it('parses per-person reviewer state, skips an entry it cannot read, and leaves it out when the host did not say', async () => {
+    const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
+    const ctx = { ...identity, directory: '/workspace', repositoryId: 'repo_one', accountId: 'github.com#7', bindingRevision: 4, primaryRemote: 'origin' };
+    const contextPayload = () => ({
+      identity: githubIdentity,
+      project: null,
+      changeRequest: null,
+      issueComments: [],
+      reviewComments: [],
+      files: [],
+    });
+    const reviewedContext = (reviewerStates: { user: ReturnType<typeof githubUser>; state: string }[]) => ({
+      ...contextPayload(),
+      reviewerStates,
+    });
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(reviewedContext([
+      { user: githubUser('9', 'ann'), state: 'approved' },
+      { user: githubUser('10', 'bo'), state: 'pending' },
+    ])));
+    const result = await api.changeRequestContext(ctx, 4);
+    expect(result.reviewerStates).toEqual([
+      { user: expect.objectContaining({ id: '9', username: 'ann' }), state: 'approved' },
+      { user: expect.objectContaining({ id: '10', username: 'bo' }), state: 'pending' },
+    ]);
+
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(contextPayload()));
+    expect(await api.changeRequestContext(ctx, 4)).not.toHaveProperty('reviewerStates');
+
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(reviewedContext([
+      { user: githubUser('9', 'ann'), state: 'rejected' },
+      { user: githubUser('10', 'bo'), state: 'approved' },
+    ])));
+    expect((await api.changeRequestContext(ctx, 4)).reviewerStates).toEqual([
+      { user: expect.objectContaining({ id: '10', username: 'bo' }), state: 'approved' },
+    ]);
+  });
+
+  it('rejects a comment whose capabilities are not booleans', async () => {
+    runtimeFetchMock.mockResolvedValueOnce(Response.json([
+      { ...githubIdentity, id: '10', url: 'https://example/comment/10', body: 'Looks good', canUpdate: 'yes' },
+    ]));
+    await expect(createWebSourceControlAPI({ fetch: runtimeFetchMock }).issueComments(readContext, 4)).rejects.toThrow('invalid comment');
   });
 
   it('rejects malformed nested GitHub check details', async () => {
@@ -939,7 +1121,8 @@ describe('createWebSourceControlAPI', () => {
       .mockResolvedValueOnce(Response.json(mutationReceipt()))
       .mockResolvedValueOnce(Response.json(mutationReceipt()))
       .mockResolvedValueOnce(Response.json(mutationReceipt({ merged: true, message: 'Merged' })))
-      .mockResolvedValueOnce(Response.json(mutationReceipt({ ready: true })));
+      .mockResolvedValueOnce(Response.json(mutationReceipt({ ready: true })))
+      .mockResolvedValueOnce(Response.json(mutationReceipt({ draft: true })));
     const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
     const createContext = createMutationContext;
 
@@ -955,6 +1138,7 @@ describe('createWebSourceControlAPI', () => {
     await expect(api.changeRequestMerge({ ...mutationContext, method: 'squash' }))
       .resolves.toEqual(mutationReceipt({ merged: true, message: 'Merged' }));
     await expect(api.changeRequestReady(mutationContext)).resolves.toEqual(mutationReceipt({ ready: true }));
+    await expect(api.changeRequestDraft(mutationContext)).resolves.toEqual(mutationReceipt({ draft: true }));
 
     const authority = {
       provider: 'github', instance: 'github.com', directory: '/workspace/a b', repositoryId: 'repo_one',
@@ -975,6 +1159,9 @@ describe('createWebSourceControlAPI', () => {
     expect(runtimeFetchMock).toHaveBeenNthCalledWith(4, '/api/source-control/github/pr/ready', expect.objectContaining({
       body: JSON.stringify(authority),
     }));
+    expect(runtimeFetchMock).toHaveBeenNthCalledWith(5, '/api/source-control/github/pr/draft', expect.objectContaining({
+      body: JSON.stringify(authority),
+    }));
   });
 
   it.each(['queued', 'merging', 'auto-merge', 'cancelled'])('accepts a waiting or cancelled merge receipt (%s)', async (outcome) => {
@@ -984,6 +1171,26 @@ describe('createWebSourceControlAPI', () => {
       .resolves.toEqual(mutationReceipt({ merged: false, outcome }));
     expect(runtimeFetchMock).toHaveBeenCalledWith('/api/source-control/github/pr/merge', expect.objectContaining({
       body: expect.stringContaining(`"cancel":${outcome === 'cancelled'}`),
+    }));
+  });
+
+  it('sends an issue and a discussion edit to their own routes', async () => {
+    runtimeFetchMock
+      .mockResolvedValueOnce(Response.json(mutationReceipt()))
+      .mockResolvedValueOnce(Response.json(mutationReceipt()));
+    const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
+    const authority = {
+      provider: 'github', instance: 'github.com', directory: '/workspace/a b', repositoryId: 'repo_one',
+      accountId: 'github.com#7', bindingRevision: 4, primaryRemote: 'upstream', idempotencyKey: 'mutation-1',
+      target: mutationContext.target,
+    };
+    await expect(api.issueUpdate({ ...mutationContext, title: 'New title', body: '' })).resolves.toEqual(mutationReceipt());
+    await expect(api.discussionUpdate({ ...mutationContext, title: 'New title' })).resolves.toEqual(mutationReceipt());
+    expect(runtimeFetchMock).toHaveBeenNthCalledWith(1, '/api/source-control/github/issues/update', expect.objectContaining({
+      body: JSON.stringify({ ...authority, title: 'New title', body: '' }),
+    }));
+    expect(runtimeFetchMock).toHaveBeenNthCalledWith(2, '/api/source-control/github/discussions/update', expect.objectContaining({
+      body: JSON.stringify({ ...authority, title: 'New title' }),
     }));
   });
 
@@ -1016,6 +1223,24 @@ describe('createWebSourceControlAPI', () => {
       body: expect.stringContaining('"state":"closed"'),
     }));
     expect(runtimeFetchMock).toHaveBeenNthCalledWith(6, '/api/source-control/github/pr/state', expect.anything());
+  });
+
+  it('dismisses a review with a reason, and withdraws the viewer\'s own approval without one', async () => {
+    const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
+    runtimeFetchMock
+      .mockResolvedValueOnce(Response.json(mutationReceipt()))
+      .mockResolvedValueOnce(Response.json(mutationReceipt()));
+
+    await expect(api.changeRequestDismissReview({ ...mutationContext, reviewId: 'PRR_one', message: 'Superseded by the rewrite' }))
+      .resolves.toMatchObject({ result: {} });
+    await expect(api.changeRequestDismissReview({ ...mutationContext })).resolves.toMatchObject({ result: {} });
+
+    expect(runtimeFetchMock).toHaveBeenNthCalledWith(1, '/api/source-control/github/pr/review/dismiss', expect.objectContaining({
+      body: expect.stringContaining('"reviewId":"PRR_one","message":"Superseded by the rewrite"'),
+    }));
+    expect(runtimeFetchMock).toHaveBeenNthCalledWith(2, '/api/source-control/github/pr/review/dismiss', expect.objectContaining({
+      body: expect.not.stringContaining('"reviewId"'),
+    }));
   });
 
   it('posts thread replies, resolutions and new threads to their routes', async () => {
@@ -1104,6 +1329,7 @@ describe('createWebSourceControlAPI', () => {
     ['update number', 'changeRequestUpdate', 'number'],
     ['merge number', 'changeRequestMerge', 'number'],
     ['ready number', 'changeRequestReady', 'number'],
+    ['draft number', 'changeRequestDraft', 'number'],
   ])('rejects a mutation missing its required %s target field', async (_label, method, field) => {
     const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
     let operation: Promise<unknown>;
@@ -1123,6 +1349,10 @@ describe('createWebSourceControlAPI', () => {
       const payload: MergeChangeRequestInput = { ...mutationContext, target: { ...mutationContext.target }, method: 'merge' };
       Object.defineProperty(payload.target, field, { value: undefined, enumerable: true });
       operation = api.changeRequestMerge(payload);
+    } else if (method === 'changeRequestDraft') {
+      const payload: DraftChangeRequestInput = { ...mutationContext, target: { ...mutationContext.target } };
+      Object.defineProperty(payload.target, field, { value: undefined, enumerable: true });
+      operation = api.changeRequestDraft(payload);
     } else {
       const payload: ReadyChangeRequestInput = { ...mutationContext, target: { ...mutationContext.target } };
       Object.defineProperty(payload.target, field, { value: undefined, enumerable: true });
@@ -1199,6 +1429,7 @@ describe('createWebSourceControlAPI', () => {
     ['an invalid operation result', mutationReceipt({ merged: 'yes' })],
     ['a non-empty create result', mutationReceipt({ unexpected: true })],
     ['an invalid ready result', mutationReceipt({ ready: false, unexpected: true })],
+    ['an invalid draft result', mutationReceipt({ draft: 'yes' })],
     ['an extra receipt field', { ...mutationReceipt(), providerPayload: { private: true } }],
   ])('rejects %s returned with HTTP success', async (_label, payload) => {
     runtimeFetchMock.mockResolvedValueOnce(Response.json(payload));
@@ -1207,6 +1438,8 @@ describe('createWebSourceControlAPI', () => {
       ? api.changeRequestMerge({ ...mutationContext, method: 'merge' })
       : _label === 'an invalid ready result'
         ? api.changeRequestReady(mutationContext)
+        : _label === 'an invalid draft result'
+          ? api.changeRequestDraft(mutationContext)
         : _label === 'a mismatched expected target'
           ? api.changeRequestUpdate({ ...mutationContext, title: 'Update' })
       : api.changeRequestCreate({ ...createMutationContext, title: 'Create' });
@@ -1293,6 +1526,31 @@ describe('createWebSourceControlAPI', () => {
     }));
   });
 
+  it('lists an instance with its aliases and saves them through the instances route', async () => {
+    const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
+    runtimeFetchMock.mockResolvedValueOnce(Response.json({
+      instances: [{ provider: 'gitlab', instance: 'https://code.internal.net', instanceAliases: ['https://domain-a.internal-a.net'] }],
+    }));
+    await expect(api.authInstances()).resolves.toEqual([
+      { provider: 'gitlab', instance: 'https://code.internal.net', instanceAliases: ['https://domain-a.internal-a.net'] },
+    ]);
+
+    runtimeFetchMock.mockResolvedValueOnce(Response.json({ aliases: ['https://domain-a.internal-a.net'] }));
+    await expect(api.setInstanceAliases({ provider: 'gitlab', instance: 'code.internal.net' }, ['domain-a.internal-a.net']))
+      .resolves.toEqual({ aliases: ['https://domain-a.internal-a.net'] });
+    expect(runtimeFetchMock).toHaveBeenLastCalledWith('/api/source-control/instances/aliases', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ provider: 'gitlab', instance: 'https://code.internal.net', aliases: ['domain-a.internal-a.net'] }),
+    }));
+
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(
+      { error: 'taken', code: 'INSTANCE_ALIAS_TAKEN', alias: 'https://other.internal.net' },
+      { status: 409 },
+    ));
+    await expect(api.setInstanceAliases({ provider: 'gitlab', instance: 'https://code.internal.net' }, ['other.internal.net']))
+      .rejects.toMatchObject({ name: 'SourceControlInstanceAliasError', reason: 'taken', alias: 'https://other.internal.net' });
+  });
+
   it('parses provider-neutral GitLab merge request context without GitHub identities', async () => {
     const gitlab: SourceControlIdentity = { provider: 'gitlab', instance: 'gitlab.example.com' };
     runtimeFetchMock.mockResolvedValueOnce(Response.json({
@@ -1370,6 +1628,7 @@ describe('GitHub Enterprise (GHE) auth flows', () => {
       issues: true,
       changeRequests: true,
       draftChangeRequests: true,
+      draftConversion: true,
       mergeChangeRequests: true,
       mergeMethods: ['merge', 'squash'],
       ci: true,
@@ -1377,6 +1636,7 @@ describe('GitHub Enterprise (GHE) auth flows', () => {
 
     const result = await createWebSourceControlAPI({ fetch: runtimeFetchMock }).capabilities(gheIdentity);
     expect(result.identity).toEqual({ provider: 'github', instance: 'ghe.example.com' });
+    expect(result.draftConversion).toBe(true);
     expect(result.authenticationMethods.pat).toEqual({ available: true });
     expect(runtimeFetchMock).toHaveBeenCalledWith('/api/source-control/github/capabilities', {
       query: new URLSearchParams({ instance: 'ghe.example.com' }),

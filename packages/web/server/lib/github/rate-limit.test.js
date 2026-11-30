@@ -58,6 +58,18 @@ describe('rate-limit', () => {
     expect(isGitHubRateLimited('github.com')).toBe(false);
   });
 
+  test('an Enterprise Cloud API host cools down its own tenant only', () => {
+    setNow(NOW_BASE);
+
+    const cloudError = rateLimit403();
+    cloudError.request = { url: 'https://api.acme.ghe.com/repos/acme/app' };
+    noteIfGitHubRateLimit(cloudError);
+
+    expect(isGitHubRateLimited('acme.ghe.com')).toBe(true);
+    expect(isGitHubRateLimited('other.ghe.com')).toBe(false);
+    expect(isGitHubRateLimited('github.com')).toBe(false);
+  });
+
   test('api.github.com and github.com share the same cooldown key', () => {
     setNow(NOW_BASE);
 
@@ -86,6 +98,42 @@ describe('rate-limit', () => {
     // Just past the 2s retry window the cooldown has lifted.
     setNow(NOW_BASE + 3_000);
     expect(isGitHubRateLimited('expiry.do-not-collide.test')).toBe(false);
+  });
+
+  test('uses inherited header getters with their receiver and unchecked values', () => {
+    setNow(NOW_BASE);
+    const headers = Object.create({
+      get(name) {
+        return this.values[name];
+      },
+    });
+    headers.values = {
+      'retry-after': { valueOf: () => 2 },
+      'x-ratelimit-remaining': 0,
+    };
+    const error = { status: 403, response: { headers } };
+    expect(isGitHubRateLimitError(error)).toBe(true);
+    expect(noteIfGitHubRateLimit(error, 'inherited-getter.test')).toBe(true);
+    setNow(NOW_BASE + 2_001);
+    expect(isGitHubRateLimited('inherited-getter.test')).toBe(false);
+  });
+
+  test('ignores non-callable inherited get fields and keeps dictionary lookup', () => {
+    const headers = Object.create({ get: 'constructor' });
+    headers['x-ratelimit-remaining'] = '0';
+    expect(isGitHubRateLimitError({ status: 403, response: { headers } })).toBe(true);
+  });
+
+  test('reads synthesized properties without requiring a has-property answer', () => {
+    const headers = new Proxy({}, {
+      get: (_target, key) => key === 'x-ratelimit-remaining' ? '0' : undefined,
+      has: () => false,
+    });
+    const error = new Proxy({}, {
+      get: (_target, key) => key === 'status' ? 403 : key === 'response' ? { headers } : undefined,
+      has: () => false,
+    });
+    expect(isGitHubRateLimitError(error)).toBe(true);
   });
 
   test('hostFromError maps api.github.com to github.com but keeps other hosts', () => {

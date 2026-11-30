@@ -1,4 +1,4 @@
-import { substituteCommandVariables } from '@/lib/openchamberConfig';
+import { getWorktreeCreateCommand, substituteCommandVariables } from '@/lib/openchamberConfig';
 import { resolveWorktreeTeardownCommands } from '@/lib/sharedTrustConfirmation';
 import { normalizePath as normalizePathImpl } from '@/lib/pathNormalization';
 import { captureRuntimeInstance, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
@@ -16,6 +16,8 @@ import {
 } from '@/lib/worktrees/worktreeBootstrap';
 import { invalidateResolvedProjectRootCache, resolveProjectRoot } from '@/lib/worktrees/worktreeStatus';
 import { clearWorktreeRemoval, markWorktreeRemoving } from '@/lib/worktrees/worktreeRemovalState';
+import { addIntegrateCheckout, publishProjectIntegrateCheckouts } from '@/lib/worktrees/integrateTopology';
+import { toProjectWorktreeListing, type ProjectWorktreeListing } from '@/lib/worktrees/worktreeListing';
 import { checkoutHoldsSubfolder } from '@/lib/worktrees/worktreePaths';
 import type {
   CreateGitWorktreePayload,
@@ -30,47 +32,10 @@ import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSessionWorktreeStore } from '@/sync/session-worktree-store';
 import { generatedBranchPrefix } from '@/lib/git/branchNameGenerator';
 
-type WorktreeListEntry = {
-  path?: string;
-  branch?: string;
-  head?: string;
-  name?: string;
-  prunable?: boolean;
-  title?: string;
-  provenance?: WorktreeMetadata['provenance'];
-};
-
-const deriveHeadStateFromWorktreeEntry = (entry: WorktreeListEntry): 'branch' | 'detached' | 'unborn' => {
-  const branch = (entry.branch || '').trim();
-  const head = (entry.head || '').trim();
-  if (!branch) {
-    if (!head) return 'unborn';
-    return 'detached';
-  }
-  return 'branch';
-};
-
-const deriveCanonicalWorktreeFields = (
-  entry: WorktreeListEntry,
-  worktreePath: string,
-): Pick<WorktreeMetadata, 'worktreeRoot' | 'worktreeStatus' | 'headState' | 'worktreeSource'> => {
-  return {
-    worktreeRoot: worktreePath,
-    // A prunable worktree is still registered by git but its directory is
-    // gone. It stays in the topology as `missing` so the sessions that lived
-    // there keep their group in the sidebar and can be opened and relocated;
-    // dropping it would hide those sessions with no way back.
-    worktreeStatus: entry.prunable === true ? 'missing' : 'ready',
-    headState: deriveHeadStateFromWorktreeEntry(entry),
-    worktreeSource: 'existing',
-  };
-};
-
 export type ProjectRef = { id: string; path: string };
 
 const normalizePath = (value: string | null | undefined): string => normalizePathImpl(value) ?? '';
 
-/** The name the sidebar shows for a worktree, used in worktree-scoped toasts. */
 export const getWorktreeDisplayName = (worktree: WorktreeMetadata): string =>
   worktree.branch || worktree.label || worktree.path;
 
@@ -201,13 +166,6 @@ const getWorktreeStatusFromBootstrap = (status?: GitWorktreeBootstrapStatus): Wo
   return status?.status === 'failed' ? 'invalid' : 'ready';
 };
 
-const deriveSdkWorktreeNameFromDirectory = (directory: string): string => {
-  const normalized = normalizePath(directory);
-  const parts = normalized.split('/').filter(Boolean);
-  return parts[parts.length - 1] ?? normalized;
-};
-
-/** The commands as one `&&` chain for the server, so the first failure stops the rest. */
 const joinWorktreeCommands = (args: {
   projectDirectory: string;
   commands: string[];
@@ -242,7 +200,6 @@ const toCreatePayload = (args: {
   expectedRevision?: string;
   changeRequestSource?: GitChangeRequestSourceRequest;
   returnAfterDirectoryCreated?: boolean;
-  /** The pull request's or issue's title, the worktree's task title until the agent names it. */
   taskTitle?: string;
 }, projectDirectory: string): CreateGitWorktreePayload => {
   const mode = args.mode === 'existing' ? 'existing' : 'new';
@@ -277,8 +234,6 @@ const toCreatePayload = (args: {
   if (args.changeRequestSource) payload.changeRequestSource = args.changeRequestSource;
   if (args.returnAfterDirectoryCreated) payload.returnAfterDirectoryCreated = true;
   if (args.taskTitle?.trim()) payload.taskTitle = args.taskTitle.trim();
-  // Quick worktree's `agile-chipmunk`, or the dialog's suggestion kept as is
-  // (an issue's `issue-180-merry-salamander` keeps its number on rename).
   const generatedPrefix = mode === 'new' && branchName ? generatedBranchPrefix(branchName) : null;
   if (generatedPrefix !== null) {
     payload.generatedBranchName = branchName;
@@ -287,24 +242,6 @@ const toCreatePayload = (args: {
   return payload;
 };
 
-/**
- * Compare two worktree-by-project maps for equality.
- * Compares discovery-owned metadata (not reference equality)
- * because readStableProjectWorktrees creates new object instances on
- * each call, making reference checks always report changed.
- *
- * `branch` is included so an external `git checkout` between
- * discoveries — which changes `branch` (and the derived `label`
- * and `headState`) while leaving `path` unchanged — still triggers
- * a store update. Without this, the branch label in the sidebar
- * could go stale until the next worktree create/remove or project
- * switch, since there is no periodic worktree-list refresh.
- *
- * Status changes (`worktreeStatus`) are not compared here: those
- * flow through `setStoredWorktreeStatus`, which writes a new Map
- * reference that the persist subscriber picks up directly.
- *
- */
 export const worktreeMapsEqual = (
   a: Map<string, WorktreeMetadata[]>,
   b: Map<string, WorktreeMetadata[]>,
@@ -326,11 +263,7 @@ export const worktreeMapsEqual = (
         || next.worktreeStatus !== current.worktreeStatus
         || next.worktreeSource !== current.worktreeSource
         || next.source !== current.source
-        // The task title changes while the worktree stays: the agent names
-        // the task, the user renames it. Left out, a renamed list read as
-        // unchanged and the sidebar kept the old name.
         || next.title !== current.title
-        // Pinning changes it the same way.
         || next.pinnedAt !== current.pinnedAt
         || next.pinList !== current.pinList) return false;
     }
@@ -338,20 +271,6 @@ export const worktreeMapsEqual = (
   return true;
 };
 
-/**
- * Partition shared Git worktree topology across configured projects.
- *
- * A configured project may itself be a linked worktree. Asking Git for the
- * worktree list from every configured checkout returns the same repository
- * topology each time, which would otherwise render every sibling worktree
- * under every project. The primary checkout owns the topology when it is
- * configured; otherwise the first configured checkout for that repository
- * owns it. Checkouts that are configured projects are omitted from the owned
- * worktree list because they already have their own project section. So are
- * checkouts that hold a configured project in a sub-folder, such as the
- * repository root of a project at `repo/app`: deleting one would delete that
- * project's folder.
- */
 export const partitionWorktreesByRegisteredProject = (
   projects: ReadonlyArray<Pick<ProjectRef, 'path'>>,
   worktreesByProject: ReadonlyMap<string, WorktreeMetadata[]>,
@@ -420,23 +339,9 @@ export const partitionWorktreesByRegisteredProject = (
   return partitioned;
 };
 
-/**
- * A worktree this client created and is still bootstrapping, or whose
- * bootstrap failed, keeps that status through an authoritative refresh: git
- * lists the entry as a plain registered worktree and would otherwise report
- * `ready` while population or setup scripts are still running.
- */
 const isClientTrackedWorktreeStatus = (status: WorktreeMetadata['worktreeStatus']): boolean =>
   status === 'pending' || status === 'invalid';
 
-/**
- * Replace the worktree buckets of one repository with a freshly listed set.
- *
- * A registered project may itself be a linked worktree, so every bucket whose
- * repository root matches the refreshed one is replaced together; buckets of
- * other repositories keep their references. An empty refreshed set removes the
- * repository's buckets.
- */
 export const replaceRepositoryWorktrees = (
   worktreesByProject: ReadonlyMap<string, WorktreeMetadata[]>,
   projectPath: string,
@@ -479,11 +384,6 @@ export const replaceRepositoryWorktrees = (
   return next;
 };
 
-/**
- * Carry client-tracked bootstrap statuses from the published topology into a
- * freshly partitioned one before it is published. Buckets without such an
- * entry keep their references.
- */
 export const preserveClientTrackedWorktreeStatus = (
   nextByProject: Map<string, WorktreeMetadata[]>,
   publishedByProject: ReadonlyMap<string, WorktreeMetadata[]>,
@@ -516,11 +416,10 @@ export const preserveClientTrackedWorktreeStatus = (
   return changed ? result : nextByProject;
 };
 
-// Cache worktree listings to avoid repeated git worktree list + rev-parse calls
 const _worktreeListCache = new Map<string, { value: WorktreeMetadata[]; at: number }>();
 const _worktreeListInflight = new Map<string, { generation: number; promise: Promise<WorktreeMetadata[]> }>();
 const _worktreeListGeneration = new Map<string, number>();
-const WORKTREE_LIST_CACHE_TTL = 30_000; // 30 seconds
+const WORKTREE_LIST_CACHE_TTL = 30_000;
 const WORKTREE_LIST_MAX_CONVERGENCE_ATTEMPTS = 3;
 
 const getWorktreeListGeneration = (projectDirectory: string): number => {
@@ -532,9 +431,6 @@ const invalidateWorktreeList = (projectDirectory: string): void => {
   _worktreeListCache.delete(projectDirectory);
 };
 
-// The list and root caches are keyed by path, and two instances can have a
-// project at the same path. Transport changes may retry a read; instance
-// changes retire its owner before another request or cache write.
 subscribeRuntimeEndpointChanged(() => {
   const directories = new Set([..._worktreeListGeneration.keys(), ..._worktreeListCache.keys(), ..._worktreeListInflight.keys()]);
   for (const directory of directories) invalidateWorktreeList(directory);
@@ -542,46 +438,15 @@ subscribeRuntimeEndpointChanged(() => {
   invalidateResolvedProjectRootCache();
 });
 
-const readProjectWorktrees = async (projectDirectory: string, isCurrent: () => boolean): Promise<WorktreeMetadata[]> => {
-  const metadataProjectDirectory = await resolveProjectRoot(projectDirectory).catch(() => projectDirectory);
+export const recordIntegrateCheckout = (project: ProjectRef, repositoryRoot: string, checkout: string): void => {
+  const projectPath = normalizePath(project.path);
+  if (addIntegrateCheckout(projectPath, repositoryRoot, checkout)) invalidateWorktreeList(projectPath);
+};
+
+const readProjectWorktrees = async (projectDirectory: string, isCurrent: () => boolean): Promise<ProjectWorktreeListing> => {
+  const repositoryRoot = await resolveProjectRoot(projectDirectory).catch(() => projectDirectory);
   if (!isCurrent()) throw new Error('Runtime instance changed');
-  const normalizedProjectDirectory = normalizePath(projectDirectory);
-
-  const worktrees = await git.worktree.list(projectDirectory);
-  const results: WorktreeMetadata[] = worktrees
-    .filter((entry) => typeof entry.path === 'string' && entry.path.trim().length > 0)
-    .map((entry) => {
-      const worktreePath = normalizePath(entry.path);
-      const branch = (entry.branch || '').replace(/^refs\/heads\//, '').trim();
-      const name = (entry.name || '').trim();
-
-      // Derive canonical worktree metadata from worktree list entry
-      const canonical = deriveCanonicalWorktreeFields(entry, worktreePath);
-
-      return {
-        source: 'sdk' as const,
-        name: name || deriveSdkWorktreeNameFromDirectory(worktreePath),
-        path: worktreePath,
-        projectDirectory: metadataProjectDirectory,
-        branch: branch,
-        label: branch || name || deriveSdkWorktreeNameFromDirectory(worktreePath),
-        worktreeRoot: canonical.worktreeRoot,
-        worktreeStatus: canonical.worktreeStatus,
-        headState: canonical.headState,
-        worktreeSource: canonical.worktreeSource,
-        title: entry.title?.trim() || undefined,
-        pinnedAt: (entry.pinnedAt ?? 0) > 0 ? entry.pinnedAt : undefined,
-        pinList: (entry.pinnedAt ?? 0) > 0 ? entry.pinList || undefined : undefined,
-        ...(entry.provenance ? { provenance: entry.provenance } : {}),
-      };
-    })
-    .filter((entry) => normalizePath(entry.path) !== normalizedProjectDirectory);
-
-  return results.sort((a, b) => {
-    const aLabel = (a.label || a.branch || a.path).toLowerCase();
-    const bLabel = (b.label || b.branch || b.path).toLowerCase();
-    return aLabel.localeCompare(bLabel);
-  });
+  return toProjectWorktreeListing(await git.worktree.list(projectDirectory), projectDirectory, repositoryRoot);
 };
 
 const readStableProjectWorktrees = async (
@@ -591,11 +456,12 @@ const readStableProjectWorktrees = async (
   const isCurrent = captureRuntimeInstance();
   for (let attempt = 0; attempt < WORKTREE_LIST_MAX_CONVERGENCE_ATTEMPTS; attempt += 1) {
     const generation = getWorktreeListGeneration(projectDirectory);
-    const worktrees = await readProjectWorktrees(projectDirectory, isCurrent);
+    const { repositoryRoot, worktrees, integrateCheckouts } = await readProjectWorktrees(projectDirectory, isCurrent);
     if (!isCurrent()) throw new Error('Runtime instance changed');
 
     if (generation >= minimumGeneration && generation === getWorktreeListGeneration(projectDirectory)) {
       _worktreeListCache.set(projectDirectory, { value: worktrees, at: Date.now() });
+      publishProjectIntegrateCheckouts(projectDirectory, repositoryRoot, integrateCheckouts);
       return worktrees;
     }
   }
@@ -616,13 +482,11 @@ export async function listProjectWorktrees(project: ProjectRef, options?: { forc
 
   const generation = getWorktreeListGeneration(projectDirectory);
 
-  // Return cached if fresh
   const cached = _worktreeListCache.get(projectDirectory);
   if (!force && cached && Date.now() - cached.at < WORKTREE_LIST_CACHE_TTL) {
     return cached.value;
   }
 
-  // Dedup in-flight requests
   const inflight = _worktreeListInflight.get(projectDirectory);
   if (inflight && inflight.generation === generation) return inflight.promise;
 
@@ -663,7 +527,6 @@ export type CreateWorktreeArgs = {
   expectedRevision?: string;
   changeRequestSource?: GitChangeRequestSourceRequest;
   returnAfterDirectoryCreated?: boolean;
-  /** The pull request's or issue's title, the worktree's task title until the agent names it. */
   taskTitle?: string;
 };
 
@@ -677,11 +540,13 @@ export async function createWorktree(project: ProjectRef, args: CreateWorktreeAr
   const metadataProjectDirectory = await resolveProjectRoot(projectDirectory).catch(() => projectDirectory);
   assertCurrent();
   const payload = toCreatePayload(args, projectDirectory);
+  const createCommand = await getWorktreeCreateCommand(project);
+  assertCurrent();
+  if (createCommand) payload.createCommand = createCommand;
 
   const created = await git.worktree.create(projectDirectory, payload);
   assertCurrent();
   if (created?.sourceFetchFailed) {
-    // Say why when the user can fix it: the repository's access.
     toast.warning(formatMessage(
       useI18nStore.getState().dictionary,
       created.sourceFetchReason === 'access' ? 'session.newWorktree.toast.fetchSourceAccess' : 'session.newWorktree.toast.fetchSourceFailed',
@@ -731,11 +596,8 @@ export async function createWorktree(project: ProjectRef, args: CreateWorktreeAr
   }
 
   invalidateWorktreeList(projectDirectory);
-  // The new worktree changes the repo's worktree topology; drop cached root
-  // resolutions so root-branch lookups re-resolve against the new layout.
   invalidateResolvedProjectRootCache();
 
-  // Update sidebar store so new worktree appears immediately
   useSessionUIStore.setState((state) => {
     const updatedByProject = new Map(state.availableWorktreesByProject);
     const createdWorktreePath = normalizePath(metadata.path);
@@ -777,18 +639,11 @@ export async function validateWorktreeCreate(project: ProjectRef, args: CreateWo
   return git.worktree.validate(projectDirectory, payload);
 }
 
-/**
- * Drops a worktree whose folder is gone from this client's state, so its row
- * leaves the sidebar at once instead of on the next topology refresh.
- */
 const forgetRemovedWorktree = (project: ProjectRef, worktree: WorktreeMetadata): void => {
   clearWorktreeBootstrapState(worktree.path);
   invalidateWorktreeList(normalizePath(project.path));
-  // Removing a worktree changes the repo's worktree topology; drop cached root
-  // resolutions so root-branch lookups re-resolve against the new layout.
   invalidateResolvedProjectRootCache();
 
-  // Update sidebar store so removed worktree disappears immediately
   const normalizedWorktreePath = normalizePath(worktree.path);
   const currentByProject = useSessionUIStore.getState().availableWorktreesByProject;
   const updatedByProject = new Map(currentByProject);
@@ -801,7 +656,6 @@ const forgetRemovedWorktree = (project: ProjectRef, worktree: WorktreeMetadata):
     }
   }
 
-  // Clean up worktreeMetadata for sessions in the removed worktree
   const currentMetadata = useSessionUIStore.getState().worktreeMetadata;
   const updatedMetadata = new Map(currentMetadata);
   for (const [sid, meta] of currentMetadata.entries()) {
@@ -820,14 +674,6 @@ const forgetRemovedWorktree = (project: ProjectRef, worktree: WorktreeMetadata):
   clearWorktreeRemoval(worktree.path);
 };
 
-/**
- * What the server runs in the worktree before it goes; may ask for trust
- * first, unless `ask` is false (a removal nobody started by hand), where
- * untrusted shared commands reject instead. Nothing is asked for a checkout
- * the server runs no teardown in: one whose bootstrap failed never ran its
- * setup, and a contributor fork runs no project command before its checkout
- * trust passes.
- */
 export const resolveWorktreeTeardownCommand = async (
   project: ProjectRef,
   worktree: WorktreeMetadata,
@@ -841,11 +687,6 @@ export const resolveWorktreeTeardownCommand = async (
   });
 };
 
-/**
- * Archives the worktree: the server records its state with `sessionIds` (the
- * sessions the caller archived for it) under a private ref and removes the
- * folder, keeping the branch. The row shows the removal until git answers.
- */
 export async function archiveProjectWorktree(
   project: ProjectRef,
   worktree: WorktreeMetadata,
@@ -871,7 +712,6 @@ export async function removeProjectWorktree(project: ProjectRef, worktree: Workt
     sourceControl: Pick<SourceControlAPI, 'repositoryBinding'>;
     git: Pick<GitAPI, 'planNetworkOperation' | 'executeNetworkOperation' | 'getNetworkOperation'>;
   };
-  /** Only from the failure toast's "Delete without teardown" after the teardown failed. */
   skipTeardown?: boolean;
 }): Promise<void> {
   const projectDirectory = normalizePath(project.path);
@@ -887,9 +727,6 @@ export async function removeProjectWorktree(project: ProjectRef, worktree: Workt
   try {
     let teardownCommand = options?.skipTeardown === true ? undefined : await resolveWorktreeTeardownCommand(project, worktree);
     if (deleteRemote && branchName && remoteName && options?.network) {
-      // The teardown runs on its own once the remote is known ready (a remote
-      // that refuses stops nothing) and before the remote branch goes (a
-      // failing teardown deletes nothing); the removal then has nothing left to run.
       const teardownFirst = teardownCommand;
       await runBoundRemoteBranchDelete({
         beforePlan: teardownFirst

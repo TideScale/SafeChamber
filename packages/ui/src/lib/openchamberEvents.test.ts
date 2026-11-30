@@ -54,6 +54,35 @@ describe('openchamber events', () => {
     }
   });
 
+  test('accepts settings-file invalidations only with a known source and changed keys', async () => {
+    const { subscribeOpenchamberEvents } = await import('./openchamberEvents');
+    const received: Parameters<Parameters<typeof subscribeOpenchamberEvents>[0]>[0][] = [];
+    const unsubscribe = subscribeOpenchamberEvents((event) => received.push(event));
+    try {
+      const source = MockEventSource.instances[0];
+      for (const properties of [
+        { source: 'settings', changedKeys: ['themeId'] },
+        { source: 'preferences', changedKeys: ['darkThemeId'] },
+        { source: 'unknown', changedKeys: ['themeId'] },
+        { source: 'settings', changedKeys: [] },
+        { source: 'preferences', changedKeys: [1] },
+      ]) source.onmessage?.({ data: JSON.stringify({ type: 'openchamber:settings-changed', properties }) });
+      expect(received).toEqual([
+        { type: 'settings-changed', source: 'settings', changedKeys: ['themeId'] },
+        { type: 'settings-changed', source: 'preferences', changedKeys: ['darkThemeId'] },
+      ]);
+    } finally { unsubscribe(); }
+  });
+  test('keeps the tracker item a pull request notification opens', async () => {
+    const { subscribeOpenchamberEvents } = await import('./openchamberEvents');
+    const received: Parameters<Parameters<typeof subscribeOpenchamberEvents>[0]>[0][] = [];
+    const unsubscribe = subscribeOpenchamberEvents((event) => received.push(event));
+    try {
+      const properties = { kind: 'pull-request', title: 'Merged', itemUrl: 'https://github.com/acme/app/pull/7', directory: '/work/app' };
+      MockEventSource.instances[0].onmessage?.({ data: JSON.stringify({ type: 'openchamber:notification', properties }) });
+      expect(received).toEqual([{ type: 'notification', payload: properties }]);
+    } finally { unsubscribe(); }
+  });
   test('native mobile sends proxy headers on the HTTP event stream and aborts on unsubscribe', async () => {
     Object.assign(window, { Capacitor: { isNativePlatform: () => true } });
     setRuntimeExtraHeaders({ 'X-Proxy': 'fixture-secret' });
@@ -79,8 +108,9 @@ describe('openchamber events', () => {
       expect(MockEventSource.instances).toHaveLength(0);
       expect(controller).toBeDefined();
       controller?.enqueue(new TextEncoder().encode('data: {"type":"openchamber:event-stream-ready"}\n\n'));
-      for (let i = 0; i < 20 && !events.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(events).toEqual(['event-stream-ready']);
+      controller?.enqueue(new TextEncoder().encode('data: {"type":"openchamber:quota-credentials-changed","properties":{}}\n\n'));
+      for (let i = 0; i < 20 && events.length < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(events).toEqual(['event-stream-ready', 'quota-credentials-changed']);
     } finally {
       unsubscribe();
       fetchSpy.mockRestore();
@@ -129,7 +159,7 @@ describe('openchamber events', () => {
       // A native EventSource cannot reach this tunnel: its mock has no forwarding path.
       expect(MockEventSource.instances).toHaveLength(0);
       expect(requests).toHaveLength(1);
-      expect(requests[0].path).toBe('/api/openchamber/events?browser=1');
+      expect(requests[0].path).toBe('/api/openchamber/events?browser=1&heartbeat=25000');
       expect(requests[0].authorization).toBe('Bearer fixture-token');
       streamController?.enqueue(encoder.encode('data: {"type":"openchamber:event-stream-ready"}\n\n'));
       streamController?.enqueue(encoder.encode('data: {"type":"openchamber:browser-control-'));
@@ -146,6 +176,31 @@ describe('openchamber events', () => {
     expect(events).toEqual(['event-stream-ready', 'browser-control-request']);
   });
 
+  test('asks for the 25 s default, or 30 s on a phone, and gives up after two silent intervals', async () => {
+    const { subscribeOpenchamberEvents } = await import('./openchamberEvents');
+    const timeoutSpy = spyOn(globalThis, 'setTimeout');
+    let seenCalls = 0;
+    const timeouts = () => timeoutSpy.mock.calls.slice(seenCalls).map((call) => call[1]);
+    try {
+      const desktop = subscribeOpenchamberEvents(() => undefined);
+      MockEventSource.instances[0].onopen?.();
+      expect(new URL(MockEventSource.instances[0].url, 'http://runtime.test').searchParams.get('heartbeat')).toBe('25000');
+      expect(timeouts()).toContain(50_000);
+      desktop();
+
+      Object.assign(window, { __OPENCHAMBER_SURFACE__: 'mobile' });
+      seenCalls = timeoutSpy.mock.calls.length;
+      const phone = subscribeOpenchamberEvents(() => undefined);
+      MockEventSource.instances[1].onopen?.();
+      expect(new URL(MockEventSource.instances[1].url, 'http://runtime.test').searchParams.get('heartbeat')).toBe('30000');
+      expect(timeouts()).toContain(60_000);
+      phone();
+    } finally {
+      timeoutSpy.mockRestore();
+      Reflect.deleteProperty(window, '__OPENCHAMBER_SURFACE__');
+    }
+  });
+
   test('declares browser control on the stream only from a driving host', async () => {
     const { subscribeOpenchamberEvents } = await import('./openchamberEvents');
 
@@ -157,13 +212,32 @@ describe('openchamber events', () => {
       webUnsubscribe();
     }
 
-    Object.assign(window, { __OPENCHAMBER_ELECTRON__: true });
+    Object.assign(window, { __OPENCHAMBER_ELECTRON__: { runtime: 'electron' } });
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let markStreamOpened!: () => void;
+    const streamOpened = new Promise<void>((resolve) => { markStreamOpened = resolve; });
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      if (!String(_input).includes('/api/openchamber/events')) return new Response('Unexpected fixture HTTP request', { status: 501 });
+      return new Response(new ReadableStream<Uint8Array>({
+        start(value) {
+          controller = value;
+          markStreamOpened();
+          init?.signal?.addEventListener('abort', () => value.close(), { once: true });
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    });
     const drivingUnsubscribe = subscribeOpenchamberEvents(() => undefined);
     try {
-      expect(MockEventSource.instances).toHaveLength(2);
-      expect(MockEventSource.instances[1].url).toContain('browser=1');
+      await streamOpened;
+      expect(MockEventSource.instances).toHaveLength(1);
+      const streamCalls = fetchSpy.mock.calls.filter(([input]) => String(input).includes('/api/openchamber/events'));
+      expect(streamCalls).toHaveLength(1);
+      expect(streamCalls[0][0]).toContain('/api/openchamber/events?browser=1');
+      expect(streamCalls[0][1]?.credentials).toBe('include');
+      controller?.enqueue(new TextEncoder().encode('data: {"type":"openchamber:event-stream-ready"}\n\n'));
     } finally {
       drivingUnsubscribe();
+      fetchSpy.mockRestore();
     }
   });
 

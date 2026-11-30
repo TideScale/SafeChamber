@@ -8,7 +8,9 @@ Target: Forgejo 7.0 or newer (7.0 answers as Gitea 1.21, the oldest the Gitea mo
 
 ## Invariants
 
-- The descriptor is Gitea's with the id `forgejo`, the label, the mark (Forgejo's logo, CC BY-SA 4.0, credited where the path is defined), a placeholder, the pull request template paths Forgejo looks up, and one default instance, `https://codeberg.org`. Capabilities, auth methods, transport, limits, terminology and settings fields are Gitea's by construction (`...giteaDescriptor`), so the two providers cannot drift apart by accident.
+- The descriptor is Gitea's with the id `forgejo`, the label, the mark, a placeholder, the pull request template paths Forgejo looks up, and one default instance, `https://codeberg.org`. Capabilities, transport, limits, terminology and settings fields are Gitea's by construction (`...giteaDescriptor`), so the two providers cannot drift apart by accident. CLI authentication is disabled because [gt](https://gitea.com/gitea/gt) requires Gitea 28 or newer, which Forgejo does not report.
+- `FORGEJO_PATH` in `descriptor.ts` is Forgejo's logo by Caesar Schinas, scaled from 512x512 to 24x24 with adjusted inset and line weight, and remains [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- Pull request templates follow [Forgejo's lookup ordering](https://forgejo.org/docs/latest/user/issue-pull-request-templates/). YAML templates are forms.
 - Codeberg is a default instance: a `codeberg.org` remote is recognised before any account is connected (the client's default identities, `GET /api/source-control/instances`, `auth.ownsHost` in the server's change-request worktree), the Forgejo card lists it without the user typing it, and `builtInDefaultHosts` keeps an extension from claiming it. Nothing reaches Codeberg until the user opens the card (the card reads `GET /api/v1/version` for its capabilities, as the GitLab card does for gitlab.com) or connects an account.
 - Accounts live in `section('forgejo')` of `source-control-auth.json`; mutation kinds and digest fields are the standard table's, as Gitea's are, with Forgejo's actor in the digest (`mutation-digest-freeze.test.js` holds them).
 - An instance belongs to one card: the one Forgejo's own API namespace names, else the one its `/version` names. Forgejo serves `/api/forgejo/v1/version`, which no Gitea release serves, and that answer is Forgejo whatever it says; Forgejo 16 answers the Gitea-compatible `/version` with its own version alone (`16.0.6`), while the namespace still carries the Gitea version it is compatible with (`16.0.6+gitea-1.22.0`). A Gitea `/version` never carries that suffix. Connecting a token on the other card refuses with `409 SOURCE_CONTROL_INSTANCE_OTHER_PROVIDER` and `provider: '<id>'` before anything is stored, and the Settings card names the right provider in its own words (`SourceControlInstanceOtherProviderError` in the web adapter).
@@ -31,6 +33,8 @@ The same as Gitea 1.27 on both: the direct `pulls/{base}/{head}` lookup with `ow
 
 Still unverified: Forgejo 7 to 14, Codeberg itself with a token (its `/version` was read anonymously and carries the Forgejo suffix), MySQL or PostgreSQL backends, Forgejo Actions statuses (Actions were off; statuses were posted through the API), and an instance whose SSH host differs from its web host.
 
+On 2026-11-25 Forgejo 9.0.3+gitea-1.22.0 (local, SQLite) was driven for the branch operations, which no earlier run covered: `/pr/base` retargeted a pull request from `dev` to `main` and the host answered `base.ref: main`; `/pr/update-branch` merged the base into the head (`06d65bb3` → `7402278a`, a `Merge branch 'main' into feature-a` commit whose parents carry the base commit); and a stale head was refused by the module's own pre-write `GET` before anything was sent, recorded as a definite failure because no request left the app, because `POST /pulls/{n}/update` takes no expected-head argument — issued directly with a moved head it answers `200` and moves the branch anyway, which is why an interrupted update's reconciliation stays `outcome-unknown` (`../gitea/DOCUMENTATION.md`). No Rebase is published for the edition, so the footer offers Update branch only. Re-checked on 2026-11-26 against the same host after the Gitea family gained a `classifyError` that reads a refusal made before the write as a definite failure: the refusal records `state: failed`, `failureStatus: 409`, `failureCode: SOURCE_CONTROL_MUTATION_TARGET_MISMATCH` with no `POST …/pulls/{n}/update` in the host's log, and the toast names the changed head rather than reporting an unknown outcome; the positive path still advanced `8ce1e70a` to a merge commit whose parents carry the advanced base.
+
 ## Enterprise mode
 
 Forgejo is a destination for a token and for what the user writes into a pull request, issue or comment, like Gitea and self-managed GitLab: a user-initiated action toward a service the user connected, outside enterprise mode today (`../gitea/DOCUMENTATION.md`, Enterprise mode). Codeberg is a public service; as a default instance it receives an anonymous `/version` read when the user opens the Forgejo card, the same metadata request gitlab.com receives from the GitLab card.
@@ -48,3 +52,9 @@ Both providers accept any origin, so a server connected on both cards would be c
 ### Why Codeberg is a default instance
 
 Codeberg is the public Forgejo instance, the way gitlab.com is GitLab's: recognising its remotes without an account lets the app offer to connect, and listing it on the card means a token is all a Codeberg user enters.
+
+### Why provider options come from Gitea
+
+Forgejo selects the edition and defaults the descriptor. The Gitea family
+owns every other option, including the choice between supplying an auth store
+or a provider-specific store.

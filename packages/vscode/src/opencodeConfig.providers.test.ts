@@ -11,6 +11,7 @@ import {
   removeProviderConfig,
   upsertProviderConfig,
 } from './opencodeConfig';
+import { removeProviderFromAllLayers } from './providerRemoval';
 import { validateCustomProviderConfig } from '../../web/server/lib/opencode/providers.js';
 import { OPENCODE_CONFIG_DIR } from './opencodeConfigPaths';
 
@@ -98,7 +99,7 @@ describe('custom provider config persistence (VS Code parity)', () => {
     assert.equal(unsupported.ok, false);
     assert.equal(
       unsupported.error,
-      'Custom providers must use @ai-sdk/openai-compatible, @ai-sdk/openai, or @ai-sdk/anthropic',
+      'Custom providers must use @ai-sdk/openai-compatible, @ai-sdk/openai, @ai-sdk/anthropic, or a supported built-in OpenCode adapter',
     );
   });
 
@@ -160,7 +161,7 @@ describe('custom provider config persistence (VS Code parity)', () => {
       modelID: 'm',
       name: 'M',
       limit: { context: 200_000, output: 32_000 },
-      capabilities: { tools: true, input: ['text', 'image'], output: ['text'] },
+      capabilities: { input: ['text', 'image'] },
       variants: [{ id: 'low' }, { id: 'high' }],
     });
 
@@ -321,6 +322,31 @@ describe('custom provider config persistence (VS Code parity)', () => {
       settings: { baseURL: 'https://proxy.example.com/v1' },
       models: { 'gpt-5': { modelID: 'gpt-5', name: 'GPT-5', compatibility } },
     });
+  });
+
+  test('the canonical provider a form chooses is written and cleared by null', () => {
+    const configPath = path.join(projectDir, '.opencode', 'opencode.json');
+    const save = (canonical: string | null) => upsertProviderConfig('cc', {
+      name: 'Command Code',
+      canonical,
+      env: ['CC_KEY'],
+      settings: { baseURL: 'https://cc.example.com/v1' },
+      models: { 'anthropic/claude-sonnet-4.5': { name: 'Sonnet' } },
+    }, projectDir, 'project');
+
+    save('openrouter');
+    assert.equal(readJson(configPath).providers.cc.canonical, 'openrouter');
+    save(null);
+    assert.equal('canonical' in readJson(configPath).providers.cc, false);
+
+    // `cc` has its own base URL, so OpenCode would copy it into a provider that names `cc` as its source.
+    assert.throws(() => upsertProviderConfig('other', {
+      name: 'Other',
+      canonical: 'cc',
+      env: ['OTHER_KEY'],
+      settings: { baseURL: 'https://other.example.com/v1' },
+      models: { fast: { name: 'Fast' } },
+    }, projectDir, 'project'), /Provider "cc" sets its own connection settings/);
   });
 
   test('a form save keeps the type of a hand-marked image model', () => {
@@ -582,6 +608,26 @@ describe('custom provider config persistence (VS Code parity)', () => {
       assert.equal(removeProviderConfig('dots3', projectDir, 'user'), true);
       assert.equal(getProviderSources('dots3', projectDir).user.exists, false);
       assert.deepEqual(readJson(jsonPath), { ...jsonConfig, disabled_providers: ['other'] });
+    } finally {
+      fs.rmSync(jsonPath, { force: true });
+      fs.rmSync(jsoncPath, { force: true });
+    }
+  });
+
+  test('removing a provider everywhere clears both global files and the project config', () => {
+    const jsonPath = path.join(OPENCODE_CONFIG_DIR, 'opencode.json');
+    const jsoncPath = path.join(OPENCODE_CONFIG_DIR, 'opencode.jsonc');
+    const entry = { name: 'Oops', package: 'aisdk:@ai-sdk/openai-compatible', settings: { baseURL: 'https://oops.example.com/v1' }, models: { m: { name: 'M' } } };
+    writeJson(jsonPath, { providers: { oops: entry, keep: entry } });
+    writeJson(jsoncPath, { providers: { oops: entry } });
+    writeJson(path.join(projectDir, 'opencode.json'), { providers: { oops: entry } });
+
+    try {
+      assert.equal(removeProviderFromAllLayers('oops', projectDir), true);
+      const sources = getProviderSources('oops', projectDir);
+      assert.deepEqual([sources.user.exists, sources.project.exists, sources.custom.exists], [false, false, false]);
+      assert.deepEqual(readJson(jsonPath).providers, { keep: entry });
+      assert.equal(removeProviderFromAllLayers('oops', projectDir), false);
     } finally {
       fs.rmSync(jsonPath, { force: true });
       fs.rmSync(jsoncPath, { force: true });

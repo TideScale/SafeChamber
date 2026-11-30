@@ -1,7 +1,7 @@
 export { OPENCHAMBER_SDK_API_VERSION, OPENCHAMBER_SDK_CHANNEL, OPENCHAMBER_SDK_MANIFEST_API_VERSIONS } from './api-version.ts';
 export { GUEST_SCROLLBAR_CSS, GUEST_SCROLLBAR_SCRIPT } from './scrollbar-style.ts';
 export { guestFramePolicy } from './frame-policy.ts';
-export type { GuestLoadState, GuestProject, GuestWorktree, GuestSessionActivity, GuestSessionRecord, GuestSessionLink, GuestDirectoryCoverage, GuestProjectsSnapshot, GuestWorktreesSnapshot, GuestSessionsSnapshot, GuestWorkspaceSnapshot, GuestWorkspaceQuery, GuestWorkspaceSubscription, GuestWorkspaceUpdate, GuestStorageRequest, GuestStorageResult, GuestStorageOptions, GuestStorageScope, GuestSessionWorktree } from './workspace.ts';
+export type { GuestLoadState, GuestProject, GuestWorktree, GuestSessionActivity, GuestSessionRecord, GuestSessionLink, GuestSessionContext, GuestSessionTokenTotals, GuestDirectoryCoverage, GuestProjectsSnapshot, GuestWorktreesSnapshot, GuestSessionsSnapshot, GuestWorkspaceSnapshot, GuestWorkspaceQuery, GuestWorkspaceSubscription, GuestWorkspaceUpdate, GuestStorageRequest, GuestStorageResult, GuestStorageOptions, GuestStorageScope, GuestSessionWorktree } from './workspace.ts';
 export { GUEST_STORAGE_KEY_MAX, GUEST_STORAGE_KEYS_MAX, GUEST_STORAGE_VALUE_BYTES, GUEST_STORAGE_TOTAL_BYTES, GUEST_DEVICE_STORAGE_TOTAL_BYTES } from './workspace.ts';
 export type {
   GuestRunningShell,
@@ -20,6 +20,14 @@ export {
   GUEST_SHELLS_MAX,
   GUEST_SHELL_OUTPUT_TAIL_MAX,
 } from './shells.ts';
+export type { GuestMicrophone, GuestMicrophoneEndReason, MicrophoneOpenRequest, MicrophoneOpenResult } from './microphone.ts';
+export {
+  GUEST_MICROPHONE_END_REASONS,
+  GUEST_MICROPHONE_FRAME_MAX,
+  GUEST_MICROPHONE_OPEN_TIMEOUT_MS,
+  GUEST_MICROPHONE_SAMPLE_RATE_MAX,
+  GUEST_MICROPHONE_SAMPLE_RATE_MIN,
+} from './microphone.ts';
 export { GUEST_STATUS_CONTROLS_MAX, GUEST_STATUS_CONTROL_ID, GUEST_STATUS_CONTROL_LABEL_MAX, GUEST_STATUS_CONTROL_OPTIONS_MAX, GUEST_STATUS_CONTROL_VALUE_MAX } from './status-controls.ts';
 export type { GuestStatusControl, GuestStatusControlEvent, GuestStatusControlOption } from './status-controls.ts';
 export {
@@ -74,7 +82,13 @@ export {
   GUEST_COMMAND_NAME,
   GUEST_PROVIDER_LOGOS_MAX,
   GUEST_PROVIDER_LOGO_BYTES_MAX,
+  GUEST_TONES,
   GUEST_TOOLS_MAX,
+  GUEST_TOOL_CARD_FIELDS_MAX,
+  GUEST_TOOL_CARD_TEMPLATE_ROOTS,
+  GUEST_TOOL_CARD_TONES_MAX,
+  GUEST_TOOL_CARD_TONE_KEY_MAX,
+  GUEST_TOOL_CARD_URL_MAX,
   GUEST_TOOL_COLUMNS_MAX,
   GUEST_TOOL_COLUMN_MAX,
   GUEST_TOOL_LANGUAGE_MAX,
@@ -83,8 +97,11 @@ export {
   GUEST_TOOL_NAME_MAX,
   GUEST_TOOL_OUTPUTS,
   GUEST_TOOL_TEMPLATE_MAX,
+  GUEST_TOOL_TEMPLATE_ROOTS,
   GUEST_TOOL_TEMPLATE_VALUE_MAX,
   guestActionsNeedConversation,
+  guestToolLinkSettingIds,
+  guestToolPlaceholderPattern,
   GUEST_FILESYSTEM_PATTERN_MAX,
   GUEST_FILESYSTEM_PATTERNS_MAX,
   GUEST_ORIGINS_MAX,
@@ -111,6 +128,7 @@ export {
   requestedGuestCapabilities,
   resolveAttachEntry,
   resolvePageEntry,
+  resolvePageMobile,
   resolveStatusSectionEntry,
   resolveStatusSectionSource,
   resolveAttachMode,
@@ -147,9 +165,8 @@ export {
   GUEST_LINK_ACTIONS,
   GUEST_LINK_KEY,
   GUEST_LINK_KEYS_MAX,
-  buildLinkUrl,
-  isBuildableLinkTemplate,
 } from './manifest.ts';
+export { buildLinkUrl, isBuildableLinkTemplate, isWildcardLinkOrigin, linkOriginMatches, linkOriginValidator } from './links.ts';
 export {
   GUEST_SESSION_EVENT_TYPES,
   SESSION_EVENT_ERROR_MAX,
@@ -196,6 +213,10 @@ export {
   SERVICE_HOST_PATH,
   SERVICE_HOST_TIMEOUT_MS,
   SERVICE_INSTRUCTIONS_MAX,
+  SERVICE_MARKS_MAX,
+  SERVICE_MARK_RATE_MAX,
+  SERVICE_MARK_TEXT_MAX,
+  SERVICE_MARK_URL_MAX,
   SERVICE_PROMPT_MAX,
   SERVICE_SCHEDULE_CRON_MAX,
   SERVICE_SCHEDULE_IDLE_MS,
@@ -221,6 +242,8 @@ export type {
   ServiceHost,
   ServiceHostCalls,
   ServiceHostMethod,
+  ServiceMark,
+  ServiceMarkTarget,
   ServicePermissionAnswer,
   ServiceScheduleEntry,
   ServiceScheduleRequest,
@@ -231,6 +254,45 @@ export type {
   ServiceSessionStatus,
   ServiceSessionStopped,
 } from './service-host.ts';
+export {
+  GUEST_WAITS_MAX,
+  GUEST_WAIT_ARG_STRING_MAX,
+  GUEST_WAIT_DESCRIPTION_MAX,
+  GUEST_WAIT_ID,
+  GUEST_WAIT_PARAMS_MAX,
+  GUEST_WAIT_PARAM_DESCRIPTION_MAX,
+  GUEST_WAIT_PARAM_NAME,
+  GUEST_WAIT_PARAM_TYPES,
+  GUEST_WAIT_TITLE_MAX,
+  WAITS_CHECK_BATCH_MAX,
+  WAITS_CHECK_PATH,
+  WAITS_START_PATH,
+  WAITS_WIRE_VERSION,
+  WAIT_CHECK_INTERVAL_DEFAULT,
+  WAIT_CHECK_INTERVAL_MAX,
+  WAIT_CHECK_INTERVAL_MIN,
+  WAIT_ERROR_MAX,
+  WAIT_LABEL_MAX,
+  WAIT_REQUEST_TIMEOUT_MS,
+  WAIT_STATE_MAX,
+  WAIT_SUMMARY_MAX,
+  readWaitCheckRequest,
+  readWaitStartRequest,
+  resolveWaitInterval,
+  toPublicWaits,
+} from './waits.ts';
+export type {
+  GuestWaitArgs,
+  GuestWaitCheckOutcome,
+  GuestWaitCheckRequest,
+  GuestWaitCheckResult,
+  GuestWaitParam,
+  GuestWaitParamType,
+  GuestWaitStartRequest,
+  GuestWaitStartResult,
+  PublicWait,
+  WaitContribution,
+} from './waits.ts';
 export type {
   GuestServiceProvides,
   GuestSurfaceDock,
@@ -246,6 +308,8 @@ export type {
   GuestActionRole,
   GuestActionWhere,
   GuestCommandContribution,
+  GuestTone,
+  GuestToolCard,
   GuestToolContribution,
   GuestToolOutput,
   AttachContribution,
@@ -336,12 +400,12 @@ export {
   isGuestPopoverRequest,
 } from './popover.ts';
 export type { GuestPopoverAnchor, GuestPopoverClosedEvent, GuestPopoverContext, GuestPopoverRequest, GuestPopoverSide } from './popover.ts';
+export { GUEST_COMMIT_SHA, GUEST_WALKTHROUGH_BASE_MAX, isGuestCommitSha } from './navigation.ts';
+export type { OpenCommitRequest, OpenWalkthroughRequest } from './navigation.ts';
 export {
   clampAttachRequest,
   clampBadgeCount,
   clampFrameHeight,
-  isGuestCommitSha,
-  GUEST_COMMIT_SHA,
   clampPromptRequest,
   clampStartSessionRequest,
   guestFileScope,
@@ -384,11 +448,11 @@ export type {
   GuestBadgeMessage,
   GuestResizeMessage,
   GuestOpenCommitMessage,
+  GuestOpenWalkthroughMessage,
   GuestStatusControlsMessage,
   GuestPopoverAnchorMessage,
   GuestPopoverCloseMessage,
   GuestPopoverOpenMessage,
-  OpenCommitRequest,
   ResizeRequest,
   GuestItem,
   GuestItemRole,
@@ -441,6 +505,8 @@ export type {
   GuestShellsSubscribeMessage,
   GuestShellsUnsubscribeMessage,
   GuestShellStopMessage,
+  GuestMicrophoneOpenMessage,
+  GuestMicrophoneCloseMessage,
   GuestAttachMessage,
   GuestClipboardWriteMessage,
   GuestCloseMessage,
@@ -469,6 +535,7 @@ export type {
   GuestHostSurface,
   GuestSelectionItem,
   HostConnectionMessage,
+  HostDevice,
   HostDirectoryMessage,
   HostItemMessage,
   HostStatusControlEventMessage,
@@ -481,6 +548,8 @@ export type {
   HostSessionMessage,
   HostSettingsMessage,
   HostShellsMessage,
+  HostMicrophoneAudioMessage,
+  HostMicrophoneEndedMessage,
   HostTheme,
   HostThemeMode,
   HostThemeTokens,
@@ -655,7 +724,7 @@ export type {
   BrowserTypeParameters,
   BrowserViewportMode,
   BrowserViewportSummary,
-  SourceControlChangeRequestHead,
+  SourceControlChangeRequestContext, SourceControlChangeRequestHead,
   SourceControlChangeRequestSource,
   SourceControlForge,
   SourceControlForgeUser,
@@ -679,10 +748,10 @@ export type {
   SourceControlProviderResult,
   SourceControlProviderSession,
   SourceControlProviderUser,
-  SourceControlReconcileData,
+  SourceControlReconcileData, SourceControlReviewerState,
   SourceControlResourceMethod,
   SourceControlVerifyData,
-  SourceControlStatusData,
+  SourceControlStatusData, SourceControlReviewState, SourceControlReviewSummary,
   SourceControlStringForgeUser,
   GuestNotification,
   GuestNotificationKind,

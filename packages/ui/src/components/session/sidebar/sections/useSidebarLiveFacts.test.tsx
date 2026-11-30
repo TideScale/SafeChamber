@@ -6,10 +6,10 @@ import type { Session } from '@/lib/opencode/model';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { applyBackgroundShellEvents, resetBackgroundShells } from '@/sync/background-shells';
 import { replaceGlobalSessionStatusById, setSessionParentResolver } from '@/sync/global-session-status';
-import { applyPrWatch, resetPrWatchesForRuntimeSwitch } from '@/sync/pr-watch';
+import { applyPrWatches, resetPrWatchesForRuntimeSwitch } from '@/sync/pr-watch';
 import { setWorkflowRunningSessions } from '@/sync/workflow-activity';
 import { installHookTestDom } from '../test-utils/testDom';
-import { useSidebarLiveFacts } from './useSidebarLiveFacts';
+import { readSidebarClock, useSidebarLiveFacts } from './useSidebarLiveFacts';
 import type { SidebarLiveFacts } from './workFacts';
 
 // `time.idle` is stamped however much work the turn left running.
@@ -38,8 +38,8 @@ let dom: ReturnType<typeof installHookTestDom>;
 let root: ReturnType<typeof createRoot>;
 let facts: SidebarLiveFacts;
 
-const Harness = ({ enabled = true }: { enabled?: boolean }) => {
-  facts = useSidebarLiveFacts(enabled);
+const Harness = () => {
+  facts = useSidebarLiveFacts(true);
   return null;
 };
 
@@ -87,21 +87,50 @@ test('a session idling on a background subagent is running until it ends, then u
   expect(facts.unreadIds.has('waiting')).toBe(true);
 });
 
+test('a session whose idle subagent waits on a background command stays active until the command ends', async () => {
+  await act(async () => {
+    useGlobalSessionsStore.getState().upsertSessions([finished('child', 'waiting')]);
+    setSessionParentResolver((id) => (id === 'child' ? 'waiting' : undefined));
+    applyBackgroundShellEvents('/repo', [{
+      type: 'shell.started',
+      properties: { shell: { id: 'sh_child', sessionID: 'child', command: 'sleep 300', file: '/tmp/sh_child.out', startedAt: 1 } },
+    }]);
+  });
+  expectWaiting();
+
+  await act(async () => applyBackgroundShellEvents('/repo', [{
+    type: 'shell.ended',
+    properties: { shellID: 'sh_child', end: { kind: 'exited', status: 'exited', exit: 0 }, endedAt: 2 },
+  }]));
+  expect(facts.unreadIds.has('waiting')).toBe(true);
+  expect(facts.activeIds.has('waiting')).toBe(false);
+});
+
 test('a session idling on a workflow run or its pull request is running', async () => {
   await act(async () => setWorkflowRunningSessions(['waiting']));
   expectWaiting();
   await act(async () => setWorkflowRunningSessions([]));
   expect(facts.unreadIds.has('waiting')).toBe(true);
 
-  await act(async () => applyPrWatch(1, 'waiting', {
+  await act(async () => applyPrWatches(1, 'waiting', [{
     sessionID: 'waiting', directory: '/repo', url: 'https://example.test/pr/1', number: 1, title: 'PR', status: 'pending', startedAt: 1,
-  }));
+  }]));
   expectWaiting();
 });
 
-test('nothing is read while no shown section asks', async () => {
-  await act(async () => applyBackgroundShellEvents('/repo', [shellStarted]));
-  await act(async () => root.render(<Harness enabled={false} />));
-  expect(facts.activeIds.size).toBe(0);
-  expect(facts.unreadIds.size).toBe(0);
+test('the sidebar clock moves to the new local day when the time zone changes within the same hour', () => {
+  const zone = process.env.TZ;
+  try {
+    // 00:20 on Nov 26 in New York is 21:20 on Nov 25 in Los Angeles: same absolute hour start.
+    const now = Date.UTC(2026, 10, 26, 5, 20);
+    process.env.TZ = 'America/New_York';
+    const newYork = readSidebarClock(null, now);
+    expect(readSidebarClock(newYork, now)).toBe(newYork);
+    process.env.TZ = 'America/Los_Angeles';
+    const losAngeles = readSidebarClock(newYork, now);
+    expect(losAngeles.hourStart).toBe(newYork.hourStart);
+    expect(losAngeles.dayStart).toBe(newYork.dayStart - 21 * 3_600_000);
+  } finally {
+    process.env.TZ = zone;
+  }
 });

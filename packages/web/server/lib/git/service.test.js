@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ import { loadSourceSections, parseSource, sourceKey } from '../walkthrough/sourc
 import { registerGitRoutes } from './routes.js';
 import { isUserAction } from '../environment/refresh-scope.js';
 import { normalizeGitOutputPath } from './output-path.js';
+import { resolveSshAuthSock } from './ssh-auth-sock.js';
 import { configureProjectStartCommandSource } from '../opencode/project-start-command.js';
 
 import {
@@ -21,8 +23,10 @@ import {
   commit,
   createWorktree,
   getWorktreeBootstrapStatus,
+  getWorktreeBootstrapGateStatus,
   waitForActiveWorktreeBootstrap,
   getBranches,
+  isExistingBranchAvailableLocally,
   getRepositoryRemoteUrls,
   parseRemoteListing,
   getRepositoryRoot,
@@ -41,9 +45,11 @@ import {
   stashPush,
   stashApply,
   listStashes,
+  countStashFiles,
   getWorktrees,
   setWorktreeTaskTitle,
   setWorktreePinned,
+  isWorktreeDirectoryPinned,
   seedBranchTaskTitle,
   markGeneratedBranchName,
   readRenameableGeneratedBranch,
@@ -85,9 +91,11 @@ import {
   validateWorktreeCreate,
   parseBranchCreationSource,
   getRangeFiles,
+  refreshRemoteRef,
   inspectContributorCheckoutActions,
   getConflictDetails,
   continueMerge,
+  abortRebase,
   continueRebase,
   merge,
   rebase,
@@ -302,6 +310,14 @@ describe('resolveBaseRefForLog', () => {
     const checkRef = async () => true;
     expect(await resolveBaseRefForLog('   ', checkRef)).toBeUndefined();
   });
+
+  it('keeps boxed and tagged strings outside the primitive-string boundary', async () => {
+    const checkRef = vi.fn(async () => true);
+    const tagged = { [Symbol.toStringTag]: 'String', trim: () => 'main' };
+    expect(await resolveBaseRefForLog(Object('main'), checkRef)).toBeUndefined();
+    expect(await resolveBaseRefForLog(tagged, checkRef)).toBeUndefined();
+    expect(checkRef).not.toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -379,6 +395,92 @@ describe.runIf(canRunGit())('configureRepositoryTransport', () => {
     runGit(repo, ['config', '--local', 'core.sshCommand', 'ssh -i ~/.ssh/mine']);
     await configureRepositoryTransport(repo, { sshCommand: null });
     expect(sshCommand(repo)).toBe('ssh -i ~/.ssh/mine');
+  });
+});
+
+describe.runIf(canRunGit() && process.platform !== 'win32')('SSH agent lookup', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('launches a gpg agent that leaves no SSH socket once, not for every Git command', async () => {
+    const home = createTempDir();
+    const bin = path.join(home, 'bin');
+    const calls = path.join(home, 'gpgconf-calls');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gpgconf'), `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$1" = --list-dirs ] && echo '${path.join(home, 'S.gpg-agent.ssh')}'\nexit 0\n`, { mode: 0o755 });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('SSH_AUTH_SOCK', undefined);
+    const { tmpDir } = await createTempRepo();
+
+    await getStatus(tmpDir);
+    await getStatus(tmpDir);
+
+    const launches = fs.readFileSync(calls, 'utf8').split('\n').filter((line) => line === '--launch gpg-agent');
+    expect(launches).toHaveLength(1);
+  });
+
+  it('answers a repository check when the gpg agent launch never returns, and stops the stalled launch', async () => {
+    const home = createTempDir();
+    const bin = path.join(home, 'bin');
+    const pids = path.join(home, 'launch-pids');
+    fs.mkdirSync(bin);
+    // The launch blocks in a child, as gpgconf does while gpg-connect-agent waits on a dead socket,
+    // and both ignore SIGTERM.
+    fs.writeFileSync(path.join(bin, 'gpgconf'), [
+      '#!/bin/sh',
+      `[ "$1" = --list-dirs ] && echo '${path.join(home, 'S.gpg-agent.ssh')}' && exit 0`,
+      "trap '' TERM",
+      'sleep 30 &',
+      `echo "$$ $!" > '${pids}'`,
+      'wait',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('SSH_AUTH_SOCK', undefined);
+
+    await expect(isGitRepository(home, { failOnGitError: true })).resolves.toBe(false);
+
+    const launched = fs.readFileSync(pids, 'utf8').trim().split(' ').map(Number);
+    expect(launched).toHaveLength(2);
+    const alive = (pid) => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    await vi.waitFor(() => expect(launched.filter(alive)).toEqual([]), { timeout: 2_000 });
+  }, 15_000);
+
+  it('shares one launch between concurrent cold checks and still finds a socket that appears later', async () => {
+    const home = createTempDir();
+    const bin = path.join(home, 'bin');
+    const calls = path.join(home, 'gpgconf-calls');
+    // A Unix socket path must stay short (104 bytes on macOS), so it lives outside a possibly long TMPDIR.
+    const socketDir = fs.mkdtempSync('/tmp/oc-gpg-');
+    const socketPath = path.join(socketDir, 'S.ssh');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'gpgconf'), `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$1" = --list-dirs ] && echo '${socketPath}' && exit 0\nsleep 0.3\nexit 0\n`, { mode: 0o755 });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('SSH_AUTH_SOCK', undefined);
+    const launches = () => fs.readFileSync(calls, 'utf8').split('\n').filter((line) => line === '--launch gpg-agent');
+
+    await expect(Promise.all([
+      isGitRepository(home, { failOnGitError: true }),
+      isGitRepository(home, { failOnGitError: true }),
+    ])).resolves.toEqual([false, false]);
+    expect(launches()).toHaveLength(1);
+
+    const server = net.createServer();
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(socketPath, resolve);
+    });
+    try {
+      await expect(resolveSshAuthSock()).resolves.toBe(socketPath);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(socketDir, { recursive: true, force: true });
+    }
+    expect(launches()).toHaveLength(1);
   });
 });
 
@@ -1118,6 +1220,83 @@ describe.runIf(canRunGit())('diffs for status paths that are not plain files', (
 // ---------------------------------------------------------------------------
 
 describe('getStatus', () => {
+  it('names a rename\'s source path, and only both paths read as a rename diff', async () => {
+    if (!canRunGit()) return;
+
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(repo, 'old-name.txt'), 'alpha\nbeta\n');
+    runGit(repo, ['add', 'old-name.txt']);
+    runGit(repo, ['commit', '-m', 'Initial commit']);
+    runGit(repo, ['mv', 'old-name.txt', 'new-name.txt']);
+
+    const status = await getStatus(repo);
+    expect(status.files).toEqual([
+      { path: 'new-name.txt', index: 'R', working_dir: ' ', previousPath: 'old-name.txt' },
+    ]);
+
+    // The destination alone reads as a new file; naming both sides reads as a rename.
+    expect(await getDiff(repo, { path: 'new-name.txt', staged: true })).toContain('new file mode');
+    const patch = await getDiff(repo, { path: 'new-name.txt', staged: true, previousPath: 'old-name.txt' });
+    expect(patch).toContain('rename from old-name.txt');
+    expect(patch).toContain('rename to new-name.txt');
+
+    const fileDiff = await getFileDiff(repo, { path: 'new-name.txt', previousPath: 'old-name.txt' });
+    expect(fileDiff.original).toBe('alpha\nbeta\n');
+    expect(fileDiff.modified).toBe('alpha\nbeta\n');
+  });
+
+  it('reads a staged, edited rename HEAD-to-index when staged and index-to-working-tree when not', async () => {
+    if (!canRunGit()) return;
+
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(repo, 'notes.txt'), 'one\ntwo\nthree\nfour\n');
+    runGit(repo, ['add', 'notes.txt']);
+    runGit(repo, ['commit', '-m', 'Initial commit']);
+    runGit(repo, ['mv', 'notes.txt', 'journal.txt']);
+    fs.writeFileSync(path.join(repo, 'journal.txt'), 'one\ntwo\nthree\nfour\nstaged\n');
+    runGit(repo, ['add', 'journal.txt']);
+    fs.writeFileSync(path.join(repo, 'journal.txt'), 'one\ntwo\nthree\nfour\nstaged\nunstaged\n');
+
+    const stagedVersions = await getFileDiff(repo, { path: 'journal.txt', staged: true, previousPath: 'notes.txt' });
+    expect(stagedVersions.original).toBe('one\ntwo\nthree\nfour\n');
+    expect(stagedVersions.modified).toBe('one\ntwo\nthree\nfour\nstaged\n');
+
+    const unstagedVersions = await getFileDiff(repo, { path: 'journal.txt', previousPath: 'notes.txt' });
+    expect(unstagedVersions.original).toBe('one\ntwo\nthree\nfour\nstaged\n');
+    expect(unstagedVersions.modified).toBe('one\ntwo\nthree\nfour\nstaged\nunstaged\n');
+  });
+
+  it('keeps the old side of a staged rename that was edited in the working tree', async () => {
+    if (!canRunGit()) return;
+
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    const before = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]);
+    const after = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x02]);
+    fs.writeFileSync(path.join(repo, 'logo.png'), before);
+    runGit(repo, ['add', 'logo.png']);
+    runGit(repo, ['commit', '-m', 'Initial commit']);
+    runGit(repo, ['mv', 'logo.png', 'logo-mark.png']);
+    fs.writeFileSync(path.join(repo, 'logo-mark.png'), after);
+
+    const status = await getStatus(repo);
+    expect(status.files).toEqual([
+      { path: 'logo-mark.png', index: 'R', working_dir: 'M', previousPath: 'logo.png' },
+    ]);
+
+    const fileDiff = await getFileDiff(repo, { path: 'logo-mark.png', previousPath: 'logo.png' });
+    expect(fileDiff.original).toBe(`data:image/png;base64,${before.toString('base64')}`);
+    expect(fileDiff.modified).toBe(`data:image/png;base64,${after.toString('base64')}`);
+  });
+
   it('handles repositories without upstream tracking', async () => {
     if (!canRunGit()) return;
 
@@ -1130,6 +1309,31 @@ describe('getStatus', () => {
     runGit(repo, ['commit', '-m', 'Initial commit']);
 
     await expect(getStatus(repo)).resolves.toMatchObject({ current: 'main' });
+  });
+
+  it.each(['OPENCHAMBER_GIT_BINARY', 'GIT_BINARY'])('runs Git through %s outside Windows', async (name) => {
+    if (process.platform === 'win32' || !canRunGit()) return;
+
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    const log = path.join(createTempDir(), 'calls.log');
+    const wrapper = path.join(createTempDir(), 'git-wrapper');
+    fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec git "$@"\n`, { mode: 0o755 });
+    const original = process.env[name];
+    process.env[name] = wrapper;
+    try {
+      await expect(getStatus(repo)).resolves.toMatchObject({ current: 'main' });
+      expect(fs.readFileSync(log, 'utf8')).toContain('status');
+
+      // An override that is not an executable file leaves Git to PATH.
+      fs.rmSync(log);
+      process.env[name] = path.join(repo, 'missing-git');
+      await expect(getStatus(repo)).resolves.toMatchObject({ current: 'main' });
+      expect(fs.existsSync(log)).toBe(false);
+    } finally {
+      if (original === undefined) delete process.env[name];
+      else process.env[name] = original;
+    }
   });
 
   it('reports a branch with no commit yet as unborn until the first commit (#4886)', async () => {
@@ -1201,6 +1405,32 @@ describe('getStatus', () => {
     await expect(getStatus(repo)).resolves.toMatchObject({ tracking: null, ahead: 1, aheadBase: 'origin/main' });
   });
 
+  it('counts an upstream-less branch from the branch it was made on, as Changes does', async () => {
+    if (!canRunGit()) return;
+
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'Initial commit']);
+    runGit(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    runGit(repo, ['checkout', '-q', '-b', 'feat/form']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'Feature work']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'More feature work']);
+    runGit(repo, ['checkout', '-q', '-b', 'task']);
+    runGit(repo, ['config', 'branch.task.gh-merge-base', 'feat/form']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'Task work']);
+
+    // The feature branch's own commits are not this branch's unpublished work.
+    await expect(getStatus(repo)).resolves.toMatchObject({ current: 'task', tracking: null, ahead: 1, aheadBase: 'feat/form' });
+
+    // A revision of its own line is no parent: the commit would be lost with the branch.
+    runGit(repo, ['branch', 'scratch', 'HEAD~0']);
+    runGit(repo, ['checkout', '-q', 'scratch']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'Scratch work']);
+    await expect(getStatus(repo)).resolves.toMatchObject({ current: 'scratch', tracking: null, ahead: 4, aheadBase: 'origin/main' });
+  });
+
   it('falls back to a local main as the base, but never to the branch itself', async () => {
     if (!canRunGit()) return;
 
@@ -1214,11 +1444,64 @@ describe('getStatus', () => {
     runGit(repo, ['worktree', 'add', '-q', linked, 'main']);
     runGit(linked, ['commit', '--allow-empty', '-m', 'Only on main']);
 
-    // No origin: `main` must not be measured against itself.
-    await expect(getStatus(linked)).resolves.toMatchObject({ current: 'main', tracking: null, aheadBase: null });
+    // No origin: `main` is measured against the branch it was made from, never against itself.
+    await expect(getStatus(linked)).resolves.toMatchObject({ current: 'main', tracking: null, ahead: 1, aheadBase: 'trunk' });
 
     runGit(repo, ['checkout', '-q', '-b', 'feature', 'main']);
     await expect(getStatus(repo)).resolves.toMatchObject({ current: 'feature', tracking: null, ahead: 0, aheadBase: 'main' });
+  });
+
+  it('finds a merge in progress from a subdirectory and in a linked worktree, also with a git older than 2.31', async () => {
+    if (!canRunGit()) return;
+
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    fs.mkdirSync(path.join(repo, 'sub'));
+    fs.writeFileSync(path.join(repo, 'sub', 'file.txt'), 'base\n');
+    runGit(repo, ['add', '.']);
+    runGit(repo, ['commit', '-m', 'Initial commit']);
+    runGit(repo, ['branch', 'feature']);
+    const linked = path.join(createTempDir(), 'linked');
+    runGit(repo, ['worktree', 'add', '-q', '-b', 'linked', linked, 'main']);
+    const conflict = (directory, branch) => {
+      fs.writeFileSync(path.join(directory, 'sub', 'file.txt'), `${branch}\n`);
+      runGit(directory, ['commit', '-qam', `Change on ${branch}`]);
+    };
+    runGit(repo, ['checkout', '-q', 'feature']);
+    conflict(repo, 'feature');
+    runGit(repo, ['checkout', '-q', 'main']);
+    conflict(repo, 'main');
+    conflict(linked, 'linked');
+    for (const directory of [repo, linked]) {
+      expect(() => runGit(directory, ['merge', 'feature'])).toThrow();
+    }
+    const featureHead = runGit(repo, ['rev-parse', 'feature']).trim().slice(0, 7);
+    const expected = [
+      [repo, "Merge branch 'feature'"],
+      [path.join(repo, 'sub'), "Merge branch 'feature'"],
+      [linked, "Merge branch 'feature' into linked"],
+      [path.join(linked, 'sub'), "Merge branch 'feature' into linked"],
+    ];
+    const readEach = async () => {
+      for (const [directory, message] of expected) {
+        await expect(getStatus(directory)).resolves.toMatchObject({ unborn: false, mergeInProgress: { head: featureHead, message } });
+      }
+    };
+    await readEach();
+
+    if (process.platform === 'win32') return;
+    // A git without `--path-format` prints relative paths: the status falls back to separate reads.
+    const oldGitDir = createTempDir();
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    fs.writeFileSync(path.join(oldGitDir, 'git'), `#!/bin/sh\nfor a; do shift; [ "$a" = --path-format=absolute ] || set -- "$@" "$a"; done\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${oldGitDir}${path.delimiter}${process.env.PATH}`);
+    try {
+      await readEach();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('rejects a non-git folder without using process.cwd()', async () => {
@@ -1476,6 +1759,7 @@ describe('getStatus', () => {
     const invocations = path.join(createTempDir(), 'invocations');
     const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
     fs.writeFileSync(path.join(wrapperDirectory, 'git'), `#!/bin/sh
+if [ "$1" = -C ]; then cd "$2" || exit 128; shift 2; fi
 echo "$*" >> "${invocations}"
 exec "${realGit}" "$@"
 `);
@@ -1493,15 +1777,60 @@ exec "${realGit}" "$@"
     // `remote get-url` runs because this repository is new to the remote
     // existence cache; later reads within its window skip it.
     const commands = fs.readFileSync(invocations, 'utf8').trim().split('\n').sort();
+    // The probe also answers where the merge and rebase state lives and whether HEAD resolves.
+    const probe = 'rev-parse --git-dir --show-toplevel --path-format=absolute --git-path MERGE_HEAD --git-path MERGE_MSG --git-path rebase-merge --git-path rebase-apply --verify --quiet HEAD';
     expect(commands).toEqual([
       'diff --cached --numstat -z',
       'diff-files -M --numstat -z',
       'remote get-url -- upstream',
-      'rev-parse --git-dir --show-toplevel',
-      'rev-parse --git-path MERGE_HEAD --git-path MERGE_MSG --git-path rebase-merge --git-path rebase-apply',
-      'rev-parse --verify --quiet HEAD',
+      probe,
       'status --porcelain -b -u --null -unormal',
     ]);
+
+    // A branch with no commit yet has nothing to count, so no base is looked for.
+    const unborn = createTempDir();
+    runGit(unborn, ['init', '-b', 'main']);
+    fs.rmSync(invocations);
+    vi.stubEnv('PATH', `${wrapperDirectory}${path.delimiter}${process.env.PATH || ''}`);
+    try {
+      await expect(getStatus(unborn)).resolves.toMatchObject({ current: 'main', unborn: true, aheadBase: null });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(fs.readFileSync(invocations, 'utf8').trim().split('\n').sort()).toEqual([
+      'diff --cached --numstat -z',
+      'diff-files -M --numstat -z',
+      'remote get-url -- upstream',
+      probe,
+      'status --porcelain -b -u --null -unormal',
+    ]);
+  });
+});
+
+describe.runIf(canRunGit())('isExistingBranchAvailableLocally', () => {
+  it('matches exact refs and never fetches a missing tracking ref, even when a local branch shares its short spelling', async () => {
+    const origin = createTempDir();
+    runGit(origin, ['init', '-b', 'main']);
+    runGit(origin, ['config', 'user.email', 'test@example.com']);
+    runGit(origin, ['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(origin, 'README.md'), 'initial\n');
+    runGit(origin, ['add', 'README.md']);
+    runGit(origin, ['commit', '-m', 'Initial commit']);
+    runGit(origin, ['branch', 'topic']);
+    runGit(origin, ['branch', 'fetched']);
+
+    const repo = path.join(createTempDir(), 'clone');
+    runGit(path.dirname(repo), ['clone', '--single-branch', '-b', 'main', origin, repo]);
+    runGit(repo, ['fetch', 'origin', 'fetched:refs/remotes/origin/fetched']);
+    // A local branch whose `git branch -a` spelling collides with the
+    // missing remote-tracking ref origin/topic.
+    runGit(repo, ['branch', 'remotes/origin/topic']);
+
+    expect(await isExistingBranchAvailableLocally(repo, 'origin/topic')).toBe(false);
+    expect(() => runGit(repo, ['show-ref', '--verify', 'refs/remotes/origin/topic'])).toThrow();
+    expect(await isExistingBranchAvailableLocally(repo, 'origin/fetched')).toBe(true);
+    expect(await isExistingBranchAvailableLocally(repo, 'main')).toBe(true);
+    expect(await isExistingBranchAvailableLocally(repo, 'missing')).toBe(false);
   });
 });
 
@@ -1924,6 +2253,117 @@ describe('getWorktrees', () => {
 // ---------------------------------------------------------------------------
 
 describe('createWorktree', () => {
+  it('reports the failed attempt after fast creation rolls back its empty directory', async () => {
+    if (!canRunGit()) return;
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'Initial commit']);
+    runGit(repo, ['branch', 'team/stable']);
+    const previousDataHome = process.env.XDG_DATA_HOME;
+    process.env.XDG_DATA_HOME = createTempDir();
+    const bootstrapStore = createWorktreeBootstrapStore({ filePath: path.join(createTempDir(), 'bootstrap.json') });
+    try {
+      const created = await createWorktree(repo, {
+        mode: 'new', branchName: 'team/stable/feature', worktreeName: 'failed-ref', returnAfterDirectoryCreated: true,
+      }, { bootstrapStore });
+      // Git refuses the nested branch name; the rollback finishes before the first poll.
+      await waitForActiveWorktreeBootstrap(created.path);
+
+      expect(fs.existsSync(created.path)).toBe(false);
+      // The rollback itself releases the durable record and its capacity.
+      await expect(bootstrapStore.read(created.path)).resolves.toBeNull();
+      // The attempt's watcher and waiters still read the failure, on every poll.
+      for (let poll = 0; poll < 2; poll += 1) {
+        await expect(getWorktreeBootstrapStatus(created.path, { bootstrapStore }))
+          .resolves.toMatchObject({ status: 'failed', phase: 'directory-created' });
+      }
+      await expect(getWorktreeBootstrapGateStatus(created.path, { bootstrapStore }))
+        .resolves.toMatchObject({ status: 'failed' });
+    } finally {
+      if (previousDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousDataHome;
+    }
+  });
+
+  it('keeps the rolled-back failure across a store read that fails once', async () => {
+    if (!canRunGit()) return;
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'Initial commit']);
+    runGit(repo, ['branch', 'team/stable']);
+    const previousDataHome = process.env.XDG_DATA_HOME;
+    process.env.XDG_DATA_HOME = createTempDir();
+    const store = createWorktreeBootstrapStore({ filePath: path.join(createTempDir(), 'bootstrap.json') });
+    let failNextRead = false;
+    const bootstrapStore = {
+      ...store,
+      read: async (directory) => {
+        if (failNextRead) {
+          failNextRead = false;
+          throw Object.assign(new Error('Busy'), { code: 'EBUSY' });
+        }
+        return store.read(directory);
+      },
+    };
+    try {
+      const created = await createWorktree(repo, {
+        mode: 'new', branchName: 'team/stable/feature', worktreeName: 'failed-ref-read', returnAfterDirectoryCreated: true,
+      }, { bootstrapStore });
+      await waitForActiveWorktreeBootstrap(created.path);
+      expect(fs.existsSync(created.path)).toBe(false);
+
+      const first = await getWorktreeBootstrapStatus(created.path, { bootstrapStore });
+      expect(first).toMatchObject({ status: 'failed', phase: 'directory-created' });
+      failNextRead = true;
+      await expect(getWorktreeBootstrapStatus(created.path, { bootstrapStore }))
+        .resolves.toBe(first);
+      await expect(getWorktreeBootstrapStatus(created.path, { bootstrapStore }))
+        .resolves.toMatchObject({ status: 'failed', errorCode: first.errorCode, error: first.error });
+      await expect(getWorktreeBootstrapGateStatus(created.path, { bootstrapStore }))
+        .resolves.toMatchObject({ status: 'failed', errorCode: first.errorCode });
+    } finally {
+      if (previousDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousDataHome;
+    }
+  });
+
+  it('still reports the failed attempt when rollback cannot release its record', async () => {
+    if (!canRunGit()) return;
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'Initial commit']);
+    runGit(repo, ['branch', 'team/stable']);
+    const previousDataHome = process.env.XDG_DATA_HOME;
+    process.env.XDG_DATA_HOME = createTempDir();
+    const store = createWorktreeBootstrapStore({ filePath: path.join(createTempDir(), 'bootstrap.json') });
+    const bootstrapStore = {
+      ...store,
+      remove: async () => { throw Object.assign(new Error('Busy'), { code: 'EBUSY' }); },
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const created = await createWorktree(repo, {
+        mode: 'new', branchName: 'team/stable/feature', worktreeName: 'failed-ref-kept', returnAfterDirectoryCreated: true,
+      }, { bootstrapStore });
+      await waitForActiveWorktreeBootstrap(created.path);
+
+      expect(fs.existsSync(created.path)).toBe(false);
+      await expect(store.read(created.path)).resolves.toMatchObject({ status: 'failed' });
+      await expect(getWorktreeBootstrapStatus(created.path, { bootstrapStore }))
+        .resolves.toMatchObject({ status: 'failed', phase: 'directory-created' });
+    } finally {
+      warn.mockRestore();
+      if (previousDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousDataHome;
+    }
+  });
+
   // A directory this server never bootstrapped is not being populated. Reading
   // it as failed refused every ordinary repository once the OpenCode proxy
   // started gating on this status.
@@ -1945,7 +2385,7 @@ describe('createWorktree', () => {
 
     await expect(getWorktreeBootstrapStatus(directory, { bootstrapStore })).resolves.toMatchObject({
       status: 'failed',
-      errorCode: 'UNKNOWN',
+      errorCode: 'OUTCOME_UNKNOWN',
       error: expect.stringContaining('repair'),
     });
     expect(bootstrapStore.write).toHaveBeenCalledOnce();
@@ -1960,7 +2400,7 @@ describe('createWorktree', () => {
 
     await expect(getWorktreeBootstrapStatus(directory, { bootstrapStore })).resolves.toMatchObject({
       status: 'failed',
-      errorCode: 'UNKNOWN',
+      errorCode: 'OUTCOME_UNKNOWN',
     });
   });
 
@@ -2070,6 +2510,172 @@ describe('createWorktree', () => {
       if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
       else process.env.XDG_DATA_HOME = previousXdgDataHome;
     }
+  });
+
+  describe('with a project create command', () => {
+    let previousXdgDataHome;
+    beforeEach(() => {
+      previousXdgDataHome = process.env.XDG_DATA_HOME;
+      process.env.XDG_DATA_HOME = createTempDir();
+    });
+    afterEach(() => {
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+    });
+
+    const createRepo = () => {
+      const repo = createTempDir();
+      runGit(repo, ['init', '-b', 'main']);
+      runGit(repo, ['config', 'user.email', 'test@example.com']);
+      runGit(repo, ['config', 'user.name', 'Test User']);
+      fs.writeFileSync(path.join(repo, 'README.md'), '# Test\n');
+      runGit(repo, ['add', 'README.md']);
+      runGit(repo, ['commit', '-m', 'Initial commit']);
+      return repo;
+    };
+    const branchExists = (repo, branch) => {
+      try {
+        runGit(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    it('adopts a locked worktree a copy-on-write tool keeps in its store behind a symlink, and removes it', async () => {
+      if (!canRunGit() || process.platform === 'win32') return;
+      const repo = createRepo();
+      const store = fs.realpathSync(createTempDir());
+      // What such a tool does: the checkout lives in its store, locked, and the
+      // path that was asked for is a symlink to it.
+      const createCommand = `target="${store}/$(basename "$WORKTREE_PATH")" && git worktree add "$target" "$WORKTREE_BRANCH" && git worktree lock "$target" && ln -s "$target" "$WORKTREE_PATH"`;
+
+      const created = await createWorktree(repo, {
+        mode: 'new',
+        branchName: 'feature/cow',
+        worktreeName: 'cow',
+        returnAfterDirectoryCreated: true,
+        createCommand,
+        startCommand: 'echo setup > SETUP_RAN',
+      });
+
+      // The request waited for the command and answers with the real checkout.
+      expect(created.path).toBe(path.join(store, 'cow'));
+      expect(created.branch).toBe('feature/cow');
+      expect(created.head).toBe(runGit(repo, ['rev-parse', 'main']).trim());
+      await waitForActiveWorktreeBootstrap(created.path);
+      await expect(getWorktreeBootstrapStatus(created.path)).resolves.toMatchObject({ status: 'ready', phase: 'setup-ready' });
+      expect(fs.readFileSync(path.join(created.path, 'SETUP_RAN'), 'utf8')).toBe('setup\n');
+      expect(fs.readFileSync(path.join(created.path, 'README.md'), 'utf8')).toBe('# Test\n');
+      const worktreeRoot = path.join(process.env.XDG_DATA_HOME, 'opencode', 'worktree');
+      const link = path.join(worktreeRoot, fs.readdirSync(worktreeRoot)[0], 'cow');
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+
+      await removeWorktree(repo, { directory: created.path, deleteLocalBranch: true });
+      expect(fs.existsSync(created.path)).toBe(false);
+      expect(branchExists(repo, 'feature/cow')).toBe(false);
+      // The tool's link goes with the worktree, so the name is free again.
+      expect(() => fs.lstatSync(link)).toThrow();
+    });
+
+    it('checks out an existing branch through the command', async () => {
+      if (!canRunGit()) return;
+      const repo = createRepo();
+      runGit(repo, ['branch', 'feature/kept']);
+
+      const created = await createWorktree(repo, {
+        mode: 'existing',
+        existingBranch: 'feature/kept',
+        worktreeName: 'kept',
+        createCommand: 'git worktree add "$WORKTREE_PATH" "$WORKTREE_BRANCH"',
+      });
+
+      expect(created.branch).toBe('feature/kept');
+      expect(runGit(created.path, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe('feature/kept');
+      await waitForActiveWorktreeBootstrap(created.path);
+      await expect(getWorktreeBootstrapStatus(created.path)).resolves.toMatchObject({ status: 'ready' });
+    });
+
+    it('fails with the command output and drops the branch it made when the command fails', async () => {
+      if (!canRunGit()) return;
+      const repo = createRepo();
+
+      const failure = await createWorktree(repo, {
+        mode: 'new',
+        branchName: 'feature/failed-cow',
+        worktreeName: 'failed-cow',
+        returnAfterDirectoryCreated: true,
+        createCommand: 'echo "source checkout is dirty" >&2; exit 3',
+      }).catch((error) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure.code).toBe('WORKTREE_CREATE_COMMAND_FAILED');
+      // The tool's own words, without the command the user wrote repeated.
+      expect(failure.message).toBe('Worktree create command failed: source checkout is dirty');
+      expect(branchExists(repo, 'feature/failed-cow')).toBe(false);
+    });
+
+    it('keeps a local branch it did not make when making the branch fails', async () => {
+      if (!canRunGit()) return;
+      const remote = createTempDir();
+      runGit(remote, ['init', '--bare', '-b', 'main']);
+      const repo = createRepo();
+      runGit(repo, ['remote', 'add', 'origin', remote]);
+      runGit(repo, ['push', '-q', 'origin', 'main:topic']);
+      runGit(repo, ['fetch', '-q', 'origin']);
+      // A local branch of the same name that is not checked out anywhere.
+      fs.writeFileSync(path.join(repo, 'local.txt'), 'local\n');
+      runGit(repo, ['add', 'local.txt']);
+      runGit(repo, ['commit', '-qm', 'local work']);
+      runGit(repo, ['branch', 'topic']);
+      runGit(repo, ['reset', '-q', '--hard', 'HEAD~1']);
+      const localTip = runGit(repo, ['rev-parse', 'topic']).trim();
+
+      const failure = await createWorktree(repo, {
+        mode: 'existing',
+        existingBranch: 'origin/topic',
+        worktreeName: 'topic',
+        createCommand: 'git worktree add "$WORKTREE_PATH" "$WORKTREE_BRANCH"',
+      }).catch((error) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect(runGit(repo, ['rev-parse', 'topic']).trim()).toBe(localTip);
+    });
+
+    it('keeps a worktree the failed command made and locked removable', async () => {
+      if (!canRunGit()) return;
+      const repo = createRepo();
+
+      const failure = await createWorktree(repo, {
+        mode: 'new',
+        branchName: 'feature/half',
+        worktreeName: 'half',
+        createCommand: 'git worktree add "$WORKTREE_PATH" "$WORKTREE_BRANCH" && git worktree lock "$WORKTREE_PATH" && exit 3',
+      }).catch((error) => error);
+      expect(failure.code).toBe('WORKTREE_CREATE_COMMAND_FAILED');
+
+      const half = (await getWorktrees(repo)).find((entry) => entry.branch === 'feature/half');
+      expect(half).toBeDefined();
+      await removeWorktree(repo, { directory: half.path, deleteLocalBranch: true });
+      expect(fs.existsSync(half.path)).toBe(false);
+      expect(branchExists(repo, 'feature/half')).toBe(false);
+    });
+
+    it('fails when the command leaves no worktree at the path', async () => {
+      if (!canRunGit()) return;
+      const repo = createRepo();
+
+      const failure = await createWorktree(repo, {
+        mode: 'new',
+        branchName: 'feature/nothing',
+        worktreeName: 'nothing',
+        createCommand: 'true',
+      }).catch((error) => error);
+
+      expect(failure.code).toBe('WORKTREE_CREATE_COMMAND_FAILED');
+      expect(failure.message).toContain('no worktree of this repository');
+      expect(branchExists(repo, 'feature/nothing')).toBe(false);
+    });
   });
 
   it('does not report Git-ready when checkout hydration is incomplete', async () => {
@@ -2205,6 +2811,70 @@ describe('createWorktree', () => {
     expect(hydrateCheckout).toHaveBeenCalledWith({ directory: created.path, parentRemoteName: 'upstream' });
     // The branch it started from is recorded as its parent.
     expect(readBranchConfig(created.path, 'feature/from-local', 'gh-merge-base')).toBe('main');
+  });
+
+  it('reports a known checkout failure by its cause, not as an unknown outcome', async () => {
+    if (!canRunGit()) return;
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'init']);
+    const hydrateCheckout = vi.fn(async () => {
+      throw Object.assign(new Error('Git transport remote binding changed'), { code: 'SOURCE_CONTROL_BINDING_STALE' });
+    });
+    const bootstrapStore = createWorktreeBootstrapStore({ filePath: path.join(createTempDir(), 'bootstrap.json') });
+    const created = await createWorktree(repo, { mode: 'new', branchName: 'stale', worktreeName: 'stale' }, { hydrateCheckout, bootstrapStore });
+    await expect.poll(async () => (await getWorktreeBootstrapStatus(created.path, { bootstrapStore })).status, { timeout: 5_000 }).toBe('failed');
+    await expect(getWorktreeBootstrapStatus(created.path, { bootstrapStore })).resolves.toMatchObject({
+      errorCode: 'STALE_BINDING', error: 'Worktree source control binding changed',
+    });
+  });
+
+  it('hydrates a checkout whose remote is a path on disk without naming that remote', async () => {
+    if (!canRunGit()) return;
+    const remote = createTempDir();
+    const repo = createTempDir();
+    runGit(remote, ['init', '--bare', '-b', 'main']);
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'init']);
+    runGit(repo, ['remote', 'add', 'origin', remote]);
+    runGit(repo, ['push', '-q', '-u', 'origin', 'main']);
+    // Source control transport leaves disk remotes out, so naming one fails the whole bootstrap.
+    const hydrateCheckout = vi.fn(async () => ({ status: 'not-needed', submodules: [], lfs: [] }));
+    const bootstrapStore = createWorktreeBootstrapStore({ filePath: path.join(createTempDir(), 'bootstrap.json') });
+    const created = await createWorktree(repo, { mode: 'new', branchName: 'on-disk', worktreeName: 'on-disk' }, { hydrateCheckout, bootstrapStore });
+    await expect.poll(async () => (await getWorktreeBootstrapStatus(created.path, { bootstrapStore })).status, { timeout: 5_000 }).toBe('ready');
+    expect(hydrateCheckout).toHaveBeenCalledWith({ directory: created.path, parentRemoteName: '' });
+
+    // A remote that fetches over HTTPS but pushes to disk is left out the same way.
+    runGit(repo, ['remote', 'set-url', 'origin', 'https://example.com/team/repo.git']);
+    runGit(repo, ['remote', 'set-url', '--push', 'origin', remote]);
+    const pushOnDisk = await createWorktree(repo, { mode: 'new', branchName: 'push-on-disk', worktreeName: 'push-on-disk' }, { hydrateCheckout, bootstrapStore });
+    await expect.poll(async () => (await getWorktreeBootstrapStatus(pushOnDisk.path, { bootstrapStore })).status, { timeout: 5_000 }).toBe('ready');
+    expect(hydrateCheckout).toHaveBeenLastCalledWith({ directory: pushOnDisk.path, parentRemoteName: '' });
+  });
+
+  it('records the parent of a branch started from HEAD or from a full branch ref', async () => {
+    if (!canRunGit()) return;
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'init']);
+    runGit(repo, ['branch', 'feat/form']);
+    const bootstrapStore = createWorktreeBootstrapStore({ filePath: path.join(createTempDir(), 'bootstrap.json') });
+    // Multi-run, extensions and the agent tool without a startRef all start from the checkout's HEAD.
+    const fromHead = await createWorktree(repo, { mode: 'new', branchName: 'from-head', worktreeName: 'from-head' }, { bootstrapStore });
+    const fromFullRef = await createWorktree(repo, {
+      mode: 'new', branchName: 'from-full-ref', worktreeName: 'from-full-ref', startRef: 'refs/heads/feat/form',
+    }, { bootstrapStore });
+    expect(readBranchConfig(repo, 'from-head', 'gh-merge-base')).toBe('main');
+    expect(readBranchConfig(repo, 'from-full-ref', 'gh-merge-base')).toBe('feat/form');
+    expect(await getBranchBase(fromHead.path, 'from-head')).toEqual({ base: 'main' });
+    expect(await getBranchBase(fromFullRef.path, 'from-full-ref')).toEqual({ base: 'feat/form' });
   });
 
   const installPostCheckoutHook = (repo, script, executable = true) => {
@@ -2571,6 +3241,184 @@ describe('createWorktree', () => {
       }
     }
   });
+
+  it('records a branch name Git cannot create as that name conflict, not unknown (#6690)', async () => {
+    if (!canRunGit()) return;
+
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    const dataHome = createTempDir();
+    process.env.XDG_DATA_HOME = dataHome;
+
+    try {
+      const repo = createTempDir();
+      const baseWorktree = createTempDir();
+      runGit(repo, ['init', '-b', 'main']);
+      runGit(repo, ['config', 'user.email', 'test@example.com']);
+      runGit(repo, ['config', 'user.name', 'Test User']);
+      fs.writeFileSync(path.join(repo, 'README.md'), '# Test\n');
+      runGit(repo, ['add', 'README.md']);
+      runGit(repo, ['commit', '-m', 'Initial commit']);
+
+      // A branch that a new nested name cannot sit under: Git refuses to create
+      // `team/stable/feat` while `refs/heads/team/stable` exists.
+      fs.rmSync(baseWorktree, { recursive: true, force: true });
+      runGit(repo, ['worktree', 'add', '-b', 'team/stable', baseWorktree, 'HEAD']);
+
+      const bootstrapStore = createWorktreeBootstrapStore({
+        filePath: path.join(createTempDir(), 'bootstrap.json'),
+      });
+      const created = await createWorktree(repo, {
+        mode: 'new',
+        branchName: 'team/stable/feat/export',
+        worktreeName: 'export',
+        startRef: 'team/stable',
+        returnAfterDirectoryCreated: true,
+      }, { bootstrapStore });
+
+      await expect.poll(
+        async () => (await getWorktreeBootstrapStatus(created.path, { bootstrapStore })).status,
+        { timeout: 5_000 },
+      ).toBe('failed');
+      await waitForActiveWorktreeBootstrap(created.path);
+      await expect(getWorktreeBootstrapStatus(created.path, { bootstrapStore })).resolves.toMatchObject({
+        status: 'failed',
+        phase: 'directory-created',
+        errorCode: 'BRANCH_NAME_CONFLICT',
+        error: expect.stringContaining('clashes with an existing branch'),
+      });
+      // The rollback released the durable record; the attempt's failure stays in memory.
+      await expect(bootstrapStore.read(created.path)).resolves.toBeNull();
+    } finally {
+      if (previousXdgDataHome === undefined) {
+        delete process.env.XDG_DATA_HOME;
+      } else {
+        process.env.XDG_DATA_HOME = previousXdgDataHome;
+      }
+    }
+  }, 30_000);
+
+  // Git translates its diagnostics with the user's locale, so the code comes
+  // from the refs: a Git whose `worktree add` fails in German still reads as a
+  // name conflict when one exists, and as unknown when none does.
+  it.each([
+    ['team/stable/feat/export', 'BRANCH_NAME_CONFLICT'],
+    ['standalone/export', 'UNKNOWN'],
+  ])('classifies a failed %s worktree from refs, not Git\'s translated message', async (branchName, errorCode) => {
+    if (process.platform === 'win32' || !canRunGit()) return;
+
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    const previousGitBinary = process.env.OPENCHAMBER_GIT_BINARY;
+    process.env.XDG_DATA_HOME = createTempDir();
+    const germanDiagnostic = 'fatal: Konnte Referenz nicht sperren: /geheim/pfad';
+    const wrapper = path.join(createTempDir(), 'git-de');
+    fs.writeFileSync(wrapper, [
+      '#!/bin/sh',
+      'if [ "$1" = -C ]; then cd "$2" || exit 128; shift 2; fi',
+      `if [ "$1" = worktree ] && [ "$2" = add ]; then echo '${germanDiagnostic}' >&2; exit 128; fi`,
+      'exec git "$@"',
+      '',
+    ].join('\n'), { mode: 0o755 });
+
+    try {
+      const repo = createTempDir();
+      runGit(repo, ['init', '-b', 'main']);
+      runGit(repo, ['config', 'user.email', 'test@example.com']);
+      runGit(repo, ['config', 'user.name', 'Test User']);
+      fs.writeFileSync(path.join(repo, 'README.md'), '# Test\n');
+      runGit(repo, ['add', 'README.md']);
+      runGit(repo, ['commit', '-m', 'Initial commit']);
+      runGit(repo, ['branch', 'team/stable']);
+      // A sibling under the same folder is no conflict.
+      runGit(repo, ['branch', 'standalone/other']);
+      process.env.OPENCHAMBER_GIT_BINARY = wrapper;
+
+      const bootstrapStore = createWorktreeBootstrapStore({
+        filePath: path.join(createTempDir(), 'bootstrap.json'),
+      });
+      const created = await createWorktree(repo, {
+        mode: 'new',
+        branchName,
+        worktreeName: 'export',
+        returnAfterDirectoryCreated: true,
+      }, { bootstrapStore });
+
+      await expect.poll(
+        async () => (await getWorktreeBootstrapStatus(created.path, { bootstrapStore })).status,
+        { timeout: 5_000 },
+      ).toBe('failed');
+      await waitForActiveWorktreeBootstrap(created.path);
+      // The rollback released the durable record; the attempt's failure stays in memory.
+      await expect(bootstrapStore.read(created.path)).resolves.toBeNull();
+      const record = await getWorktreeBootstrapStatus(created.path, { bootstrapStore });
+      expect(record).toMatchObject({ status: 'failed', errorCode });
+      expect(JSON.stringify(record)).not.toContain('geheim');
+    } finally {
+      if (previousGitBinary === undefined) delete process.env.OPENCHAMBER_GIT_BINARY;
+      else process.env.OPENCHAMBER_GIT_BINARY = previousGitBinary;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+    }
+  }, 30_000);
+
+  // Real Git creates the new branch, then fails on the occupied directory and
+  // leaves that branch behind; the branch this attempt made is no conflict.
+  it('does not read the branch a failed worktree add created as a name conflict', async () => {
+    if (process.platform === 'win32' || !canRunGit()) return;
+
+    const previousXdgDataHome = process.env.XDG_DATA_HOME;
+    const previousGitBinary = process.env.OPENCHAMBER_GIT_BINARY;
+    process.env.XDG_DATA_HOME = createTempDir();
+    const wrapper = path.join(createTempDir(), 'git-occupy');
+    fs.writeFileSync(wrapper, [
+      '#!/bin/sh',
+      'if [ "$1" = -C ]; then cd "$2" || exit 128; shift 2; fi',
+      'if [ "$1" = worktree ] && [ "$2" = add ]; then',
+      '  seen=""; for arg in "$@"; do',
+      '    if [ "$seen" = name ]; then seen=dir; continue; fi',
+      '    if [ "$seen" = dir ]; then touch "$arg/occupied"; break; fi',
+      '    if [ "$arg" = -b ]; then seen=name; fi',
+      '  done',
+      'fi',
+      'exec git "$@"',
+      '',
+    ].join('\n'), { mode: 0o755 });
+
+    try {
+      const repo = createTempDir();
+      runGit(repo, ['init', '-b', 'main']);
+      runGit(repo, ['config', 'user.email', 'test@example.com']);
+      runGit(repo, ['config', 'user.name', 'Test User']);
+      fs.writeFileSync(path.join(repo, 'README.md'), '# Test\n');
+      runGit(repo, ['add', 'README.md']);
+      runGit(repo, ['commit', '-m', 'Initial commit']);
+      process.env.OPENCHAMBER_GIT_BINARY = wrapper;
+
+      const bootstrapStore = createWorktreeBootstrapStore({
+        filePath: path.join(createTempDir(), 'bootstrap.json'),
+      });
+      const created = await createWorktree(repo, {
+        mode: 'new',
+        branchName: 'feat/occupied',
+        worktreeName: 'occupied',
+        returnAfterDirectoryCreated: true,
+      }, { bootstrapStore });
+
+      await expect.poll(
+        async () => (await getWorktreeBootstrapStatus(created.path, { bootstrapStore })).status,
+        { timeout: 5_000 },
+      ).toBe('failed');
+      await waitForActiveWorktreeBootstrap(created.path);
+      // Git's own text stays out of the record; the failure is reported as one, not as an unknown outcome.
+      await expect(bootstrapStore.read(created.path)).resolves.toMatchObject({
+        errorCode: 'UNKNOWN', error: 'Worktree setup failed. Git\'s message is in the server log.',
+      });
+    } finally {
+      if (previousGitBinary === undefined) delete process.env.OPENCHAMBER_GIT_BINARY;
+      else process.env.OPENCHAMBER_GIT_BINARY = previousGitBinary;
+      if (previousXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = previousXdgDataHome;
+    }
+  }, 30_000);
 
   it('does not auto-track the remote start ref when creating a new branch from it', async () => {
     if (!canRunGit()) return;
@@ -2948,6 +3796,44 @@ describe('createWorktree with OpenCode worktree.directory', () => {
     expect(fs.existsSync(created.path)).toBe(false);
   }));
 
+  it('inherits the worktree folder from an ancestor config outside the repository', withDataHome(async () => {
+    if (!canRunGit()) return;
+
+    const workspace = createTempDir();
+    const repo = path.join(workspace, 'repository');
+    fs.mkdirSync(repo);
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    runGit(repo, ['commit', '--allow-empty', '-m', 'Initial commit']);
+    fs.mkdirSync(path.join(workspace, '.opencode'));
+    fs.writeFileSync(
+      path.join(workspace, '.opencode', 'opencode.jsonc'),
+      '{ // Shared workspace setting\n "worktree": { "directory": "../.worktrees" }\n}',
+    );
+    const customConfig = path.join(workspace, 'custom.json');
+    fs.writeFileSync(customConfig, JSON.stringify({ worktree: { directory: '.custom-trees' } }));
+    vi.stubEnv('OPENCODE_CONFIG', customConfig);
+    try {
+      const input = { mode: 'new', worktreeName: 'inherited-tree', branchName: 'inherited-tree' };
+      const preview = await previewWorktreeCreate(repo, input);
+      const created = await createWorktree(repo, input);
+      const expected = path.join(fs.realpathSync(workspace), '.worktrees', 'inherited-tree');
+      expect(created.path).toBe(expected);
+      expect(preview.path).toBe(expected);
+
+      // A request from the linked checkout still uses its canonical checkout's config.
+      const next = await createWorktree(created.path, {
+        mode: 'new', worktreeName: 'next-tree', branchName: 'next-tree',
+      });
+      expect(next.path).toBe(fs.realpathSync(path.join(workspace, '.worktrees', 'next-tree')));
+      await removeWorktree(repo, { directory: next.path });
+      await removeWorktree(repo, { directory: created.path });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }));
+
   it('uses an absolute configured folder as-is', withDataHome(async () => {
     if (!canRunGit()) return;
 
@@ -3270,6 +4156,7 @@ describe('createWorktree from a forked GitHub PR', () => {
         const wrapper = path.join(wrapperDirectory, 'git');
         const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
         fs.writeFileSync(wrapper, `#!/bin/sh
+if [ "$1" = -C ]; then cd "$2" || exit 128; shift 2; fi
 if [ "$1" = "remote" ] && [ "$2" = "set-url" ]; then : > "$SET_URL_MARKER"; fi
 exec "$REAL_GIT" "$@"
 `);
@@ -3417,6 +4304,7 @@ exec "$REAL_GIT" "$@"
       const wrapper = path.join(wrapperDirectory, 'git');
       const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
       fs.writeFileSync(wrapper, `#!/bin/sh
+if [ "$1" = -C ]; then cd "$2" || exit 128; shift 2; fi
 if [ "$1" = "worktree" ] && [ "$2" = "add" ] && [ ! -e "$RACE_MARKER" ]; then
   : > "$RACE_MARKER"
   "$REAL_GIT" -C "$RACE_REPOSITORY" update-ref "$RACE_REF" "$RACE_REVISION" || exit $?
@@ -3651,6 +4539,7 @@ describe('git remote arguments with option-like names', () => {
 
     const { remote, repository } = createRepositoryWithRemote();
     addOptionLikeRemote(repository, remote);
+    runGit(repository, ['symbolic-ref', 'refs/remotes/--mirror/HEAD', 'refs/remotes/--mirror/react']);
     const head = runGit(repository, ['rev-parse', 'HEAD']).trim();
     runGit(repository, ['update-ref', `refs/remotes/${OPTION_LIKE_REMOTE}/gone`, head]);
 
@@ -6142,6 +7031,7 @@ describe.runIf(canRunGit())('getRepositoryRemoteUrls', () => {
       const invocations = path.join(wrapperDirectory, 'invocations');
       const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
       fs.writeFileSync(path.join(wrapperDirectory, 'git'), `#!/bin/sh
+if [ "$1" = -C ]; then cd "$2" || exit 128; shift 2; fi
 echo "$*" >> "${invocations}"
 if [ "$1" = remote ] && [ "$2" = -v ]; then exit 2; fi
 ${configFailure ? 'if [ "$1" = config ]; then exit 2; fi' : ''}
@@ -6319,6 +7209,38 @@ describe.runIf(canRunGit())('getRangeDiff', () => {
     expect(diff).toContain('-# Test');
   });
 
+  it('reads a rename whose source name holds pathspec characters as that one file', async () => {
+    const { repository } = createRepositoryWithRemote();
+    fs.writeFileSync(path.join(repository, 'a[1].txt'), 'bracket source\nline two\nline three\n');
+    fs.writeFileSync(path.join(repository, 'a1.txt'), 'unrelated\n');
+    runGit(repository, ['add', '.']);
+    runGit(repository, ['commit', '-m', 'sources']);
+    runGit(repository, ['branch', 'rename-base']);
+    runGit(repository, ['mv', 'a[1].txt', 'moved.txt']);
+    // `a[1].txt` read as a pattern matches this file too.
+    fs.writeFileSync(path.join(repository, 'a1.txt'), 'unrelated edit\n');
+    runGit(repository, ['add', '.']);
+    runGit(repository, ['commit', '-m', 'rename']);
+    const base = { base: 'refs/heads/rename-base', head: 'next', previousPath: 'a[1].txt' };
+
+    for (const includeWorkingTree of [false, true]) {
+      const diff = await getRangeDiff(repository, { ...base, path: 'moved.txt', includeWorkingTree });
+      expect(diff).toContain('rename from a[1].txt');
+      expect(diff).toContain('rename to moved.txt');
+      expect(diff).not.toContain('a1.txt');
+    }
+
+    // Moved again without staging: the destination is untracked, so the
+    // comparison runs on a temporary index, next to an untracked look-alike.
+    fs.renameSync(path.join(repository, 'moved.txt'), path.join(repository, 'b[2].txt'));
+    fs.writeFileSync(path.join(repository, 'b2.txt'), 'look-alike\n');
+    const diff = await getRangeDiff(repository, { ...base, path: 'b[2].txt', includeWorkingTree: true });
+    expect(diff).toContain('rename from a[1].txt');
+    expect(diff).toContain('rename to b[2].txt');
+    expect(diff).not.toContain('a1.txt');
+    expect(diff).not.toContain('b2.txt');
+  });
+
   it('carries the working-tree option through the actual HTTP route handlers', async () => {
     const { repository } = createRepositoryWithRemote();
     fs.writeFileSync(path.join(repository, 'local.txt'), 'current local work\n');
@@ -6369,6 +7291,7 @@ describe.runIf(canRunGit())('getRangeDiff', () => {
     runGit(repository, ['rebase', 'layer-one']);
     expect(await getBranchBase(repository, 'layer-two')).toEqual({ base: 'layer-one' });
     // A parent that is only a remote branch here still answers.
+    runGit(repository, ['branch', '-D', 'layer-one']);
     runGit(repository, ['config', 'branch.layer-two.gh-merge-base', 'react']);
     expect(await getBranchBase(repository, 'layer-two')).toEqual({ base: 'react' });
     // A parent that no longer exists gives way to the reflog, which here has nothing.
@@ -6376,7 +7299,196 @@ describe.runIf(canRunGit())('getRangeDiff', () => {
     expect(await getBranchBase(repository, 'layer-two')).toEqual({ base: null });
   });
 
-  it('asks for a new base after restacking and compares against the selected parent', async () => {
+  it('moves a stale recorded parent up to the stack layer the branch was restacked onto', async () => {
+    const { repository } = createRepositoryWithRemote();
+    const commit = (name) => {
+      fs.writeFileSync(path.join(repository, `${name}.txt`), `${name}\n`);
+      runGit(repository, ['add', '.']);
+      runGit(repository, ['commit', '-m', name]);
+    };
+    runGit(repository, ['checkout', '-b', 'status-type', 'origin/react']);
+    commit('status');
+    // Stacked the usual way, from the checked-out layer: the reflog says "Created from HEAD".
+    runGit(repository, ['checkout', '-b', 'identity-refresh']);
+    commit('identity');
+    // Made on the bottom layer, then moved onto the middle one by hand.
+    runGit(repository, ['checkout', '-b', 'company-refs', 'status-type']);
+    runGit(repository, ['config', 'branch.company-refs.gh-merge-base', 'status-type']);
+    commit('company');
+    runGit(repository, ['rebase', 'identity-refresh']);
+    expect(await getBranchBase(repository, 'company-refs')).toEqual({ base: 'identity-refresh' });
+
+    // With no commits of its own yet, it sits on the middle layer's tip.
+    runGit(repository, ['reset', '--hard', 'identity-refresh']);
+    expect(await getBranchBase(repository, 'company-refs')).toEqual({ base: 'identity-refresh' });
+
+    // A layer made on top of it (recorded, or only in its reflog) is above it, never its base.
+    commit('company');
+    runGit(repository, ['branch', 'backup', 'company-refs']);
+    runGit(repository, ['branch', 'next-layer', 'company-refs']);
+    runGit(repository, ['config', 'branch.next-layer.gh-merge-base', 'company-refs']);
+    // Made from HEAD, its origin is unknown: no evidence of a layer either.
+    runGit(repository, ['switch', '-c', 'head-backup']);
+    runGit(repository, ['switch', 'company-refs']);
+    // A snapshot of a line (`HEAD~1`) is not a branch it was made on.
+    commit('company-more');
+    runGit(repository, ['branch', 'snapshot', 'HEAD~1']);
+    expect(await getBranchBase(repository, 'company-refs')).toEqual({ base: 'identity-refresh' });
+
+    // Without a record the reflog's creation source is the lower bound, through the rebase.
+    runGit(repository, ['config', '--unset', 'branch.company-refs.gh-merge-base']);
+    expect(await getBranchBase(repository, 'company-refs')).toEqual({ base: 'identity-refresh' });
+
+    // Two layers at the same commit leave nothing to tell them apart: the record stands.
+    runGit(repository, ['config', 'branch.company-refs.gh-merge-base', 'status-type']);
+    runGit(repository, ['branch', 'twin', 'status-type']);
+    runGit(repository, ['branch', '-f', 'twin', 'identity-refresh']);
+    expect(await getBranchBase(repository, 'company-refs')).toEqual({ base: 'status-type' });
+  });
+
+  it('still finds a layer made from HEAD after the whole stack moved onto a newer base', async () => {
+    const { repository } = createRepositoryWithRemote();
+    const commit = (name) => {
+      fs.writeFileSync(path.join(repository, `${name}.txt`), `${name}\n`);
+      runGit(repository, ['add', '.']);
+      runGit(repository, ['commit', '-m', name]);
+    };
+    runGit(repository, ['checkout', '-b', 'lower', 'next']);
+    commit('lower');
+    runGit(repository, ['checkout', '-b', 'middle']);
+    commit('middle');
+    runGit(repository, ['checkout', '-b', 'upper', 'lower']);
+    runGit(repository, ['config', 'branch.upper.gh-merge-base', 'lower']);
+    commit('upper');
+    runGit(repository, ['rebase', 'middle']);
+    expect(await getBranchBase(repository, 'upper')).toEqual({ base: 'middle' });
+
+    runGit(repository, ['checkout', 'next']);
+    commit('main-moves');
+    for (const [branch, onto] of [['lower', 'next'], ['middle', 'lower'], ['upper', 'middle']]) {
+      runGit(repository, ['checkout', branch]);
+      runGit(repository, ['rebase', onto]);
+    }
+    expect(await getBranchBase(repository, 'upper')).toEqual({ base: 'middle' });
+  });
+
+  it('follows a terminal restack onto a branch the recorded parent never was', async () => {
+    const { repository } = createRepositoryWithRemote();
+    const commit = (name) => {
+      fs.writeFileSync(path.join(repository, `${name}.txt`), `${name}\n`);
+      runGit(repository, ['add', '.']);
+      runGit(repository, ['commit', '-m', name]);
+    };
+    commit('base');
+    runGit(repository, ['checkout', '-b', 'feat']);
+    commit('feat');
+    // Made on a feature branch, then moved onto the main line by hand.
+    runGit(repository, ['checkout', '-b', 'task', 'feat']);
+    runGit(repository, ['config', 'branch.task.gh-merge-base', 'feat']);
+    commit('task');
+    runGit(repository, ['checkout', 'next']);
+    commit('next-moves');
+    runGit(repository, ['checkout', 'task']);
+    runGit(repository, ['rebase', '--onto', 'next', 'feat']);
+    expect(await getBranchBase(repository, 'task')).toEqual({ base: 'next' });
+    // The branch it landed on moving on afterwards does not change that.
+    runGit(repository, ['checkout', 'next']);
+    commit('next-moves-again');
+    expect(await getBranchBase(repository, 'task')).toEqual({ base: 'next' });
+    // A branch made later at the commit it landed on never was its target.
+    runGit(repository, ['branch', 'backup', 'next~1']);
+    expect(await getBranchBase(repository, 'task')).toEqual({ base: 'next' });
+    // Neither is a parent that no longer exists.
+    runGit(repository, ['branch', '-D', 'feat']);
+    expect(await getBranchBase(repository, 'task')).toEqual({ base: 'next' });
+    runGit(repository, ['branch', '-D', 'backup']);
+
+    // Made on the main line, then moved onto a layer that branched off before the main line moved.
+    runGit(repository, ['checkout', '-b', 'layer', 'next~2']);
+    commit('layer');
+    runGit(repository, ['checkout', '-b', 'upper', 'next']);
+    runGit(repository, ['config', 'branch.upper.gh-merge-base', 'next']);
+    commit('upper');
+    runGit(repository, ['rebase', '--onto', 'layer', 'next']);
+    expect(await getBranchBase(repository, 'upper')).toEqual({ base: 'layer' });
+
+    // Rebased onto the newer tip of its own parent, the parent stands, with or without a record.
+    runGit(repository, ['checkout', 'next']);
+    commit('next-moves-third');
+    runGit(repository, ['checkout', 'task']);
+    runGit(repository, ['rebase', 'next']);
+    expect(await getBranchBase(repository, 'task')).toEqual({ base: 'next' });
+    runGit(repository, ['checkout', '-b', 'unrecorded', 'next']);
+    commit('unrecorded');
+    runGit(repository, ['checkout', 'next']);
+    commit('next-moves-fourth');
+    runGit(repository, ['checkout', 'unrecorded']);
+    runGit(repository, ['rebase', 'next']);
+    expect(await getBranchBase(repository, 'unrecorded')).toEqual({ base: 'next' });
+  });
+
+  it('keeps the parent of a branch that merged a sibling in from the side', async () => {
+    const { repository } = createRepositoryWithRemote();
+    const commit = (name) => {
+      fs.writeFileSync(path.join(repository, `${name}.txt`), `${name}\n`);
+      runGit(repository, ['add', '.']);
+      runGit(repository, ['commit', '-m', name]);
+    };
+    runGit(repository, ['checkout', '-b', 'sibling', 'origin/react']);
+    commit('sibling');
+    runGit(repository, ['checkout', '-b', 'feature', 'origin/react']);
+    runGit(repository, ['config', 'branch.feature.gh-merge-base', 'react']);
+    commit('feature');
+    runGit(repository, ['merge', '--no-edit', 'sibling']);
+    expect(await getBranchBase(repository, 'feature')).toEqual({ base: 'react' });
+  });
+
+  it('records the parent of a rebase finished after a conflict, and none for an aborted one', async () => {
+    const { repository } = createRepositoryWithRemote();
+    const write = (content) => {
+      fs.writeFileSync(path.join(repository, 'shared.txt'), `${content}\n`);
+      runGit(repository, ['add', '.']);
+      runGit(repository, ['commit', '-m', content]);
+    };
+    runGit(repository, ['checkout', '-b', 'new-parent', 'origin/react']);
+    write('parent');
+    runGit(repository, ['checkout', '-b', 'upper', 'origin/react']);
+    runGit(repository, ['config', 'branch.upper.gh-merge-base', 'react']);
+    write('upper');
+
+    expect(await rebase(repository, { onto: 'new-parent' })).toMatchObject({ conflict: true });
+    await abortRebase(repository);
+    expect(readBranchConfig(repository, 'upper', 'gh-merge-base')).toBe('react');
+
+    expect(await rebase(repository, { onto: 'new-parent' })).toMatchObject({ conflict: true });
+    expect(readBranchConfig(repository, 'upper', 'gh-merge-base')).toBe('react');
+    fs.writeFileSync(path.join(repository, 'shared.txt'), 'resolved\n');
+    runGit(repository, ['add', 'shared.txt']);
+    expect(await continueRebase(repository)).toMatchObject({ success: true });
+    expect(readBranchConfig(repository, 'upper', 'gh-merge-base')).toBe('new-parent');
+  });
+
+  it('records the branch a rebase lands on as the parent, and nothing for a commit', async () => {
+    const { repository } = createRepositoryWithRemote();
+    runGit(repository, ['checkout', '-b', 'lower', 'origin/react']);
+    fs.writeFileSync(path.join(repository, 'lower.txt'), 'lower\n');
+    runGit(repository, ['add', '.']);
+    runGit(repository, ['commit', '-m', 'lower']);
+    runGit(repository, ['checkout', '-b', 'upper', 'origin/react']);
+    runGit(repository, ['config', 'branch.upper.gh-merge-base', 'react']);
+
+    expect(await rebase(repository, { onto: 'lower' })).toMatchObject({ success: true });
+    expect(readBranchConfig(repository, 'upper', 'gh-merge-base')).toBe('lower');
+
+    expect(await rebase(repository, { onto: 'origin/react' })).toMatchObject({ success: true });
+    expect(readBranchConfig(repository, 'upper', 'gh-merge-base')).toBe('react');
+
+    const commit = runGit(repository, ['rev-parse', 'lower']).trim();
+    expect(await rebase(repository, { onto: commit })).toMatchObject({ success: true });
+    expect(readBranchConfig(repository, 'upper', 'gh-merge-base')).toBe('react');
+  });
+
+  it('finds the layer a branch was restacked onto, and compares against the selected parent', async () => {
     const { repository } = createRepositoryWithRemote();
     runGit(repository, ['checkout', '-b', 'child', 'origin/react']);
     fs.writeFileSync(path.join(repository, 'child.txt'), 'child\n');
@@ -6389,7 +7501,11 @@ describe.runIf(canRunGit())('getRangeDiff', () => {
     runGit(repository, ['commit', '-m', 'parent']);
     runGit(repository, ['checkout', 'child']);
     runGit(repository, ['rebase', 'parent']);
+    expect(await getBranchBase(repository, 'child')).toEqual({ base: 'parent' });
+    // Rebased with no branch left between it and its creation source: no answer.
+    runGit(repository, ['branch', '-D', 'parent']);
     expect(await getBranchBase(repository, 'child')).toEqual({ base: null });
+    runGit(repository, ['branch', 'parent', 'HEAD~1']);
     fs.writeFileSync(path.join(repository, 'child.txt'), 'current child\n');
     const options = { base: 'refs/heads/parent', head: 'child', includeWorkingTree: true };
     expect(listed(await getRangeFiles(repository, options))).toEqual([{ path: 'child.txt', status: 'A' }]);
@@ -6653,6 +7769,56 @@ describe.runIf(canRunGit())('getRangeFiles', () => {
     expect(copyEntry).toBeDefined();
     expect(copyEntry.path).toBe('copied destination.md');
   });
+
+  it('refreshes a stale remote base ref, throttles repeats, and honors force', async () => {
+    const { repository, remote } = createRepositoryWithRemote();
+    const peer = createTempDir();
+    runGit(peer, ['clone', '--branch', 'react', remote, '.']);
+    runGit(peer, ['config', 'user.email', 'peer@example.com']);
+    runGit(peer, ['config', 'user.name', 'Peer']);
+    fs.writeFileSync(path.join(peer, 'upstream-pr.txt'), 'merged on remote\n');
+    runGit(peer, ['add', 'upstream-pr.txt']);
+    runGit(peer, ['commit', '-m', 'upstream PR']);
+    runGit(peer, ['push', 'origin', 'react']);
+
+    // Simulate a branch that already includes the newer remote base while local origin/react stayed stale.
+    const staleOriginReact = runGit(repository, ['rev-parse', 'origin/react']).trim();
+    runGit(repository, ['fetch', remote, 'react:refs/heads/tmp-fresh-base']);
+    runGit(repository, ['update-ref', 'refs/remotes/origin/react', staleOriginReact]);
+    runGit(repository, ['checkout', '-B', 'next', 'tmp-fresh-base']);
+    runGit(repository, ['branch', '-D', 'tmp-fresh-base']);
+    fs.writeFileSync(path.join(repository, 'my-feature.txt'), 'mine\n');
+    runGit(repository, ['add', 'my-feature.txt']);
+    runGit(repository, ['commit', '-m', 'my feature']);
+
+    // Add a tag on the remote to confirm single-ref refresh does not pull unrelated tags.
+    runGit(peer, ['tag', 'unrelated-tag']);
+    runGit(peer, ['push', 'origin', 'unrelated-tag']);
+
+    const staleFiles = await getRangeFiles(repository, { base: 'origin/react', head: 'next' });
+    expect(staleFiles.map((file) => file.path)).toEqual(expect.arrayContaining(['upstream-pr.txt', 'my-feature.txt']));
+
+    expect(await refreshRemoteRef(repository, 'refs/heads/react')).toEqual({ updated: false, oid: '' });
+    expect(await refreshRemoteRef(repository, 'origin/bad*ref')).toEqual({ updated: false, oid: '' });
+    const firstRefresh = await refreshRemoteRef(repository, 'origin/react');
+    expect(firstRefresh.updated).toBe(true);
+    expect(firstRefresh.oid).toMatch(/^[0-9a-f]{40}$/);
+    expect(runGit(repository, ['tag', '--list']).trim()).toBe('');
+
+    const freshFiles = await getRangeFiles(repository, { base: 'origin/react', head: 'next' });
+    expect(freshFiles.map((file) => file.path)).toEqual(['my-feature.txt']);
+
+    // Another upstream commit lands right away: throttled without force, fetched with force.
+    fs.writeFileSync(path.join(peer, 'second-pr.txt'), 'second\n');
+    runGit(peer, ['add', 'second-pr.txt']);
+    runGit(peer, ['commit', '-m', 'second PR']);
+    runGit(peer, ['push', 'origin', 'react']);
+
+    expect(await refreshRemoteRef(repository, 'origin/react')).toEqual({ updated: false, oid: firstRefresh.oid });
+    const forcedRefresh = await refreshRemoteRef(repository, 'origin/react', { force: true });
+    expect(forcedRefresh.updated).toBe(true);
+    expect(forcedRefresh.oid).not.toBe(firstRefresh.oid);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -6725,6 +7891,39 @@ describe('getCheckedOutBranch', () => {
 });
 
 describe('carry path validation and stashing', () => {
+  it.each([
+    { name: 'only untracked', tracked: false, untracked: true, staged: false, count: 1 },
+    { name: 'tracked and untracked', tracked: true, untracked: true, staged: false, count: 2 },
+    { name: 'only tracked', tracked: true, untracked: false, staged: false, count: 1 },
+    { name: 'a staged new file', tracked: false, untracked: false, staged: true, count: 1 },
+  ])('counts stash files with $name', async ({ tracked, untracked, staged, count }) => {
+    if (!canRunGit()) return;
+    const repo = createTempDir();
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.email', 'test@example.com']);
+    runGit(repo, ['config', 'user.name', 'Test User']);
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'original\n');
+    runGit(repo, ['add', '.']);
+    runGit(repo, ['commit', '-m', 'Initial commit']);
+    if (tracked) fs.writeFileSync(path.join(repo, 'tracked.txt'), 'modified\n');
+    if (untracked) fs.writeFileSync(path.join(repo, 'untracked.txt'), 'new\n');
+    if (staged) {
+      fs.writeFileSync(path.join(repo, 'staged.txt'), 'staged\n');
+      runGit(repo, ['add', 'staged.txt']);
+    }
+
+    await stashPush(repo, { message: 'count test' });
+    const [stash] = await listStashes(repo);
+    await expect(countStashFiles(repo, [stash.ref, stash.ref, stash.hash])).resolves.toEqual({
+      [stash.ref]: count,
+      [stash.hash]: count,
+    });
+    await stashApply(repo, { ref: stash.ref });
+    if (tracked) expect(fs.readFileSync(path.join(repo, 'tracked.txt'), 'utf8')).toBe('modified\n');
+    if (untracked) expect(fs.readFileSync(path.join(repo, 'untracked.txt'), 'utf8')).toBe('new\n');
+    if (staged) expect(runGit(repo, ['diff', '--cached', '--name-only']).trim()).toBe('staged.txt');
+  });
+
   it('checks literal paths from the session directory and stashes absolute paths from the root', async () => {
     if (!canRunGit()) return;
     const repo = createTempDir();
@@ -6861,7 +8060,48 @@ describe('getStatus untracked directories', () => {
       expect(httpStatus).toBe(422);
       expect(body).toEqual({ code: 'untracked_directory', error: 'Path is a directory of untracked files: node_modules/' });
     }
+
+    await stageFiles(repo, ['node_modules/']);
+    const staged = (await getStatus(repo)).files.filter((file) => file.path.startsWith('node_modules/'));
+    expect(staged).toHaveLength(1001);
+    expect(staged.every((file) => file.index === 'A')).toBe(true);
   });
+
+  it('commits a staged directory of more than a thousand new files picked by its earlier one entry', async () => {
+    if (!canRunGit()) return;
+
+    const repo = createCommittedRepo();
+    writeFiles(path.join(repo, 'bulk'), 1001);
+    fs.writeFileSync(path.join(repo, 'loose.txt'), 'loose\n');
+    await stageFiles(repo, ['bulk/', 'loose.txt']);
+
+    await commit(repo, 'Add bulk files', { files: ['bulk/'], stageFiles: [] });
+    expect((await getStatus(repo)).files.map((file) => [file.path, file.index])).toEqual([['loose.txt', 'A']]);
+  });
+
+  it('stages the file of a subfolder when the repository root has a new directory of the same name', async () => {
+    if (!canRunGit()) return;
+
+    const repo = fs.realpathSync(createCommittedRepo());
+    writeFiles(path.join(repo, 'bulk'), 2);
+    fs.mkdirSync(path.join(repo, 'project'));
+    fs.writeFileSync(path.join(repo, 'project', 'bulk'), 'file\n');
+
+    await stageFiles(path.join(repo, 'project'), ['bulk']);
+    expect((await getStatus(repo)).files.filter((file) => file.index === 'A').map((file) => file.path)).toEqual(['project/bulk']);
+  });
+
+  it('refuses to stage a directory of new files that holds another repository', async () => {
+    if (!canRunGit()) return;
+
+    const repo = createCommittedRepo();
+    writeFiles(path.join(repo, 'bulk'), 1001);
+    runGit(path.join(repo, 'bulk'), ['init', '-b', 'main', 'child']);
+
+    await expect(stageFiles(repo, ['bulk/'])).rejects.toMatchObject({ code: 'nested_repository' });
+    expect((await getStatus(repo)).files.map((file) => file.path)).toEqual(['bulk/']);
+  });
+
 });
 
 describe('git environment through simple-git', () => {
@@ -7195,6 +8435,19 @@ describe('worktree task titles', () => {
 
     expect(await setWorktreePinned(linked, false)).toEqual({ pinned: false, branch: 'feature/task' });
     expect((await entryOf())?.pinnedAt).toBeUndefined();
+  });
+
+  it('tells a pinned worktree\'s folders from the project checkout, whose branch config does not count', async () => {
+    const { repo, linked } = createLinkedWorktree();
+    expect(await isWorktreeDirectoryPinned(linked)).toBe(false);
+    await setWorktreePinned(linked, true, 'release', 1234);
+    expect(await isWorktreeDirectoryPinned(linked)).toBe(true);
+    fs.mkdirSync(path.join(linked, 'sub'), { recursive: true });
+    expect(await isWorktreeDirectoryPinned(path.join(linked, 'sub'))).toBe(true);
+    const rootBranch = String(runGit(repo, ['symbolic-ref', '--short', 'HEAD'])).trim();
+    runGit(repo, ['config', `branch.${rootBranch}.openchamberPinned`, '99']);
+    expect(await isWorktreeDirectoryPinned(repo)).toBe(false);
+    expect(await isWorktreeDirectoryPinned(path.join(repo, 'missing'))).toBe(false);
   });
 
   it('files a pinned worktree into a pin list and back, keeping the first pin time', async () => {

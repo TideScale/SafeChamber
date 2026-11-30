@@ -2,23 +2,77 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../opencode/auth.js', () => ({ readOpenCodeCredentials: async () => ({}) }));
+const { readOpenCodeCredentials } = vi.hoisted(() => ({ readOpenCodeCredentials: vi.fn(async () => ({})) }));
+vi.mock('../../opencode/auth.js', () => ({ readOpenCodeCredentials }));
 
-import * as google from './google/index.js';
+import { resetClaudeQuotaCache } from './claude/index.js';
+import { configureClaudeCredentialEnvironment } from './claude/auth.js';
 import { fetchQuotaForProvider, listConfiguredQuotaProviders } from './index.js';
 
 describe('quota provider registry', () => {
-  it('exposes google provider configuration helpers through the provider module', () => {
-    expect(google.providerId).toBe('google');
-    expect(google.providerName).toBe('Google');
-    expect(typeof google.isConfigured).toBe('function');
-    expect(typeof google.resolveGoogleAuthSources).toBe('function');
+  afterEach(() => {
+    resetClaudeQuotaCache();
+    configureClaudeCredentialEnvironment(() => process.env);
+    vi.unstubAllGlobals();
   });
 
-  it('can list configured providers without missing provider exports', async () => {
-    await expect(listConfiguredQuotaProviders()).resolves.toBeInstanceOf(Array);
+  it('does not coalesce Claude reads across a home change, including an unavailable home', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'claude-quota-home-'));
+    let selectedHome = home;
+    writeFileSync(join(home, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-old-account' } }));
+    configureClaudeCredentialEnvironment(() => ({ CLAUDE_CONFIG_DIR: selectedHome }));
+    let release;
+    const network = vi.fn().mockReturnValue(new Promise(resolve => { release = resolve; }));
+    vi.stubGlobal('fetch', network);
+    try {
+      const oldRequest = fetchQuotaForProvider('claude');
+      await vi.waitFor(() => expect(network).toHaveBeenCalledTimes(1));
+      selectedHome = join(home, 'unavailable');
+      const selectedRequest = fetchQuotaForProvider('claude');
+      release({ ok: true, status: 200, headers: new Headers(), json: async () => ({ limits: [{ kind: 'session', percent: 12 }] }) });
+      const [oldResult, selectedResult] = await Promise.all([oldRequest, selectedRequest]);
+      expect(selectedResult).toMatchObject({ ok: false, configured: true, usage: null });
+      expect(oldResult.ok).toBe(false);
+      expect(await listConfiguredQuotaProviders()).toContain('claude');
+      expect(network).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+  it('answers a Claude read whose OpenCode credential lookup rejects with the failure envelope', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'claude-quota-no-local-'));
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', '');
+    configureClaudeCredentialEnvironment(() => ({}));
+    readOpenCodeCredentials.mockRejectedValueOnce(new Error('OpenCode is unreachable'));
+    try {
+      await expect(fetchQuotaForProvider('claude')).resolves.toMatchObject({
+        providerId: 'claude', ok: false, configured: true, usage: null, error: 'OpenCode is unreachable',
+      });
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('never lists or requests quota from Google, whatever the sign-in', async () => {
+    readOpenCodeCredentials.mockResolvedValueOnce({
+      google: { type: 'oauth', methodID: 'gemini-cli', access: 'test-token', refresh: 'test-refresh', expires: Date.now() + 3_600_000 },
+    });
+    const network = vi.fn(async () => { throw new Error('Unexpected request'); });
+    vi.stubGlobal('fetch', network);
+    const configured = await listConfiguredQuotaProviders();
+    expect(configured).not.toContain('google');
+    expect(configured).not.toContain('antigravity');
+    for (const providerId of ['google', 'antigravity']) {
+      await expect(fetchQuotaForProvider(providerId)).resolves.toMatchObject({ ok: false, configured: false, error: 'Unsupported provider' });
+    }
+    expect(network).not.toHaveBeenCalledWith(expect.stringContaining('googleapis.com'), expect.anything());
   });
 
   it('lists ZenMux from its managed credential, whatever the OpenCode auth holds', async () => {
@@ -42,5 +96,16 @@ describe('quota provider registry', () => {
     expect(first).toBe(second);
     await first;
     expect(fetchQuotaForProvider('unsupported-test-provider')).not.toBe(first);
+  });
+
+  it.each(['constructor', 'toString', '__proto__', 'null', null])('rejects unsupported registry key %s', async (providerId) => {
+    await expect(fetchQuotaForProvider(providerId)).resolves.toMatchObject({
+      providerId,
+      providerName: providerId,
+      ok: false,
+      configured: false,
+      usage: null,
+      error: 'Unsupported provider',
+    });
   });
 });

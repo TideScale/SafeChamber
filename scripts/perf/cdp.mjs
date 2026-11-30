@@ -182,14 +182,16 @@ export const resolveProfileDir = (explicit, name) => {
     temporary: true,
     /** Removes the profile when `chromeProcess` exits (now, if it already has). */
     removeAfter: (chromeProcess) => {
-      const remove = () => rmSync(dir, { recursive: true, force: true })
+      // Chrome's helpers can still be writing into the profile as the main
+      // process exits; the retries ride out the ENOTEMPTY that throws.
+      const remove = () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
       if (!chromeProcess || chromeProcess.exitCode !== null || chromeProcess.signalCode !== null) remove()
       else chromeProcess.once("exit", remove)
     },
   }
 }
 
-export const launchChrome = ({ chrome, profileDir, port, headless, extraArgs = [] }) => {
+export const launchChrome = ({ chrome, profileDir, port, headless, extraArgs = [], wrap = (executable, args) => ({ executable, args }) }) => {
   const args = [
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${profileDir}`,
@@ -204,7 +206,8 @@ export const launchChrome = ({ chrome, profileDir, port, headless, extraArgs = [
   // Chrome refuses to start as root with its sandbox on, which is how
   // containers and CI runners usually run it.
   if (process.getuid?.() === 0) args.unshift("--no-sandbox")
-  return spawn(chrome, args, { stdio: "ignore" })
+  const command = wrap(chrome, args)
+  return spawn(command.executable, command.args, { stdio: "ignore" })
 }
 
 export class CdpClient {

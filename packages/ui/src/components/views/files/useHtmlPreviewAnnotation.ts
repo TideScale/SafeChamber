@@ -5,29 +5,34 @@ import type { BrowserAnnotationPayload } from '@/lib/browser/contract';
 import { previewUrlToFilePath } from '@/lib/browser/previewFrameHost';
 import { useI18n } from '@/lib/i18n';
 
-// The preview URL carries a grant for the page's folder; the prompt names the file instead.
-const describePreview = (payload: BrowserAnnotationPayload): BrowserAnnotationPayload => ({
+const describePreview = (payload: BrowserAnnotationPayload, filePath: string): BrowserAnnotationPayload => ({
   ...payload,
-  pageUrl: previewUrlToFilePath(payload.pageUrl),
+  pageUrl: payload.pageUrl === 'about:srcdoc' && filePath
+    ? filePath
+    : previewUrlToFilePath(payload.pageUrl),
 });
 
-/** Annotation for the Files view's HTML preview, run through the server-injected bridge. */
 export const useHtmlPreviewAnnotation = ({
   frameRef,
   directory,
   pageKey,
+  filePath = '',
 }: {
   frameRef: React.RefObject<HTMLIFrameElement | null>;
   directory: string;
-  /** Changes when the frame shows another page; a running session ends with it. */
   pageKey: string;
+  filePath?: string;
 }) => {
   const { t } = useI18n();
+  const describePage = React.useCallback(
+    (payload: BrowserAnnotationPayload) => describePreview(payload, filePath),
+    [filePath],
+  );
   return useFrameAnnotation({
     frameRef,
     directory,
     pageKey,
     intro: t('filesView.editor.htmlAnnotate.intro'),
-    describePage: describePreview,
+    describePage,
   });
 };

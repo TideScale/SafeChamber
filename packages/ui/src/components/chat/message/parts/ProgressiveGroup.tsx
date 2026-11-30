@@ -19,12 +19,14 @@ import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSkillsStore } from '@/stores/useSkillsStore';
+import { isSkillFilePath } from '../../work-status/loadedSkills';
+import { openSkillSettings } from '@/components/sections/skills/openSkillSettings';
 import { areRenderRelevantPartsEqual } from '../renderCompare';
 import { getExternalFaviconUrl } from '@/lib/url';
 import { getDirectoryForFilePath, getRelativeFilePath, isFilePathWithinDirectory, normalizeFilePath, toAbsoluteFilePath } from '@/lib/path-utils';
 
 const TOOL_ROW_TEXT_CLASS = '!text-[length:var(--text-meta)] !leading-5 sm:!leading-6 tracking-normal';
-const TOOL_ROW_TITLE_CLASS = cn('typography-meta font-medium', TOOL_ROW_TEXT_CLASS);
+const TOOL_ROW_TITLE_CLASS = cn('typography-meta font-normal', TOOL_ROW_TEXT_CLASS);
 const TOOL_ROW_DESCRIPTION_CLASS = cn('typography-meta', TOOL_ROW_TEXT_CLASS);
 
 const ExternalLinkFavicon: React.FC<{ href: string }> = ({ href }) => {
@@ -64,9 +66,6 @@ const isActivityRunning = (activity: TurnActivityPart): boolean => {
     return typeof activity.endedAt !== 'number';
 };
 
-/**
- * Extract a short filename from a tool part's input (for aggregation display).
- */
 const getToolFileName = (activity: TurnActivityPart): string | null => {
     const part = activity.part as ToolPartType;
     const state = part.state as { input?: Record<string, unknown>; metadata?: Record<string, unknown> } | undefined;
@@ -106,12 +105,12 @@ const getToolFilePath = (activity: TurnActivityPart): string | null => {
     return typeof filePath === 'string' && filePath.trim().length > 0 ? filePath : null;
 };
 
-const getToolSkillDirectory = (activity: TurnActivityPart): string | null => {
+const getToolSkillMetadata = (activity: TurnActivityPart) => {
     const part = activity.part as ToolPartType;
     const state = part.state as { metadata?: Record<string, unknown> } | undefined;
-    const dir = state?.metadata?.dir;
+    const text = (value: unknown) => (typeof value === 'string' && value.trim().length > 0 ? value : null);
 
-    return typeof dir === 'string' && dir.trim().length > 0 ? dir : null;
+    return { directory: text(state?.metadata?.directory) ?? text(state?.metadata?.dir), name: text(state?.metadata?.name) };
 };
 
 const getToolReadOffset = (activity: TurnActivityPart): number | undefined => {
@@ -188,11 +187,6 @@ const resolveSkillFilePath = (skillPathOrDir: string): string => {
     return normalizedPath.toLowerCase().endsWith('/skill.md') ? normalizedPath : `${normalizedPath}/SKILL.md`;
 };
 
-/**
- * Short description for a static tool row (aggregation display). Tool naming
- * and per-tool input fields live in `@/lib/opencode/tools`; this only trims
- * the result to the row's width and falls back to a bare file name.
- */
 const SHORT_DESCRIPTION_MAX = 50;
 
 const getToolShortDescription = (activity: TurnActivityPart): string | null => {
@@ -209,10 +203,6 @@ const getToolShortDescription = (activity: TurnActivityPart): string | null => {
 };
 
 
-/**
- * Render a static aggregated tool row.
- * Shows: [icon] DisplayName file1.tsx file2.tsx ...
- */
 const areActivityListsEqual = (left: TurnActivityPart[], right: TurnActivityPart[]): boolean => {
     if (left === right) {
         return true;
@@ -250,8 +240,6 @@ const StaticToolRowInner: React.FC<{
     const showToolFileIcons = useUIStore((state) => state.showToolFileIcons);
     const { t } = useI18n();
     const { isMobile } = useDeviceInfo();
-    // Grouped rows share one normalized name; the registry wants the full
-    // name OpenCode reported, which every activity in the group carries.
     const firstPart = activities[0]?.part;
     const presentation = useGuestToolPresentation(firstPart?.type === 'tool' ? firstPart.tool : null);
     const displayName = presentation?.name ?? getToolMetadata(toolName).displayName;
@@ -280,13 +268,14 @@ const StaticToolRowInner: React.FC<{
 
         const entries: Array<{ name: string; path: string }> = [];
         for (const activity of activities) {
-            const name = getToolShortDescription(activity);
+            const metadata = getToolSkillMetadata(activity);
+            const name = metadata.name ?? getToolShortDescription(activity);
             if (!name) continue;
 
             const skill = skillByName.get(name);
-            const rawPath = skill?.path || getToolSkillDirectory(activity);
-            const path = rawPath ? resolveSkillFilePath(rawPath) : '';
-            if (!path || entries.some((entry) => entry.name === name && entry.path === path)) continue;
+            const rawPath = skill?.path || metadata.directory;
+            const path = !rawPath ? '' : isSkillFilePath(rawPath) ? resolveSkillFilePath(rawPath) : '';
+            if ((!path && !skill) || entries.some((entry) => entry.name === name && entry.path === path)) continue;
             entries.push({ name, path });
         }
 
@@ -320,9 +309,6 @@ const StaticToolRowInner: React.FC<{
             return;
         }
 
-        // Dedicated mobile app: stage the same pending file focus/navigation
-        // desktop uses, then surface the Files pane (workspace drawer tab),
-        // which consumes it.
         if (mobileActions) {
             const uiStore = useUIStore.getState();
             const contextDirectory = currentDirectory || getDirectoryForFilePath(currentDirectory, absolutePath);
@@ -355,9 +341,6 @@ const StaticToolRowInner: React.FC<{
         uiStore.openContextFile(contextDirectory, absolutePath);
     }, [currentDirectory, mobileActions, runtime]);
 
-    // An image opens straight into the expanded panel to be looked at closely.
-    // Only where the file opens in the context panel: VS Code opens an editor
-    // tab and mobile a full-screen pane, where the path itself already does it.
     const canOpenImageExpanded = !runtime?.editor && !mobileActions && !isMobile;
     const handleOpenImageExpanded = React.useCallback((filePath: string) => {
         const absolutePath = toAbsoluteFilePath(currentDirectory, filePath);
@@ -379,11 +362,8 @@ const StaticToolRowInner: React.FC<{
 
     return (
         <div
-            // oc-static-tool-row: on touch devices mobile.css raises this to the
-            // same 36px floor the [role="button"] expandable/reasoning rows get,
-            // so static and expandable rows have identical rhythm.
             className={cn(
-                'oc-static-tool-row flex w-full items-center gap-x-1.5 pe-2 ps-px py-1.5 rounded-xl min-w-0'
+                'oc-static-tool-row flex w-full items-center gap-x-1.5 pe-2 ps-px py-1.5 sm:py-1 rounded-xl min-w-0'
             )}
         >
             <div className="inline-flex h-5 items-center flex-shrink-0" style={{ color: 'var(--tools-icon)' }}>
@@ -392,8 +372,8 @@ const StaticToolRowInner: React.FC<{
             <MinDurationShineText
                 active={hasRunningActivity}
                 minDurationMs={1000}
-                className={cn(TOOL_ROW_TITLE_CLASS, 'inline-flex items-center flex-shrink-0 opacity-85')}
-                style={{ color: 'var(--tools-title)' }}
+                className={cn(TOOL_ROW_TITLE_CLASS, 'inline-flex items-center flex-shrink-0')}
+                style={{ color: 'var(--tools-description)' }}
                 title={displayName}
             >
                 {displayName}
@@ -411,7 +391,7 @@ const StaticToolRowInner: React.FC<{
                                         handleOpenImageExpanded(entry.path);
                                     }}
                                     className={cn(
-                                        'flex-shrink-0 inline-flex h-4 w-4 items-center justify-center rounded transition-opacity hover:bg-interactive-hover',
+                                        'flex-shrink-0 inline-flex h-4 w-4 items-center justify-center rounded transition-opacity',
                                         'opacity-60 hover:opacity-100 focus-visible:opacity-100',
                                     )}
                                     style={{ color: 'var(--tools-icon)' }}
@@ -444,7 +424,7 @@ const StaticToolRowInner: React.FC<{
                         <Text
                             variant={animateTailText ? 'generate-effect' : 'static'}
                             className={cn('min-w-0 flex-1 truncate whitespace-nowrap', TOOL_ROW_DESCRIPTION_CLASS)}
-                            style={{ color: 'var(--tools-description)' }}
+                            style={{ color: 'var(--tools-title)' }}
                             title={desc}
                         >
                             "{desc}"
@@ -458,10 +438,10 @@ const StaticToolRowInner: React.FC<{
                         key={`${url}-${index}`}
                         href={url}
                         className={cn(
-                            'min-w-0 flex-1 inline-flex items-center gap-1.5 underline decoration-[color:var(--status-info)] underline-offset-2 hover:opacity-90',
+                            'min-w-0 flex-1 inline-flex items-center gap-1.5 underline decoration-[color:var(--tools-description)] underline-offset-2 hover:opacity-90',
                             'truncate whitespace-nowrap', TOOL_ROW_DESCRIPTION_CLASS
                         )}
-                        style={{ color: 'var(--status-info)' }}
+                        style={{ color: 'var(--tools-title)' }}
                         title={url}
                     >
                         <ExternalLinkFavicon href={url} />
@@ -477,10 +457,11 @@ const StaticToolRowInner: React.FC<{
                         onClick={(event) => {
                             event.preventDefault();
                             event.stopPropagation();
-                            handleFileClick(entry.path);
+                            if (entry.path) handleFileClick(entry.path);
+                            else openSkillSettings(entry.name);
                         }}
                         className={cn('!min-h-0 min-w-0 flex-1 truncate whitespace-nowrap text-start hover:opacity-90', TOOL_ROW_DESCRIPTION_CLASS)}
-                        style={{ color: 'var(--tools-description)' }}
+                        style={{ color: 'var(--tools-title)' }}
                         title={entry.path}
                     >
                         {entry.name}
@@ -491,7 +472,7 @@ const StaticToolRowInner: React.FC<{
                 <Text
                     variant={animateTailText ? 'generate-effect' : 'static'}
                     className={cn('min-w-0 flex-1 truncate whitespace-nowrap', TOOL_ROW_DESCRIPTION_CLASS)}
-                    style={{ color: 'var(--tools-description)' }}
+                    style={{ color: 'var(--tools-title)' }}
                 >
                     {descriptions.join(' ')}
                 </Text>

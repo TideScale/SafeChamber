@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client"
 import type { SyncEvent } from "@/lib/opencode/events"
 import type { JsonValue } from "@/lib/opencode/model"
@@ -197,10 +197,12 @@ describe("createEventPipeline", () => {
       [
         { type: "openchamber:notification", properties: { kind: "agent-complete", sessionId: "ses_1", title: "Done" } },
         { type: "openchamber:permission-auto-accept.updated", properties: { sessions: { ses_1: true }, modes: { ses_1: "safety" }, revision: 3 } as never },
+        { type: "openchamber:notification", properties: { kind: "pull-request", title: "Merged", itemUrl: "https://github.com/acme/app/pull/7", directory: "/work/app" } },
       ],
-      2,
+      3,
     )
     expect(events[0]).toEqual({ type: "openchamber.notification", properties: { kind: "agent-complete", sessionId: "ses_1", title: "Done" } })
+    expect(events[2]).toEqual({ type: "openchamber.notification", properties: { kind: "pull-request", title: "Merged", itemUrl: "https://github.com/acme/app/pull/7", directory: "/work/app" } })
     expect(events[1]).toEqual({ type: "openchamber.permission-auto-accept", properties: { sessions: { ses_1: true }, modes: { ses_1: "safety" }, revision: 3 } })
   })
 
@@ -442,6 +444,91 @@ describe("createEventPipeline", () => {
   })
 })
 
+type ExecutionType = "session.execution.started" | "session.execution.succeeded" | "session.execution.failed" | "session.deleted"
+
+/** A turn start or end as OpenCode numbers it: `seq` counts every durable event of the session. */
+function execution(type: ExecutionType, seq: number, sessionID = "ses_1"): OpenCodeEvent {
+  const data = type === "session.execution.failed"
+    ? { sessionID, error: { type: "provider.no-route", message: `failed at ${seq}` } }
+    : { sessionID }
+  // SAFETY: `data` matches the shape OpenCode publishes for each of these types.
+  return { id: `evt_${sessionID}_${seq}`, created: 1000 + seq, location: { directory: "/repo" }, type, durable: { aggregateID: sessionID, seq, version: 1 }, data } as OpenCodeEvent
+}
+
+/** `sessionID` other than `ses_1` gives a step numbered in `ses_1`'s sequence but naming another session. */
+function stepStarted(seq: number, sessionID = "ses_1"): OpenCodeEvent {
+  return {
+    ...base,
+    id: `evt_step_${seq}`,
+    type: "session.step.started",
+    durable: { aggregateID: "ses_1", seq, version: 1 },
+    data: { sessionID, assistantMessageID: `msg_${seq}`, agent: "build", model: { providerID: "p", id: "m" }, started: 1000 + seq },
+  }
+}
+
+/** What the session's turns look like downstream: a start, a failure with its text, or an end. */
+const describeTurns = (events: SyncEvent[]): string[] => events.flatMap((event) => {
+  if (event.type === "session.status") return [`${event.properties.sessionID} busy`]
+  if (event.type === "session.error") return [`${event.properties.sessionID} ${event.properties.error.message}`]
+  if (event.type === "session.idle") return [`${event.properties.sessionID} idle`]
+  return []
+})
+
+describe("createEventPipeline turn boundaries", () => {
+  test("a duplicated failure and a repeated start reach the store once", async () => {
+    const { events } = await collect([
+      execution("session.execution.started", 1),
+      execution("session.execution.failed", 2),
+      execution("session.execution.failed", 2),
+      execution("session.execution.started", 1),
+    ], 3)
+    expect(describeTurns(events)).toEqual(["ses_1 busy", "ses_1 failed at 2"])
+  })
+
+  test("a failure that arrives after the next turn started leaves that turn running", async () => {
+    const { events } = await collect([
+      execution("session.execution.started", 1),
+      stepStarted(2),
+      execution("session.execution.started", 5),
+      stepStarted(6),
+      execution("session.execution.failed", 4),
+    ], 3)
+    expect(describeTurns(events)).toEqual(["ses_1 busy"])
+    expect(events.some((event) => event.type === "session.patched" && event.properties.patch.outcome === "failed")).toBe(false)
+  })
+
+  test("a newer step protects a turn whose start this client never saw", async () => {
+    const { events } = await collect([stepStarted(6), execution("session.execution.failed", 4), stepStarted(7)], 2)
+    expect(events.map((event) => event.type)).toEqual(["message.updated", "message.updated"])
+  })
+
+  test("a session deleted and imported again under its id counts its turns anew", async () => {
+    const { events } = await collect([
+      execution("session.execution.started", 5),
+      execution("session.deleted", 6),
+      execution("session.execution.started", 1),
+      execution("session.execution.failed", 2),
+    ], 5)
+    expect(describeTurns(events)).toEqual(["ses_1 busy", "ses_1 busy", "ses_1 failed at 2"])
+  })
+
+  test("an event numbered for another session does not move that session's count", async () => {
+    const { events } = await collect([stepStarted(99, "ses_2"), execution("session.execution.started", 1), execution("session.execution.failed", 2)], 4)
+    expect(describeTurns(events)).toEqual(["ses_1 busy", "ses_1 failed at 2"])
+  })
+
+  test("the current turn's failure still ends it, in every session on its own", async () => {
+    const { events } = await collect([
+      execution("session.execution.started", 1),
+      execution("session.execution.failed", 2),
+      execution("session.execution.started", 3),
+      execution("session.execution.failed", 4),
+      execution("session.execution.failed", 1, "ses_2"),
+    ], 7)
+    expect(describeTurns(events)).toEqual(["ses_1 busy", "ses_1 failed at 2", "ses_1 busy", "ses_1 failed at 4", "ses_2 failed at 1"])
+  })
+})
+
 /** A relay tunnel socket the test drives by hand. */
 function createFakeSocket(): RelayTunnelWebSocket {
   let readyState = 1
@@ -515,6 +602,203 @@ describe("createEventPipeline over the WebSocket transport", () => {
     // The ready frame and the heartbeat frame both prove the socket is alive. Neither is an event.
     expect(activity).toBe(2)
     expect(delivered).toEqual([])
+  })
+
+  test("keeps a socket the server parked while OpenCode is away, and connects on its ready", async () => {
+    const paths: string[] = []
+    const sockets: RelayTunnelWebSocket[] = []
+    let socketOpened!: () => void
+    const firstSocket = new Promise<void>((resolve) => { socketOpened = resolve })
+    const tunnel: RelayTunnelClient = {
+      async fetch() { throw new Error("the WebSocket transport must not fetch") },
+      openWebSocket(pathWithQuery) {
+        paths.push(pathWithQuery)
+        const socket = createFakeSocket()
+        sockets.push(socket)
+        socketOpened()
+        return socket
+      },
+      getStatus: () => ({ state: "connected" }),
+      subscribeStatus: () => () => undefined,
+      retry: () => undefined,
+      close: () => undefined,
+    }
+    adoptRelayTunnel({ relayUrl: "wss://relay.test", serverId: "fixture", hostEncPubJwk: {} }, tunnel)
+    Object.assign(window, { __OPENCHAMBER_SURFACE__: "mobile" })
+    jest.useFakeTimers()
+    const states: string[] = []
+    const pipeline = createEventPipeline({
+      sdk: createSdk([], () => undefined),
+      onEvents: () => undefined,
+      onDisconnect: (reason) => { states.push(`down:${reason}`) },
+      onReconnect: () => { states.push("up") },
+      transport: "ws",
+      wsReadyTimeoutMs: 20,
+      reconnectDelayMs: 1,
+    })
+    try {
+      await firstSocket
+      // A phone asks for its interval, which also tells the server it understands the parked state.
+      expect(paths[0]).toContain("heartbeat=30000")
+      sockets[0].onmessage?.({ data: JSON.stringify({ type: "upstream-unavailable" }) })
+      // Well past the ready timeout: the parked socket stays open and nothing reconnects.
+      jest.advanceTimersByTime(1_000)
+      await Promise.resolve()
+      expect(sockets).toHaveLength(1)
+      expect(sockets[0].readyState).toBe(1)
+      expect(states).toEqual(["down:ws_upstream_unavailable"])
+      sockets[0].onmessage?.({ data: JSON.stringify({ type: "ready" }) })
+      expect(states).toEqual(["down:ws_upstream_unavailable", "up"])
+    } finally {
+      pipeline.cleanup()
+      jest.useRealTimers()
+    }
+  })
+
+  test("retries a WebSocket route that worked before, and falls back to SSE on one that never did", async () => {
+    const run = async (readyFirst: boolean) => {
+      // A socket closed before ready drops the token, so each run starts with one.
+      setRuntimeUrlAuthToken("fixture-url-token", Date.now() + 10 * 60_000)
+      const paths: string[] = []
+      const sockets: RelayTunnelWebSocket[] = []
+      const tunnel: RelayTunnelClient = {
+        async fetch() { throw new Error("the WebSocket transport must not fetch") },
+        openWebSocket(pathWithQuery) {
+          paths.push(pathWithQuery)
+          const socket = createFakeSocket()
+          sockets.push(socket)
+          return socket
+        },
+        getStatus: () => ({ state: "connected" }),
+        subscribeStatus: () => () => undefined,
+        retry: () => undefined,
+        close: () => undefined,
+      }
+      adoptRelayTunnel({ relayUrl: "wss://relay.test", serverId: "fixture", hostEncPubJwk: {} }, tunnel)
+      let sseStreams = 0
+      const pipeline = createEventPipeline({
+        sdk: createSdk([], () => { sseStreams += 1 }),
+        onEvents: () => undefined,
+        transport: "auto",
+        reconnectDelayMs: 1,
+        heartbeatTimeoutMs: 60_000,
+      })
+      const nextSocket = async (count: number) => {
+        for (let i = 0; i < 400 && sockets.length < count && sseStreams === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+        return sockets[count - 1]
+      }
+      try {
+        const first = await nextSocket(1)
+        if (readyFirst) {
+          first.onmessage?.({ data: JSON.stringify({ type: "ready", cursor: "c1" }) })
+          // A socket that drops within two seconds of ready counts as unstable.
+          await new Promise((resolve) => setTimeout(resolve, 2_100))
+        }
+        first.onclose?.({ code: 1006, reason: "" })
+        const second = await nextSocket(2)
+        second?.onclose?.({ code: 1006, reason: "" })
+        // The SSE fallback starts at once; a WebSocket retry waits out its backoff.
+        await new Promise((resolve) => setTimeout(resolve, 300))
+      } finally {
+        pipeline.cleanup()
+      }
+      return { paths, sseStreams }
+    }
+
+    const proven = await run(true)
+    expect(proven.sseStreams).toBe(0)
+    expect(proven.paths).toHaveLength(2)
+    expect(proven.paths[1]).toContain("lastEventId=c1")
+
+    const unproven = await run(false)
+    expect(unproven.paths).toHaveLength(1)
+    expect(unproven.sseStreams).toBe(1)
+  })
+
+  test("a failure replayed after the stream's upstream reconnect does not end the turn that started since", async () => {
+    let resolveSocket!: (socket: RelayTunnelWebSocket) => void
+    const opened = new Promise<RelayTunnelWebSocket>((resolve) => { resolveSocket = resolve })
+    const tunnel: RelayTunnelClient = {
+      async fetch() { throw new Error("the WebSocket transport must not fetch") },
+      openWebSocket() {
+        const socket = createFakeSocket()
+        resolveSocket(socket)
+        return socket
+      },
+      getStatus: () => ({ state: "connected" }),
+      subscribeStatus: () => () => undefined,
+      retry: () => undefined,
+      close: () => undefined,
+    }
+    adoptRelayTunnel({ relayUrl: "wss://relay.test", serverId: "fixture", hostEncPubJwk: {} }, tunnel)
+    const delivered: SyncEvent[] = []
+    let resolveSentinel!: () => void
+    const sentinelDelivered = new Promise<void>((resolve) => { resolveSentinel = resolve })
+    const pipeline = createEventPipeline({
+      sdk: createSdk([], () => undefined),
+      onEvents: (_directory, batch) => {
+        delivered.push(...batch)
+        if (batch.some((event) => event.type === "message.updated")) resolveSentinel()
+      },
+      transport: "ws",
+      heartbeatTimeoutMs: 60_000,
+    })
+    const send = (socket: RelayTunnelWebSocket, payload: OpenCodeEvent) => {
+      socket.onmessage?.({ data: JSON.stringify({ type: "event", eventId: payload.id, payload }) })
+    }
+    try {
+      const socket = await opened
+      socket.onmessage?.({ data: JSON.stringify({ type: "ready", cursor: "c0" }) })
+      send(socket, execution("session.execution.started", 1))
+      send(socket, execution("session.execution.failed", 2))
+      send(socket, execution("session.execution.started", 3))
+      socket.onmessage?.({ data: JSON.stringify({ type: "ready", cursor: "c1" }) })
+      send(socket, execution("session.execution.failed", 2))
+      send(socket, stepStarted(4))
+      await sentinelDelivered
+    } finally {
+      pipeline.cleanup()
+    }
+    expect(describeTurns(delivered)).toEqual(["ses_1 busy", "ses_1 failed at 2", "ses_1 busy"])
+  })
+
+  test("reports which ready frames stand for a complete replay", async () => {
+    const sockets: RelayTunnelWebSocket[] = []
+    const tunnel: RelayTunnelClient = {
+      async fetch() { throw new Error("the WebSocket transport must not fetch") },
+      openWebSocket() {
+        const socket = createFakeSocket()
+        sockets.push(socket)
+        return socket
+      },
+      getStatus: () => ({ state: "connected" }),
+      subscribeStatus: () => () => undefined,
+      retry: () => undefined,
+      close: () => undefined,
+    }
+    adoptRelayTunnel({ relayUrl: "wss://relay.test", serverId: "fixture", hostEncPubJwk: {} }, tunnel)
+    const reconnects: Array<{ replayReset: boolean; replayed: boolean }> = []
+    const pipeline = createEventPipeline({
+      sdk: createSdk([], () => undefined),
+      onEvents: () => undefined,
+      onReconnect: (details) => { reconnects.push(details) },
+      transport: "ws",
+      heartbeatTimeoutMs: 1_000,
+    })
+    try {
+      for (let i = 0; i < 20 && sockets.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+      const socket = sockets[0]
+      socket.onmessage?.({ data: JSON.stringify({ type: "ready" }) })
+      socket.onmessage?.({ data: JSON.stringify({ type: "ready", replayed: true }) })
+      socket.onmessage?.({ data: JSON.stringify({ type: "ready", replayReset: true }) })
+    } finally {
+      pipeline.cleanup()
+    }
+    expect(reconnects).toEqual([
+      { replayReset: false, replayed: false },
+      { replayReset: false, replayed: true },
+      { replayReset: true, replayed: false },
+    ])
   })
 })
 

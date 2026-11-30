@@ -1,64 +1,81 @@
-// A tiny in-memory forge that speaks the subset of Gitea's REST v1 the
-// example service uses: one repository (`mona/teapot`), its pull requests,
-// issues and comments, the files at a few commits (so a pull request has a
-// diff and both sides of a changed file), plus a fork of it (`octo/teapot`) and an unrelated
-// repository (`mona/kettle`) that answer only for themselves and their
-// branches. Tests start it on a loopback port, point the example
-// at it, and read the write log to prove a mutation reached the forge once.
-// It is a test double for the contract, not a Gitea emulator.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export const FAKE_FORGE_OWNER = 'mona';
 export const FAKE_FORGE_REPO = 'teapot';
 export const FAKE_FORGE_USER = { id: 7, login: FAKE_FORGE_OWNER, full_name: 'Mona Teapot', email: 'mona@example.com' };
-/** A fork of `mona/teapot` with one branch of its own, `fork-feature`. */
 export const FAKE_FORGE_FORK = { owner: 'octo', name: 'teapot' };
-/** A repository on the same forge that is not part of `mona/teapot`'s network. */
 export const FAKE_FORGE_STRANGER = { owner: 'mona', name: 'kettle' };
 
 type ForgeComment = { id: number; body: string; created_at: string };
+type ForgePerson = { id: number; login: string; full_name?: string; email?: string; avatar_url?: string };
 type ForgeItem = {
   number: number;
   title: string;
   body: string;
   state: 'open' | 'closed';
   comments: ForgeComment[];
-  /** `headRepo` is the id of the repository the head branch lives in. */
-  pull: null | { head: string; headRepo: number; base: string; sha: string; merged: boolean };
+  pull: null | { head: string; headRepo: number; base: string; sha: string; merged: boolean; requestedReviewers?: ForgePerson[] };
+};
+
+type ForgeTimelineUser = { id: number; login: string; avatar_url?: string };
+type ForgeTimelineTarget = {
+  number?: number;
+  html_url?: string;
+  title?: string;
+  pull_request?: object | null;
+  repository?: { full_name?: string };
+};
+type ForgeTimelineEvent = {
+  type?: string;
+  created_at?: string;
+  user?: ForgeTimelineUser;
+  ref_issue?: ForgeTimelineTarget;
+  ref_comment?: { created_at?: string; user?: ForgeTimelineUser };
+};
+
+type ForgeReviewComment = {
+  id: number;
+  body: string;
+  path: string;
+  position: number;
+  original_position: number;
+  created_at: string;
+  user: { id: number; login: string };
+};
+
+type ForgeReview = {
+  id: number;
+  state: 'PENDING' | 'COMMENT' | 'APPROVED' | 'REQUEST_CHANGES' | 'REQUEST_REVIEW' | 'DISMISSED';
+  body: string;
+  user: ForgePerson;
+  commit_id: string;
+  comments: ForgeReviewComment[];
+  dismissed?: boolean;
+  stale?: boolean;
+  submitted_at?: string;
 };
 
 export type FakeForgeWrite = { method: string; path: string };
 
 export type FakeForge = {
-  /** `http://127.0.0.1:<port>`: the instance origin. */
   origin: string;
-  /** Every POST, PUT, PATCH and DELETE the forge accepted, in order. */
   writes: FakeForgeWrite[];
-  /** Answer 401 to every request made with this token. */
   refuseToken(token: string): void;
-  /** Point a branch at a new commit, as a push would. */
   push(branch: string, sha: string): void;
   close(): Promise<void>;
 };
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
-/** Every branch here starts from `main`'s first commit, so that is every pull request's merge base. */
 const MERGE_BASE = SHA_A;
 
 type Tree = ReadonlyMap<string, string>;
-/** The files at `main` (`SHA_A`). A commit without its own tree has these. */
 const MAIN_TREE: Tree = new Map([['README.md', 'Steep for two minutes.\n'], ['kettle.txt', 'Whistle at 100°C.\n']]);
-/** `feature` (`SHA_B`), the head of pull request #2: one file changed. */
 const FEATURE_TREE: Tree = new Map([...MAIN_TREE, ['README.md', 'Steep for three minutes.\nThen pour.\n']]);
 
 const linesOf = (content: string) => (content ? content.replace(/\n$/, '').split('\n') : []);
 
-/**
- * One modified file's `diff --git` part, the whole file as one hunk: enough
- * for a reader that splits by file. Trees here only ever modify files.
- */
 const fileDiff = (path: string, before: string, after: string): string => {
   const old = linesOf(before);
   const next = linesOf(after);
@@ -68,10 +85,16 @@ const fileDiff = (path: string, before: string, after: string): string => {
   ].join('\n') + '\n';
 };
 
-/** The files `head` changed from `base`, in path order. */
 const changedPaths = (base: Tree, head: Tree) => [...head.keys()].sort().filter((path) => base.get(path) !== head.get(path));
 
-type RequestBody = { [key: string]: string | number | boolean | null | undefined };
+type JsonScalar = string | number | boolean | null | undefined;
+type InlineReviewComment = { path?: JsonScalar; body?: JsonScalar; new_position?: JsonScalar; old_position?: JsonScalar };
+type RequestBody = {
+  head?: JsonScalar; base?: JsonScalar; title?: JsonScalar; body?: JsonScalar; event?: JsonScalar;
+  commit_id?: JsonScalar; comments?: InlineReviewComment[]; message?: JsonScalar;
+  state?: JsonScalar; Do?: JsonScalar; head_commit_id?: JsonScalar;
+  line?: JsonScalar; start_line?: JsonScalar; side?: JsonScalar;
+};
 
 const readBody = async (request: http.IncomingMessage): Promise<RequestBody> => {
   const chunks: Buffer[] = [];
@@ -82,7 +105,7 @@ const readBody = async (request: http.IncomingMessage): Promise<RequestBody> => 
   return parsed;
 };
 
-const textOf = (value: RequestBody[string]): string => (String(value) === value ? value : '');
+const textOf = (value: JsonScalar): string => (String(value) === value ? value : '');
 
 export const startFakeForge = async (): Promise<FakeForge> => {
   const refused = new Set<string>();
@@ -93,15 +116,71 @@ export const startFakeForge = async (): Promise<FakeForge> => {
   const treeAt = (sha: string) => trees.get(sha) ?? MAIN_TREE;
   const items: ForgeItem[] = [
     { number: 1, title: 'Kettle whistles too early', body: 'It whistles at 80°C.', state: 'open', comments: [], pull: null },
-    { number: 2, title: 'Steep longer', body: 'Three minutes, not two.', state: 'open', comments: [], pull: { head: 'feature', headRepo: 1, base: 'main', sha: SHA_B, merged: false } },
+    {
+      number: 2, title: 'Steep longer', body: 'Three minutes, not two.', state: 'open', comments: [],
+      pull: {
+        head: 'feature', headRepo: 1, base: 'main', sha: SHA_B, merged: false,
+        requestedReviewers: [{ id: 11, login: 'cid' }],
+      },
+    },
   ];
+  const reviewSummariesPull: ForgeItem = {
+    number: 4, title: 'Review summaries land here', body: 'One reviewer, three reviews.', state: 'open', comments: [],
+    pull: { head: 'feature', headRepo: 1, base: 'main', sha: SHA_B, merged: false },
+  };
+  const paginatedReviewsPull: ForgeItem = {
+    number: 6, title: 'A long review list', body: 'Pending reviews on both pages.', state: 'open', comments: [],
+    pull: { head: 'feature', headRepo: 1, base: 'main', sha: SHA_B, merged: false },
+  };
+  const cappedReviewsPull: ForgeItem = {
+    number: 7, title: 'More reviews than a scan reads', body: 'The list runs past ten pages.', state: 'open', comments: [],
+    pull: { head: 'feature', headRepo: 1, base: 'main', sha: SHA_B, merged: false },
+  };
+  const lineDraftPull: ForgeItem = {
+    number: 8, title: 'Line drafts', body: 'No reviews yet.', state: 'open', comments: [],
+    pull: { head: 'feature', headRepo: 1, base: 'main', sha: SHA_B, merged: false },
+  };
+  const reviewPulls = [reviewSummariesPull, paginatedReviewsPull, cappedReviewsPull, lineDraftPull];
   let commentId = 100;
+  let reviewSeq = 300;
+  let reviewCommentId = 500;
+  const reviews = new Map<number, ForgeReview[]>([
+    [2, ([
+      { id: 401, body: '', commit_id: SHA_B, comments: [], user: { id: 9, login: 'ann' }, state: 'APPROVED' },
+      { id: 402, body: '', commit_id: SHA_B, comments: [], user: { id: 10, login: 'bob' }, state: 'REQUEST_CHANGES', stale: true },
+      { id: 403, body: '', commit_id: SHA_B, comments: [], user: { id: 12, login: 'dee' }, state: 'APPROVED' },
+      ...Array.from({ length: 50 }, (_, index) => ({ id: 500 + index, body: '', commit_id: SHA_B, comments: [], user: { id: 11, login: 'cid' }, state: 'REQUEST_REVIEW' as const })),
+      { id: 404, body: '', commit_id: SHA_B, comments: [], user: { id: 12, login: 'dee' }, state: 'APPROVED', dismissed: true },
+      { id: 405, body: '', commit_id: SHA_B, comments: [], user: { id: 9, login: 'ann' }, state: 'PENDING' },
+    ] satisfies ForgeReview[]).map((review, index) => ({ ...review, submitted_at: `2026-10-01T10:${String(index).padStart(2, '0')}:00Z` }))],
+    [4, [{
+      id: 300, state: 'COMMENT', body: 'Looks good', user: { id: 8, login: 'octo' }, commit_id: SHA_B, comments: [], dismissed: false,
+      submitted_at: '2026-10-02T10:00:00Z',
+    }, {
+      id: 301, state: 'APPROVED', body: '', user: { id: 8, login: 'octo' }, commit_id: SHA_B, comments: [],
+      submitted_at: '2026-10-03T10:00:00Z',
+    }, {
+      id: 302, state: 'REQUEST_CHANGES', body: 'Old concern', user: { id: 8, login: 'octo' }, commit_id: SHA_A, comments: [],
+      stale: true, submitted_at: '2026-10-01T10:00:00Z',
+    }]],
+    [6, [
+      ...Array.from({ length: 49 }, (_, index) => ({
+        id: 600 + index, body: '', commit_id: SHA_B, comments: [], user: { id: 20 + index, login: `reviewer${index}` }, state: 'COMMENT' as const,
+      })),
+      { id: 700, body: '', commit_id: SHA_B, comments: [], user: { id: 13, login: 'zoe' }, state: 'PENDING' },
+      { id: 701, body: '', commit_id: SHA_B, comments: [], user: { id: 7, login: 'mona' }, state: 'PENDING' },
+    ]],
+    [7, Array.from({ length: 501 }, (_, index) => ({
+      id: 1000 + index, body: '', commit_id: SHA_B, comments: [], user: { id: 20 + index, login: `reviewer${index}` }, state: 'COMMENT' as const,
+    }))],
+  ]);
   let origin = '';
 
   const user = { ...FAKE_FORGE_USER, login: FAKE_FORGE_OWNER, avatar_url: '' };
+  const octo = { ...FAKE_FORGE_USER, id: 9, login: 'octo', avatar_url: 'https://avatars.example.com/octo.png' };
   type RepoJson = {
     id: number; name: string; full_name: string; owner: { id: number; login: string }; html_url: string; clone_url: string;
-    default_branch: string; fork: boolean; parent: RepoJson | null;
+    default_branch: string; fork: boolean; parent: RepoJson | null; permissions: { admin: boolean; push: boolean; pull: boolean };
   };
   const repoJson = (id: number, owner: string, name: string, parent: RepoJson | null = null): RepoJson => ({
     id,
@@ -113,6 +192,7 @@ export const startFakeForge = async (): Promise<FakeForge> => {
     default_branch: 'main',
     fork: parent !== null,
     parent,
+    permissions: { admin: owner === FAKE_FORGE_OWNER, push: owner === FAKE_FORGE_OWNER, pull: true },
   });
   const repo = () => repoJson(1, FAKE_FORGE_OWNER, FAKE_FORGE_REPO);
   const fork = () => repoJson(2, FAKE_FORGE_FORK.owner, FAKE_FORGE_FORK.name, repo());
@@ -133,6 +213,45 @@ export const startFakeForge = async (): Promise<FakeForge> => {
     updated_at: '2026-10-02T10:00:00Z',
     pull_request: item.pull ? { merged: item.pull.merged } : null,
   });
+  const commentJson = (item: ForgeItem, comment: ForgeComment) => {
+    const itemUrl = issueJson(item).html_url;
+    return {
+      ...comment, user, html_url: `${itemUrl}#issuecomment-${comment.id}`,
+      issue_url: item.pull ? '' : itemUrl, pull_request_url: item.pull ? itemUrl : '',
+    };
+  };
+  const timelineJson = (item: ForgeItem): ForgeTimelineEvent[] => {
+    const target = (number: number) => {
+      const linked = items.find((entry) => entry.number === number) ?? item;
+      return {
+        number,
+        html_url: issueJson(linked).html_url,
+        title: linked.title,
+        repository: { full_name: `${FAKE_FORGE_OWNER}/${FAKE_FORGE_REPO}` },
+      };
+    };
+    if (item.number === 1) {
+      const pull = target(2);
+      return [
+        { type: 'pull_ref', created_at: '2026-10-04T10:00:00Z', user, ref_issue: pull },
+        { type: 'comment_ref', created_at: '2026-10-05T10:00:00Z', user, ref_issue: pull, ref_comment: { created_at: '2026-10-03T10:00:00Z', user: octo } },
+        { type: 'issue_ref', created_at: '2026-10-06T10:00:00Z', user, ref_issue: pull },
+        { type: 'issue_ref', created_at: '2026-10-07T10:00:00Z', user, ref_issue: { html_url: `${origin}/${FAKE_FORGE_OWNER}/${FAKE_FORGE_REPO}/issues/9` } },
+        { type: 'issue_ref', created_at: '2026-10-08T10:00:00Z', user, ref_issue: { number: 9 } },
+        { type: 'close', created_at: '2026-10-09T10:00:00Z' },
+      ];
+    }
+    return [
+      { type: 'issue_ref', created_at: '2026-10-06T10:00:00Z', user, ref_issue: target(1) },
+      {
+        type: 'issue_ref', created_at: '2026-10-02T10:00:00Z', user,
+        ref_issue: {
+          number: 5, title: 'Steam wand', html_url: `${origin}/${FAKE_FORGE_STRANGER.owner}/${FAKE_FORGE_STRANGER.name}/issues/5`,
+          repository: { full_name: `${FAKE_FORGE_STRANGER.owner}/${FAKE_FORGE_STRANGER.name}` },
+        },
+      },
+    ];
+  };
   const pullJson = (item: ForgeItem) => {
     const pull = item.pull;
     if (!pull) return null;
@@ -144,9 +263,11 @@ export const startFakeForge = async (): Promise<FakeForge> => {
       head: branchOf(pull.head, pull.sha, pull.headRepo),
       base: branchOf(pull.base, branches.get(pull.base) ?? SHA_A),
       merge_base: MERGE_BASE,
+      requested_reviewers: pull.requestedReviewers ?? [],
     };
   };
-  const byNumber = (value: string | undefined) => items.find((item) => item.number === Number(value));
+  const byNumber = (value: string | undefined) => items.find((item) => item.number === Number(value))
+    ?? reviewPulls.find((item) => item.number === Number(value));
   const page = <T,>(list: T[], url: URL, response: http.ServerResponse) => {
     const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit')) || 20));
     const index = Math.max(1, Number(url.searchParams.get('page')) || 1);
@@ -170,7 +291,6 @@ export const startFakeForge = async (): Promise<FakeForge> => {
     if (!token || refused.has(token)) return { status: 401, body: { message: 'token is required' } };
     if (method === 'GET' && path === '/api/v1/user') return { status: 200, body: user };
 
-    // The fork and the stranger answer only for themselves and their branches.
     for (const [other, answer, otherBranches] of [
       [FAKE_FORGE_FORK, fork, forkBranches],
       [FAKE_FORGE_STRANGER, stranger, new Map([['main', SHA_A]])],
@@ -200,7 +320,6 @@ export const startFakeForge = async (): Promise<FakeForge> => {
       }
       if (method === 'POST' && rest.length === 1) {
         const body = await readBody(request);
-        // `owner:branch` names a branch of the fork; a bare name one of this repository.
         const [headOwner, forkHead] = textOf(body.head).split(':');
         const fromFork = forkHead !== undefined && headOwner === FAKE_FORGE_FORK.owner;
         const head = fromFork ? forkHead : textOf(body.head);
@@ -238,6 +357,64 @@ export const startFakeForge = async (): Promise<FakeForge> => {
           return { filename: path, status: 'changed', additions, deletions, changes: additions + deletions };
         }), url, response) };
       }
+      if (action === 'reviews') {
+        const list = reviews.get(item.number) ?? [];
+        if (method === 'GET' && rest.length === 3) {
+          // Like Gitea, page and count first, then hide other users' pending reviews.
+          return { status: 200, body: page(list, url, response).filter((entry) => entry.state !== 'PENDING' || entry.user.login === user.login) };
+        }
+        if (method === 'POST' && rest.length === 3) {
+          const body = await readBody(request);
+          if (body.event !== 'PENDING') return { status: 422, body: { message: 'only a pending review is created here' } };
+          if (textOf(body.body).trim().length === 0) return { status: 422, body: { message: 'review event PENDING requires a body' } };
+          const inline = Array.isArray(body.comments) ? body.comments : [];
+          const made = inline.map((comment): ForgeReviewComment => {
+            reviewCommentId += 1;
+            return {
+              id: reviewCommentId, body: textOf(comment.body), path: textOf(comment.path),
+              position: Number.isSafeInteger(comment.new_position) ? Number(comment.new_position) : 0,
+              original_position: Number.isSafeInteger(comment.old_position) ? Number(comment.old_position) : 0,
+              created_at: '2026-10-04T10:00:00Z', user: { id: user.id, login: user.login },
+            };
+          });
+          const pending = list.find((entry) => entry.state === 'PENDING' && entry.user.login === user.login);
+          if (pending) {
+            pending.comments.push(...made);
+            writes.push({ method, path });
+            return { status: 200, body: pending };
+          }
+          reviewSeq += 1;
+          const review: ForgeReview = {
+            id: reviewSeq, state: 'PENDING', body: textOf(body.body), user: { id: user.id, login: user.login },
+            commit_id: textOf(body.commit_id) || item.pull.sha, comments: made,
+          };
+          list.push(review);
+          reviews.set(item.number, list);
+          writes.push({ method, path });
+          return { status: 201, body: review };
+        }
+        const review = list.find((entry) => entry.id === Number(rest[3]));
+        if (!review) return notFound;
+        if (method === 'GET' && rest.length === 4) return { status: 200, body: review };
+        const dismissal = rest[4];
+        if (method === 'POST' && rest.length === 5 && (dismissal === 'dismissals' || dismissal === 'undismissals')) {
+          if (item.state !== 'open') return { status: 422, body: { message: 'pull request is closed' } };
+          if (dismissal === 'dismissals' && !textOf((await readBody(request)).message).trim()) return { status: 422, body: { message: 'message is required' } };
+          review.dismissed = dismissal === 'dismissals';
+          writes.push({ method, path });
+          return { status: 200, body: review };
+        }
+        if (method === 'DELETE' && rest.length === 4) {
+          if (review.state !== 'PENDING') return { status: 422, body: { message: 'only a pending review is discarded' } };
+          reviews.set(item.number, list.filter((entry) => entry.id !== review.id));
+          writes.push({ method, path });
+          return { status: 204, body: null };
+        }
+        if (method === 'GET' && rest.length === 5 && rest[4] === 'comments') {
+          return { status: 200, body: review.comments };
+        }
+        return notFound;
+      }
       if (method === 'PATCH' && rest.length === 2) {
         const body = await readBody(request);
         const title = textOf(body.title);
@@ -264,9 +441,52 @@ export const startFakeForge = async (): Promise<FakeForge> => {
         const list = items.filter((item) => (url.searchParams.get('type') !== 'issues' || !item.pull) && stateFilter(url)(item)).reverse();
         return { status: 200, body: page(list.map(issueJson), url, response) };
       }
+      if (number === 'comments' && rest.length === 3) {
+        const conversationOwner = items.find((entry) => entry.comments.some((comment) => String(comment.id) === action));
+        const conversationIndex = conversationOwner ? conversationOwner.comments.findIndex((comment) => String(comment.id) === action) : -1;
+        if (conversationOwner && conversationIndex >= 0) {
+          const comment = conversationOwner.comments[conversationIndex];
+          if (method === 'GET') return { status: 200, body: commentJson(conversationOwner, comment) };
+          if (method === 'PATCH') {
+            const text = textOf((await readBody(request)).body);
+            if (!text) return { status: 422, body: { message: 'body is required' } };
+            comment.body = text;
+            writes.push({ method, path });
+            return { status: 200, body: commentJson(conversationOwner, comment) };
+          }
+          if (method === 'DELETE') {
+            conversationOwner.comments.splice(conversationIndex, 1);
+            writes.push({ method, path });
+            return { status: 204, body: null };
+          }
+          return notFound;
+        }
+        const found = [...items, ...reviewPulls].flatMap((entry) => (
+          (reviews.get(entry.number) ?? []).flatMap((review) => review.comments
+            .filter((comment) => String(comment.id) === action)
+            .map((comment) => ({ item: entry, review, comment })))
+        ))[0];
+        if (!found) return notFound;
+        if (method === 'GET') return { status: 200, body: commentJson(found.item, found.comment) };
+        if (method === 'PATCH') {
+          const text = textOf((await readBody(request)).body);
+          if (!text) return { status: 422, body: { message: 'body is required' } };
+          found.comment.body = text;
+          writes.push({ method, path });
+          return { status: 200, body: commentJson(found.item, found.comment) };
+        }
+        if (method === 'DELETE') {
+          writes.push({ method, path });
+          return { status: 204, body: null };
+        }
+        return notFound;
+      }
       const item = byNumber(number);
       if (!item) return notFound;
       if (method === 'GET' && rest.length === 2) return { status: 200, body: issueJson(item) };
+      if (method === 'GET' && action === 'timeline' && rest.length === 3) {
+        return { status: 200, body: page(timelineJson(item), url, response) };
+      }
       if (method === 'PATCH' && rest.length === 2) {
         const body = await readBody(request);
         if (body.state !== 'open' && body.state !== 'closed') return { status: 422, body: { message: 'state is open or closed' } };
@@ -277,7 +497,7 @@ export const startFakeForge = async (): Promise<FakeForge> => {
       }
       if (action === 'comments' && rest.length === 3) {
         if (method === 'GET') {
-          return { status: 200, body: item.comments.map((comment) => ({ ...comment, user, html_url: `${issueJson(item).html_url}#issuecomment-${comment.id}` })) };
+          return { status: 200, body: item.comments.map((comment) => commentJson(item, comment)) };
         }
         if (method === 'POST') {
           const body = await readBody(request);
@@ -287,7 +507,7 @@ export const startFakeForge = async (): Promise<FakeForge> => {
           const comment = { id: commentId, body: text, created_at: '2026-10-03T10:00:00Z' };
           item.comments.push(comment);
           writes.push({ method, path });
-          return { status: 201, body: { ...comment, user } };
+          return { status: 201, body: commentJson(item, comment) };
         }
       }
     }
@@ -309,13 +529,13 @@ export const startFakeForge = async (): Promise<FakeForge> => {
       }
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify(answer.body));
-    }, (error: Error) => {
+    }, () => {
       response.statusCode = 500;
-      response.end(JSON.stringify({ message: error.message }));
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ message: 'The fake forge could not handle this request.' }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  // A TCP listener's address is `{ port }`; a pipe's would be a string.
   const { port }: Partial<AddressInfo> = Object(server.address());
   if (!Number.isInteger(port)) throw new Error('The fake forge did not get a port');
   origin = `http://127.0.0.1:${port}`;

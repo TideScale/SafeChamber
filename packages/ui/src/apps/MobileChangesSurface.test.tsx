@@ -6,6 +6,7 @@ import { SyncProvider } from '@/sync/sync-context';
 import { opencodeClient } from '@/lib/opencode/client';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { GitLogEntry, GitStatus } from '@/lib/api/types';
+import type { MobileChangesInitialDiff } from '@/hooks/useMobileChangesNavigation';
 import type {
   ChangeRequest, ChangeRequestStatus, PageResult, Project, SourceControlAuthStatus, SourceControlIdentity, SourceControlUser,
 } from '@/lib/source-control/types';
@@ -37,6 +38,10 @@ const SYNC_SDK = OpenCode.make({
   baseUrl: 'http://opencode.test',
   fetch: async () => new Response('[]', { headers: { 'content-type': 'application/json' } }),
 });
+
+// Git's patch for a rename with unchanged content: headers, no hunks.
+const pureRenamePatch = (from: string, to: string) =>
+  `diff --git a/${from} b/${to}\nsimilarity index 100%\nrename from ${from}\nrename to ${to}\n`;
 
 test('mobile comparisons drill into files, retry, resume, change source, and yield to external working diffs', async () => {
   const dom = new Window({ url: 'http://localhost' });
@@ -82,18 +87,27 @@ test('mobile comparisons drill into files, retry, resume, change source, and yie
           remotes: [], auxiliary: [] },
       });
       case '/api/git/branch-base': return Response.json({ base: null });
-      case '/api/git/range-files': return Response.json({ files: [{ path: url.searchParams.get('base') === 'refs/heads/parent' ? 'parent.png' : 'branch.png', status: 'M' }] });
+      case '/api/git/range-files': return Response.json({ files: url.searchParams.get('base') === 'refs/heads/parent'
+        ? [{ path: 'parent.png', status: 'M' }, { path: 'docs/moved.md', previousPath: 'docs/orig.md', status: 'R' }]
+        : [{ path: 'branch.png', status: 'M' }] });
       case '/api/git/range-diff':
+        if (url.searchParams.get('path') === 'docs/moved.md') return Response.json({ diff: pureRenamePatch('docs/orig.md', 'docs/moved.md') });
         return failBranchDiff
           ? Response.json({ error: 'Branch diff failed' }, { status: 500 })
           : Response.json({ diff: 'Binary files a/branch.png and b/branch.png differ' });
       case '/api/git/log': return Response.json({ all: commits, latest: commits[0], total: commits.length });
-      case '/api/git/commit-files': return Response.json({ files: [{ path: `commit-${url.searchParams.get('hash')?.[0]}.png`, previousPath: 'old.png', changeType: 'R', insertions: 0, deletions: 0, isBinary: true }] });
-      case '/api/git/commit-diff': return Response.json({ diff: 'Binary files a/old.png and b/commit.png differ' });
+      case '/api/git/commit-files': return Response.json({ files: url.searchParams.get('hash')?.[0] === 'a'
+        ? [{ path: 'commit-a.png', previousPath: 'old.png', changeType: 'R', insertions: 0, deletions: 0, isBinary: true }]
+        : [{ path: 'commit-b.md', previousPath: 'old.md', changeType: 'R', insertions: 0, deletions: 0, isBinary: false }] });
+      case '/api/git/commit-diff': return Response.json({ diff: url.searchParams.get('path') === 'commit-b.md'
+        ? pureRenamePatch('old.md', 'commit-b.md')
+        : 'Binary files a/old.png and b/commit.png differ' });
       case '/api/git/file-diff':
         if (url.searchParams.get('path') === 'nested/' && nestedIsRepository) {
           return Response.json({ error: 'Path is a separate Git repository: nested/', code: 'nested_repository' }, { status: 422 });
         }
+        // A staged pure rename: the file-version read answers equal versions and no patch.
+        if (url.searchParams.get('path') === 'docs/moved.md') return Response.json({ path: 'docs/moved.md', original: 'same\n', modified: 'same\n', isBinary: false });
         return Response.json({ path: url.searchParams.get('path'), original: '', modified: '', isBinary: true });
       // The bound status contract echoes the branch it answered for.
       case '/api/source-control/github/pr/status': return Response.json({ identity: GITHUB, project: UPSTREAM,
@@ -162,7 +176,13 @@ test('mobile comparisons drill into files, retry, resume, change source, and yie
     await act(async () => { option.click(); });
   };
   const openFile = async (path: string) => {
-    const button = container.querySelector(`[title="${path}"]`)?.closest('button');
+    // A renamed row names both sides (`old → new`), so match on the destination.
+    const button = [...container.querySelectorAll('[title]')]
+      .find((node) => {
+        const title = node.getAttribute('title') ?? '';
+        return title === path || title.endsWith(` \u2192 ${path}`);
+      })
+      ?.closest('button');
     if (!button) throw new Error(`Missing file ${path}`);
     await act(async () => { button.click(); });
   };
@@ -214,19 +234,29 @@ test('mobile comparisons drill into files, retry, resume, change source, and yie
     await click('[data-value="refs/heads/parent"]');
     expect(container.querySelector('[title="branch.png"]')).toBeNull();
     expect(container.querySelector('[title="parent.png"]')).not.toBeNull();
+    // A pure rename names its source and says the content is unchanged, instead of an empty body.
+    await openFile('docs/moved.md');
+    expect(container.querySelector('h2')?.textContent).toBe('moved.md');
+    expect(container.textContent).toContain('docs/orig.md → docs');
+    expect(container.textContent).toContain('Renamed from docs/orig.md — content unchanged');
+    const renameRequest = [...requests].reverse().find((url) => url.pathname === '/api/git/range-diff');
+    expect(renameRequest?.searchParams.get('previousPath')).toBe('docs/orig.md');
+    await click('[aria-label="Back"]');
 
     await chooseMode('Commit');
     expect(container.querySelector('[aria-label="Sync Changes"]')).toBeNull();
     expect(checkoutControl()).toBeUndefined();
-    expect(container.querySelector('[title="commit-a.png"]')).not.toBeNull();
+    // A renamed entry names both sides: the row reads `old → new`.
+    expect(container.querySelector('[title="old.png \u2192 commit-a.png"]')).not.toBeNull();
     await click('[aria-label="Select commit"]');
     await click(`[data-value="${'b'.repeat(40)}"]`);
     expect(container.querySelector('[title="commit-a.png"]')).toBeNull();
-    await openFile('commit-b.png');
+    await openFile('commit-b.md');
     expect(container.textContent).toContain('Commit · bbbbbbbb');
+    expect(container.textContent).toContain('Renamed from old.md — content unchanged');
     const commitRequest = [...requests].reverse().find((url) => url.pathname === '/api/git/commit-diff');
     expect(commitRequest?.searchParams.get('hash')).toBe('b'.repeat(40));
-    expect(commitRequest?.searchParams.get('previousPath')).toBe('old.png');
+    expect(commitRequest?.searchParams.get('previousPath')).toBe('old.md');
     expect(requests.filter((url) => url.pathname === '/api/git/range-diff').every((url) => url.searchParams.get('includeWorkingTree') === 'true')).toBe(true);
 
     await click('[aria-label="Back"]');
@@ -252,6 +282,15 @@ test('mobile comparisons drill into files, retry, resume, change source, and yie
     expect(container.querySelector('[aria-label="Select change mode"]')?.textContent).toBe('Changes');
     expect(container.querySelector('[aria-label="Publish"]')).not.toBeNull();
     expect(checkoutControl()).toBeDefined();
+
+    // A working-tree pure rename reads as one too, from its equal file versions.
+    await act(async () => { seed('/repo', { ...status, isClean: false, files: [{ path: 'docs/moved.md', previousPath: 'docs/orig.md', index: 'R', working_dir: ' ' }] }); });
+    initialDiff = { path: 'docs/moved.md', staged: true };
+    await render();
+    expect(container.textContent).toContain('Renamed from docs/orig.md — content unchanged');
+    const workingRenameRequest = [...requests].reverse().find((url) => url.pathname === '/api/git/file-diff');
+    expect(workingRenameRequest?.searchParams.get('previousPath')).toBe('docs/orig.md');
+    await click('[aria-label="Back"]');
 
     // A nested-repository answer must not outlive the read that produced it.
     await act(async () => { seed('/repo', { ...status, isClean: false, files: [{ path: 'nested/', index: '?', working_dir: '?' }] }); });
@@ -373,11 +412,6 @@ test('bounds Revert All fan-out to two in-flight revert requests', async () => {
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
-  const settle = async (done: () => boolean) => {
-    for (let tick = 0; tick < 20 && !done(); tick += 1) {
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    }
-  };
   try {
     await act(async () => {
       root.render(<SyncProvider sdk={SYNC_SDK} directory="/repo"><I18nProvider><RuntimeAPIContext.Provider value={apis}>
@@ -393,15 +427,12 @@ test('bounds Revert All fan-out to two in-flight revert requests', async () => {
     if (!confirm) throw new Error('Missing Revert all confirmation');
     await act(async () => { confirm.click(); });
     // Two paths hold the only in-flight slots; the other six wait for one.
-    await settle(() => revertCalls >= 2);
     expect(revertCalls).toBe(2);
     expect(peakReverts).toBeLessThanOrEqual(2);
-    releaseReverts();
-    await settle(() => revertCalls >= files.length);
+    await act(async () => { releaseReverts(); });
     expect(revertCalls).toBe(files.length);
     expect(peakReverts).toBeLessThanOrEqual(2);
-    // Let the post-revert refresh finish so the surface does not update after unmount.
-    await settle(() => !container.textContent?.includes('Revert all'));
+    expect(container.textContent).not.toContain('Revert all');
   } finally {
     await act(async () => root.unmount());
     globalThis.fetch = originalFetch;
@@ -509,14 +540,20 @@ test('mobile changes last turn scope lists the turn diffs, opens one, and shows 
     await act(async () => { option.click(); });
   };
   const openFile = async (path: string) => {
-    const button = container.querySelector(`[title="${path}"]`)?.closest('button');
+    // A renamed row names both sides (`old → new`), so match on the destination.
+    const button = [...container.querySelectorAll('[title]')]
+      .find((node) => {
+        const title = node.getAttribute('title') ?? '';
+        return title === path || title.endsWith(` \u2192 ${path}`);
+      })
+      ?.closest('button');
     if (!button) throw new Error(`Missing file ${path}`);
     await act(async () => { button.click(); });
   };
-  const renderPane = (initialDiff: { path: string; staged: boolean; scope?: 'turn' } | null) => act(async () => {
+  const renderPane = (initialDiff: MobileChangesInitialDiff | null, rootDirectory = '/repo') => act(async () => {
     root.render(<SyncProvider sdk={SYNC_SDK} directory="/repo"><I18nProvider><RuntimeAPIContext.Provider value={apis}>
-      <MobileChangesPane rootDirectory="/repo"
-        repository={{ rootIsGitRepo: true, gitDirectory: '/repo', nestedRepos: null, nestedRepoSelection: null, repositoryOptions: null, repositoriesKnown: true, unreadable: null }}
+      <MobileChangesPane rootDirectory={rootDirectory}
+        repository={{ rootIsGitRepo: true, gitDirectory: rootDirectory, nestedRepos: null, nestedRepoSelection: null, repositoryOptions: null, repositoriesKnown: true, unreadable: null }}
         visible initialDiff={initialDiff} />
     </RuntimeAPIContext.Provider></I18nProvider></SyncProvider>);
   });
@@ -534,7 +571,7 @@ test('mobile changes last turn scope lists the turn diffs, opens one, and shows 
     expect(added?.textContent).toContain('A');
     expect(added?.textContent).toContain('+1');
     expect(modified?.textContent).toContain('M');
-    expect(modified?.textContent).toContain('+1 -1');
+    expect(modified?.textContent).toContain('+1 −1');
     await openFile('src/added.ts');
     expect(container.querySelector('h2')?.textContent).toBe('added.ts');
     expect(container.textContent).toContain('Last turn');
@@ -564,11 +601,34 @@ test('mobile changes last turn scope lists the turn diffs, opens one, and shows 
     await renderPane({ path: '/repo/src/retried.ts', staged: false, scope: 'turn' });
     expect(container.querySelector('h2')?.textContent).toBe('retried.ts');
     expect(container.textContent).toContain('Last turn');
-    // Without it the same request lands on Changes, on that file.
-    await renderPane({ path: '/repo/src/working.png', staged: false, scope: 'turn' });
-    for (let tick = 0; tick < 20 && container.querySelector('h2')?.textContent !== 'working.png'; tick += 1) {
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    }
+    // A historical chip selects the snapshot belonging to its user turn.
+    turnDiffs.mockResolvedValue([
+      { file: 'src/older.ts', status: 'modified', additions: 2, deletions: 1,
+        patch: 'diff --git a/src/older.ts b/src/older.ts\nindex 1111111..2222222 100644\nBinary files a/src/older.ts and b/src/older.ts differ\n' },
+    ]);
+    const olderChip: MobileChangesInitialDiff = { path: '/repo/src/older.ts', staged: false, scope: 'turn', turnId: 'user-older', sessionId: 'ses_pinned', directory: '/repo' };
+    await renderPane(olderChip);
+    expect(turnDiffs.mock.calls.some(([id, options]) => id === 'ses_pinned' && options?.from === 'user-older' && options.directory === '/repo')).toBe(true);
+    expect(container.querySelector('h2')?.textContent).toBe('older.ts');
+    expect(container.textContent).toContain('Earlier turn');
+    expect(container.querySelector('[title="src/retried.ts"]')).toBeNull();
+    await click('[aria-label="Back"]');
+    // Another project on screen drops the older turn with its folder; the
+    // request stays consumed, so nothing pins the pane back to it.
+    await renderPane(olderChip, '/other');
+    await renderPane(olderChip);
+    expect(container.querySelector('[aria-label="Select change mode"]')?.textContent).toBe('Changes');
+    // A new click on the chip selects that turn again.
+    await renderPane({ ...olderChip });
+    expect(container.querySelector('h2')?.textContent).toBe('older.ts');
+    await click('[aria-label="Back"]');
+    const callsBeforeLastTurn = turnDiffs.mock.calls.length;
+    await chooseMode('Last turn');
+    expect(turnDiffs.mock.calls.slice(callsBeforeLastTurn).some(([id, options]) => id === 'ses_turn' && !options?.from)).toBe(true);
+    expect(container.querySelector('[aria-label="Select change mode"]')?.textContent).toBe('Last turn');
+    // Without the file the same request lands on Changes, on that file, also
+    // when the chip came from another chat than the one on screen.
+    await renderPane({ path: '/repo/src/working.png', staged: false, scope: 'turn', turnId: 'user-older', sessionId: 'ses_pinned', directory: '/repo' });
     expect(container.querySelector('h2')?.textContent).toBe('working.png');
     expect(container.textContent).not.toContain('Last turn');
     await click('[aria-label="Back"]');
@@ -772,11 +832,6 @@ test('keeps the nested repository picker reachable once the working list resolve
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
-  const settle = async (done: () => boolean) => {
-    for (let tick = 0; tick < 20 && !done(); tick += 1) {
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    }
-  };
   const render = (rootDirectory: string, repository: { rootIsGitRepo: boolean; gitDirectory: string; nestedRepos: string[] | null; nestedRepoSelection: string | null; repositoryOptions: string[] | null; repositoriesKnown: boolean; unreadable?: null }) => act(async () => {
     root.render(<SyncProvider sdk={SYNC_SDK} directory={rootDirectory}><I18nProvider><RuntimeAPIContext.Provider value={apis}>
       <MobileChangesPane rootDirectory={rootDirectory} repository={{ unreadable: null, ...repository }} visible />
@@ -784,26 +839,22 @@ test('keeps the nested repository picker reachable once the working list resolve
   });
   try {
     await render('/root', { rootIsGitRepo: false, gitDirectory: '/root/one', nestedRepos: ['/root/one', '/root/two'], nestedRepoSelection: '/root/one', repositoryOptions: ['/root/one', '/root/two'], repositoriesKnown: true });
-    await settle(() => Boolean(container.querySelector('[aria-label="Select a repository..."]')));
     let picker = container.querySelector('[aria-label="Select a repository..."]');
     if (!picker) throw new Error('Missing nested repository picker in the working list header');
     if (!picker.textContent?.includes('one')) throw new Error('Picker does not show the resolved repository');
 
     // A root that is a repository offers itself first, then what is nested.
     await render('/repo', { rootIsGitRepo: true, gitDirectory: '/repo', nestedRepos: ['/repo/sub'], nestedRepoSelection: null, repositoryOptions: ['/repo', '/repo/sub'], repositoriesKnown: true });
-    await settle(() => Boolean(container.querySelector('[aria-label="Select a repository..."]')?.textContent?.includes('repo')));
     picker = container.querySelector('[aria-label="Select a repository..."]');
     if (!picker?.textContent?.includes('repo')) throw new Error('Picker does not show the root repository');
 
     // Picking the nested repository (a submodule) switches the surface to it.
     await render('/repo', { rootIsGitRepo: true, gitDirectory: '/repo/sub', nestedRepos: ['/repo/sub'], nestedRepoSelection: '/repo/sub', repositoryOptions: ['/repo', '/repo/sub'], repositoriesKnown: true });
-    await settle(() => Boolean(container.querySelector('[aria-label="Select a repository..."]')?.textContent?.includes('sub')));
     picker = container.querySelector('[aria-label="Select a repository..."]');
     if (!picker?.textContent?.includes('sub')) throw new Error('Picker does not show the selected nested repository');
 
     // A root repository with nothing nested keeps the picker hidden.
     await render('/repo', { rootIsGitRepo: true, gitDirectory: '/repo', nestedRepos: null, nestedRepoSelection: null, repositoryOptions: null, repositoriesKnown: true, unreadable: null });
-    await settle(() => !container.querySelector('[aria-label="Select a repository..."]'));
     if (container.querySelector('[aria-label="Select a repository..."]')) throw new Error('Picker should stay hidden without nested repositories');
   } finally {
     await act(async () => root.unmount());
@@ -813,5 +864,315 @@ test('keeps the nested repository picker reachable once the working list resolve
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else Reflect.deleteProperty(globalThis, name);
     }
+  }
+}, 30_000);
+
+type MobileChangesOpenHarness = {
+  opened: Array<[string, string]>;
+  filesOpened: () => number;
+  container: HTMLElement;
+  render: (chip: MobileChangesInitialDiff, visible?: boolean, closing?: boolean) => Promise<void>;
+  onStatusRead: (read: (() => Promise<GitStatus>) | null) => void;
+  onFileRead: (read: (() => Promise<{ path: string; content: string }>) | null) => void;
+  deleteFile: (path: string | null) => void;
+  unmount: () => Promise<void>;
+  finish: () => Promise<void>;
+};
+
+const mountMobileChangesOpen = async ({ isGitRepo, discoveryFailed = false }: { isGitRepo: boolean; discoveryFailed?: boolean }): Promise<MobileChangesOpenHarness> => {
+  const dom = new Window({ url: 'http://localhost' });
+  dom.happyDOM.setWindowSize({ width: 390, height: 844 });
+  const originals = new Map<string, PropertyDescriptor | undefined>();
+  const globals = {
+    window: dom, document: dom.document, navigator: dom.navigator, location: dom.location, localStorage: dom.localStorage,
+    Element: dom.Element, HTMLElement: dom.HTMLElement, HTMLInputElement: dom.HTMLInputElement, Node: dom.Node,
+    customElements: dom.customElements, CSSStyleSheet: dom.CSSStyleSheet,
+    Event: dom.Event, CustomEvent: dom.CustomEvent, KeyboardEvent: dom.KeyboardEvent, MouseEvent: dom.MouseEvent,
+    MutationObserver: dom.MutationObserver, ResizeObserver: dom.ResizeObserver,
+    getComputedStyle: dom.getComputedStyle.bind(dom), requestAnimationFrame: dom.requestAnimationFrame.bind(dom),
+    cancelAnimationFrame: dom.cancelAnimationFrame.bind(dom), IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  const originalFetch = globalThis.fetch;
+  let statusRead: (() => Promise<GitStatus>) | null = null;
+  let fileRead: (() => Promise<{ path: string; content: string }>) | null = null;
+  let deleted: string | null = null;
+  const status: GitStatus = { current: 'main', tracking: null, ahead: 0, behind: 0, files: [{ path: 'src/working-only.ts', index: ' ', working_dir: 'M' }], isClean: false, diffStats: { staged: {}, working: {} } };
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+    if (url.pathname === '/api/fs/home' || url.pathname === '/api/session-folders') return new Promise<Response>(() => {});
+    switch (url.pathname) {
+      case '/api/git/remotes': return Response.json([]);
+      case '/api/git/identities': return Response.json([]);
+      case '/api/git/global-identity': return Response.json(null);
+      case '/api/git/remote-url': return Response.json({ url: null });
+      case '/api/git/branch-base': return Response.json({ base: null });
+      case '/api/git/status': return Response.json(status);
+      case '/api/git/branches': return Response.json({ all: ['main'], current: 'main', branches: {}, defaultBranches: {} });
+      default: return Response.json({});
+    }
+  }, originalFetch);
+
+  // The turn the chip came from lists a different file, so this one falls past
+  // the turn scope as well.
+  const turnDiffs = spyOn(opencodeClient, 'getSessionTurnDiff').mockResolvedValue([
+    { file: 'src/other.ts', status: 'modified', additions: 1, deletions: 0,
+      patch: 'diff --git a/src/other.ts b/src/other.ts\nindex 1111111..2222222 100644\nBinary files a/src/other.ts and b/src/other.ts differ\n' },
+  ]);
+  const { createRoot } = await import('react-dom/client');
+  const { I18nProvider } = await import('@/lib/i18n');
+  const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
+  const { createWebAPIs } = await import('../../../web/src/api/index');
+  const { useGitStore } = await import('@/stores/useGitStore');
+  const { useUIStore } = await import('@/stores/useUIStore');
+  const { MobileChangesPane } = await import('./MobileChangesSurface');
+  const webApis = createWebAPIs();
+  const apis = {
+    ...webApis,
+    git: {
+      ...webApis.git,
+      getGitStatus: async () => statusRead ? statusRead() : status,
+      getGitFileDiff: async (_directory: string, { path }: { path: string }) => ({ path, original: '', modified: '', isBinary: true, submodule: null }),
+    },
+    files: {
+      ...webApis.files,
+      statFile: async (path: string) => {
+        if (path === deleted) throw new Error('File not found');
+        return { path, isFile: true, size: 5 };
+      },
+      readFile: async (path: string) => fileRead ? fileRead() : { path, content: 'note\n' },
+    },
+  };
+  const opened: Array<[string, string]> = [];
+  let filesOpened = 0;
+  const originalOpen = useUIStore.getState().openContextFile;
+  useUIStore.setState({ openContextFile: (directory: string, filePath: string) => { opened.push([directory, filePath]); } });
+  useSessionUIStore.setState({ currentSessionId: 'ses_turn' });
+  useGitStore.getState().setActiveDirectory('/repo');
+  const previous = useGitStore.getState().getDirectoryState('/repo');
+  if (!previous) throw new Error('Missing repository state');
+  const now = Date.now();
+  const directories = new Map(useGitStore.getState().directories);
+  directories.set('/repo', {
+    ...previous, status: isGitRepo ? status : null, isGitRepo, branches: null, log: { all: [], latest: null, total: 0 },
+    identity: null, lastStatusFetch: now - 1000, lastBranchesFetch: now, lastLogFetch: now, lastIdentityFetch: now, lastRepoCheckAt: now,
+  });
+  useGitStore.setState({ directories });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = async (chip: MobileChangesInitialDiff, visible = true, closing = false) => {
+    await act(async () => {
+      const { DedicatedMobileAppProvider } = await import('./mobileAppContext');
+      root.render(<SyncProvider sdk={SYNC_SDK} directory="/repo"><I18nProvider><RuntimeAPIContext.Provider value={apis}>
+        <DedicatedMobileAppProvider actions={{
+          openChanges: () => {}, openFiles: () => { filesOpened += 1; },
+          openSourceBoard: () => {}, openPlan: () => {}, openReceivedPage: () => {},
+        }}>
+          <MobileChangesPane rootDirectory="/repo"
+            repository={{ rootIsGitRepo: isGitRepo, gitDirectory: isGitRepo ? '/repo' : null, nestedRepos: isGitRepo || discoveryFailed ? null : [], nestedRepoSelection: null,
+              repositoryOptions: isGitRepo ? ['/repo'] : null, repositoriesKnown: true, unreadable: null }}
+            visible={visible} closing={closing} initialDiff={chip} />
+        </DedicatedMobileAppProvider>
+      </RuntimeAPIContext.Provider></I18nProvider></SyncProvider>);
+    });
+    await act(async () => {});
+  };
+  const unmount = () => act(async () => root.unmount());
+  const finish = async () => {
+    await unmount();
+    useUIStore.setState({ openContextFile: originalOpen });
+    turnDiffs.mockRestore();
+    globalThis.fetch = originalFetch;
+    await dom.happyDOM.abort();
+    for (const [name, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  };
+  return {
+    opened, filesOpened: () => filesOpened, container, render, unmount, finish,
+    onStatusRead: (read) => { statusRead = read; },
+    onFileRead: (read) => { fileRead = read; },
+    deleteFile: (path) => { deleted = path; },
+  };
+};
+
+// A chip whose file no repository holds, in a project that is not a repository:
+// there is no status entry to land on, so the tap used to end on an empty
+// Changes list. It opens the file itself instead, and only brings the Files
+// surface forward when the open happened.
+test('mobile changes opens the file itself when no repository and no changed list holds it', async () => {
+  const harness = await mountMobileChangesOpen({ isGitRepo: false });
+  try {
+    await harness.render({
+      path: '/repo/notes/idea.md', staged: false, scope: 'turn', turnId: 'user-note', sessionId: 'ses_turn', directory: '/repo',
+    });
+    expect(harness.opened).toEqual([['/repo', '/repo/notes/idea.md']]);
+    expect(harness.filesOpened()).toBe(1);
+
+    harness.deleteFile('/repo/notes/gone.md');
+    await harness.render({
+      path: '/repo/notes/gone.md', staged: false, scope: 'turn', turnId: 'user-note', sessionId: 'ses_turn', directory: '/repo',
+    });
+    expect(harness.opened).toEqual([['/repo', '/repo/notes/idea.md']]);
+    expect(harness.filesOpened()).toBe(1);
+  } finally {
+    await harness.finish();
+  }
+}, 30_000);
+
+const ideaChip = (overrides: Partial<MobileChangesInitialDiff> = {}): MobileChangesInitialDiff => ({
+  path: '/repo/notes/idea.md', staged: false, scope: 'turn', turnId: 'user-note', sessionId: 'ses_turn', directory: '/repo', ...overrides,
+});
+
+const deferred = <T,>() => {
+  let resolve: (value: T) => void = () => {};
+  let reject: (reason: Error) => void = () => {};
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+};
+
+const expectWorkingList = ({ container, opened, filesOpened }: MobileChangesOpenHarness) => {
+  expect(container.querySelector('[aria-label="Select change mode"]')?.textContent).toBe('Changes');
+  expect(container.querySelector('[title="src/working-only.ts"]')).not.toBeNull();
+  expect(container.querySelector('[title="src/other.ts"]')).toBeNull();
+  expect(opened).toEqual([]);
+  expect(filesOpened()).toBe(0);
+};
+
+test('mobile changes shows the working list when the status read fails, the file is outside the session folder or the open is refused', async () => {
+  const harness = await mountMobileChangesOpen({ isGitRepo: true });
+  try {
+    harness.onStatusRead(async () => { throw new Error('Status failed'); });
+    await harness.render(ideaChip());
+    expectWorkingList(harness);
+
+    harness.onStatusRead(null);
+    await harness.render(ideaChip({ path: '/elsewhere/idea.md' }));
+    expectWorkingList(harness);
+    await harness.render(ideaChip({ directory: '/repo/packages/app' }));
+    expectWorkingList(harness);
+
+    harness.deleteFile('/repo/notes/gone.md');
+    await harness.render(ideaChip({ path: '/repo/notes/gone.md' }));
+    expectWorkingList(harness);
+
+    await harness.render(ideaChip({ path: 'idea.md', directory: '/repo/packages/app' }));
+    expect(harness.opened).toEqual([['/repo/packages/app', '/repo/packages/app/idea.md']]);
+    expect(harness.filesOpened()).toBe(1);
+  } finally {
+    await harness.finish();
+  }
+}, 30_000);
+
+test('a failed status read of an older tap does not drop a newer one on the same path', async () => {
+  const harness = await mountMobileChangesOpen({ isGitRepo: true });
+  const shared = deferred<GitStatus>();
+  let reads = 0;
+  try {
+    harness.onStatusRead(() => { reads += 1; return shared.promise; });
+    await harness.render(ideaChip({ turnId: 'user-older' }));
+    await harness.render(ideaChip({ turnId: 'user-newer' }));
+    expect(reads).toBe(1);
+    expect(harness.opened).toEqual([]);
+
+    harness.onStatusRead(null);
+    await act(async () => { shared.reject(new Error('Status failed')); });
+    expect(harness.opened).toEqual([['/repo', '/repo/notes/idea.md']]);
+    expect(harness.filesOpened()).toBe(1);
+  } finally {
+    await harness.finish();
+  }
+}, 30_000);
+
+test('a status read the tap started and that fails ends on the working list without another read', async () => {
+  const harness = await mountMobileChangesOpen({ isGitRepo: true });
+  let reads = 0;
+  try {
+    harness.onStatusRead(async () => {
+      reads += 1;
+      harness.onStatusRead(null);
+      throw new Error('Status failed');
+    });
+    await harness.render(ideaChip());
+    expect(reads).toBe(1);
+    expectWorkingList(harness);
+  } finally {
+    await harness.finish();
+  }
+}, 30_000);
+
+test('a chip keeps the discovery error and its Retry when nested repositories could not be read', async () => {
+  const harness = await mountMobileChangesOpen({ isGitRepo: false, discoveryFailed: true });
+  try {
+    await harness.render(ideaChip());
+    expect(harness.opened).toEqual([]);
+    expect(harness.filesOpened()).toBe(0);
+    expect([...harness.container.querySelectorAll('button')].some((button) => button.textContent === 'Retry')).toBe(true);
+  } finally {
+    await harness.finish();
+  }
+}, 30_000);
+
+test('a delayed status read opens nothing after Changes is closed', async () => {
+  const harness = await mountMobileChangesOpen({ isGitRepo: true });
+  const status = deferred<GitStatus>();
+  const chip = ideaChip();
+  try {
+    harness.onStatusRead(() => status.promise);
+    await harness.render(chip);
+    await harness.render(chip, false);
+    await act(async () => { status.reject(new Error('Status failed')); });
+    harness.onStatusRead(null);
+    await harness.render(chip);
+    expectWorkingList(harness);
+  } finally {
+    await harness.finish();
+  }
+}, 30_000);
+
+const delayedReads = (['closed', 'closing', 'left', 'unmounted', 'replaced'] as const)
+  .flatMap((how) => [{ how, content: 'note\n' }, { how, content: '\u0000\u0001binary' }]);
+
+for (const { how, content } of delayedReads) test(`a delayed ${content.startsWith('note') ? 'readable' : 'binary'} file read opens and shows nothing once the tap is ${how}`, async () => {
+  const harness = await mountMobileChangesOpen({ isGitRepo: true });
+  const { toast } = await import('@/components/ui');
+  const toastError = spyOn(toast, 'error').mockImplementation(() => 'toast');
+  const reading = deferred<{ path: string; content: string }>();
+  const chip = ideaChip();
+  let reads = 0;
+  try {
+    harness.onFileRead(() => { reads += 1; return reading.promise; });
+    await harness.render(chip);
+    expect(reads).toBe(1);
+    switch (how) {
+      case 'closed':
+        await harness.render(chip, false);
+        await harness.render(chip);
+        break;
+      case 'closing': await harness.render(chip, true, true); break;
+      case 'left': {
+        const trigger = harness.container.querySelector<HTMLElement>('[aria-label="Select change mode"]');
+        await act(async () => { trigger?.click(); });
+        const option = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((element) => element.textContent === 'Changes');
+        await act(async () => { option?.click(); });
+        break;
+      }
+      case 'unmounted': await harness.unmount(); break;
+      case 'replaced': await harness.render(ideaChip({ path: '/repo/src/working-only.ts' })); break;
+    }
+    await act(async () => { reading.resolve({ path: chip.path, content }); });
+    expect(harness.opened).toEqual([]);
+    expect(harness.filesOpened()).toBe(0);
+    expect(toastError).not.toHaveBeenCalled();
+    if (how === 'closed' || how === 'closing' || how === 'left') expectWorkingList(harness);
+    if (how === 'replaced') expect(harness.container.querySelector('h2')?.textContent).toBe('working-only.ts');
+  } finally {
+    toastError.mockRestore();
+    await harness.finish();
   }
 }, 30_000);

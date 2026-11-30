@@ -6,11 +6,14 @@ import '@/index.css';
 import '@/lib/debug';
 import { SessionAuthGate } from '@/components/auth/SessionAuthGate';
 import { ThemeProvider } from '@/components/providers/ThemeProvider';
+import { preloadMarkdownRenderer } from '@/components/chat/markdownRendererLoader';
 import { OpenCodeCompatibilityGate } from '@/components/update/OpenCodeCompatibilityGate';
 import { ThemeSystemProvider } from '@/contexts/ThemeSystemContext';
 import type { RuntimeAPIs } from '@/lib/api/types';
 import { I18nProvider } from '@/lib/i18n';
 import { VSCodeApp } from './VSCodeApp';
+import { ServerUnavailableScreen } from '@/components/connection/ServerUnavailableScreen';
+import { startServerAvailabilityWatch } from '@/lib/serverAvailability';
 import { initializeSharedPreferences } from './initializeSharedPreferences';
 
 export function renderVSCodeApp(apis: RuntimeAPIs) {
@@ -20,6 +23,9 @@ export function renderVSCodeApp(apis: RuntimeAPIs) {
   if (!rootElement) {
     throw new Error('Root element not found');
   }
+
+  preloadMarkdownRenderer();
+  startServerAvailabilityWatch();
 
   createRoot(rootElement).render(
     <StrictMode>
@@ -31,6 +37,7 @@ export function renderVSCodeApp(apis: RuntimeAPIs) {
                 <VSCodeApp apis={apis} />
               </OpenCodeCompatibilityGate>
             </SessionAuthGate>
+            <ServerUnavailableScreen apis={apis} />
           </ThemeProvider>
         </ThemeSystemProvider>
       </I18nProvider>

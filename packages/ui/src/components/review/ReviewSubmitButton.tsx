@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog';
 import { dropdownMenuPopupClass } from '@/components/ui/dropdown-menu.styles';
+import { GlassRedrawGuard } from '@/components/ui/glass-redraw-guard';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -19,7 +20,6 @@ import { SourceBoardVotes } from '@/components/sourceBoard/SourceBoardVotes';
 
 import { reviewDraftCount, type ChangeRequestReview } from './useChangeRequestReview';
 
-/** The form that sends the review: its text and the verdict or votes it goes out with. */
 export const ReviewSubmitForm: React.FC<{
     review: ChangeRequestReview;
     provider: SourceControlProvider;
@@ -37,18 +37,18 @@ export const ReviewSubmitForm: React.FC<{
     const count = reviewDraftCount(review);
     const body = text.trim() ? text : undefined;
     const labels = reviewLabelsOf(descriptor, { voteLabels });
-    // A host that refuses a verdict on your own change still takes your comments.
     const canJudge = !review.state?.viewerIsAuthor || descriptor.features.authorCanReview;
+    const canSubmit = descriptor.features.reviews;
 
     const send = async (kind: ReviewVerdict | 'votes') => {
-        if (busy) return;
+        if (busy || !canSubmit) return;
         setBusy(kind);
         const sent = await review.submit(kind === 'votes' ? { votes, publishDrafts: true, body } : { verdict: kind, body });
         setBusy(null);
         if (sent) onDone();
     };
     const discard = async () => {
-        if (busy) return;
+        if (busy || !review.canWrite) return;
         const confirmed = await confirmation.confirm({
             title: t('review.discard.title'),
             message: t(count === 1 ? 'review.discard.message.one' : 'review.discard.message.other', { count }),
@@ -61,29 +61,29 @@ export const ReviewSubmitForm: React.FC<{
         setBusy(null);
         if (discarded) onDone();
     };
-    // With a draft the button names what it sends; without one it sends the text alone.
     const sendLabel = count > 1 ? t('review.submit.send.other', { count }) : t('review.submit.send.one');
     const busyIcon = (kind: typeof busy) => (busy === kind ? <Spinner className="size-3.5" /> : null);
 
     return (
         <div className="flex flex-col gap-2">
-            <Textarea
-                value={text}
-                onChange={(event) => setText(event.target.value)}
-                placeholder={t('review.submit.placeholder')}
-                aria-label={t('review.submit.placeholder')}
-                disabled={busy !== null}
-                rows={3}
-                autoFocus
-            />
-            {labels.model === 'votes' && canJudge ? (
+            {canSubmit ? (
+                <Textarea
+                    value={text}
+                    onChange={(event) => setText(event.target.value)}
+                    placeholder={t('review.submit.placeholder')}
+                    aria-label={t('review.submit.placeholder')}
+                    disabled={busy !== null}
+                    rows={3}
+                    autoFocus
+                />
+            ) : null}
+            {canSubmit && labels.model === 'votes' && canJudge ? (
                 <SourceBoardVotes labels={labels.labels} votes={votes} onChange={setVotes} disabled={busy !== null} />
             ) : null}
             {count > 0 ? (
                 <div className="flex items-center gap-2">
-                    <p className="min-w-0 flex-1 typography-meta text-muted-foreground">{t(count === 1 ? 'review.submit.hint.one' : 'review.submit.hint.other')}</p>
-                    {/* A phone has no room for four buttons in a row, so this rare one folds to its icon. */}
-                    {isMobile ? (
+                    {canSubmit ? <p className="min-w-0 flex-1 typography-meta text-muted-foreground">{t(count === 1 ? 'review.submit.hint.one' : 'review.submit.hint.other')}</p> : <span className="min-w-0 flex-1" />}
+                    {isMobile && review.canWrite ? (
                         <Tooltip>
                             <TooltipTrigger asChild>
                                 <span className="inline-flex shrink-0">
@@ -100,13 +100,13 @@ export const ReviewSubmitForm: React.FC<{
             {review.readFailed ? <p className="typography-meta text-[var(--status-warning)]">{t('review.submit.readFailed')}</p> : null}
             {review.state?.truncated ? <p className="typography-meta text-muted-foreground">{t('review.submit.truncated')}</p> : null}
             <div className="flex flex-wrap items-center justify-end gap-2">
-                {count > 0 && !isMobile ? (
+                {count > 0 && !isMobile && review.canWrite ? (
                     <Button size="sm" variant="ghost" className="me-auto text-muted-foreground" disabled={busy !== null} onClick={() => void discard()}>
                         {busyIcon('discard')}
                         {t('review.discard.button')}
                     </Button>
                 ) : null}
-                {labels.model === 'verdict' && canJudge ? (
+                {labels.model === 'verdict' && canJudge && canSubmit ? (
                     <>
                         <Tooltip>
                             <TooltipTrigger asChild>
@@ -125,28 +125,23 @@ export const ReviewSubmitForm: React.FC<{
                         </Button>
                     </>
                 ) : null}
-                {labels.model === 'votes' ? (
+                {canSubmit && labels.model === 'votes' ? (
                     <Button size="sm" disabled={busy !== null || (Object.keys(votes).length === 0 && !body && count === 0)} onClick={() => void send('votes')}>
                         {busyIcon('votes')}
                         {sendLabel}
                     </Button>
-                ) : (
+                ) : canSubmit ? (
                     <Button size="sm" className={buttonClass} disabled={busy !== null || (!body && count === 0)} onClick={() => void send('comment')}>
                         {busyIcon('comment')}
                         {sendLabel}
                     </Button>
-                )}
+                ) : null}
             </div>
             {confirmation.dialog}
         </div>
     );
 };
 
-/**
- * The review button of a change request's diff: shows how many comments wait
- * in the draft and opens the form that sends them. A popover beside the diff
- * on a desktop, a bottom panel on a phone.
- */
 export const ReviewSubmitButton: React.FC<{
     review: ChangeRequestReview;
     provider: SourceControlProvider;
@@ -156,14 +151,15 @@ export const ReviewSubmitButton: React.FC<{
 }> = ({ review, provider, voteLabels, className, labelClassName }) => {
     const { t } = useI18n();
     const { isMobile } = useDeviceInfo();
+    const descriptor = useSourceControlProvider(provider);
     const [open, setOpen] = React.useState(false);
     const count = reviewDraftCount(review);
+    if (!descriptor.features.reviews && !review.readFailed && (count === 0 || !review.canWrite)) return null;
     const label = count > 0 ? t('review.submit.buttonWithCount', { count }) : t('review.submit.button');
     const form = <ReviewSubmitForm review={review} provider={provider} voteLabels={voteLabels} onDone={() => setOpen(false)} />;
     const content = (
         <>
             <Icon name="search-eye" className="size-4" />
-            {/* A narrow toolbar folds the label, never the count of comments waiting. */}
             <span className={cn('typography-ui-label', count === 0 && labelClassName)}>{label}</span>
         </>
     );
@@ -197,6 +193,7 @@ export const ReviewSubmitButton: React.FC<{
                 <Popover.Positioner side="bottom" align="end" sideOffset={4} className="z-50">
                     <Popover.Popup aria-label={t('review.submit.button')} className={cn(dropdownMenuPopupClass, 'w-[34rem] max-w-[calc(100vw-2rem)] p-3')}>
                         {form}
+                        <GlassRedrawGuard />
                     </Popover.Popup>
                 </Popover.Positioner>
             </Popover.Portal>

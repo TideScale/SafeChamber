@@ -30,6 +30,11 @@ runtime rather than inlining it, or the handoff would see two copies.
 Window state is saved only while the main window is not minimized, so transient
 minimized bounds cannot replace the last normal size or maximized state.
 
+Linux startup enables Chromium's speech-dispatcher backend before `ready` for
+Browser read-aloud. It uses the host's `libspeechd` and speech-dispatcher service
+with an installed synthesis module, such as espeak-ng. The shell does not install
+or manage those system services. Windows and macOS keep their native speech backends.
+
 Login-shell environment discovery starts as soon as `main.mjs` runs and
 proceeds asynchronously, so shell startup files run while the window comes up.
 Startup callers share one probe and await its result before reading
@@ -55,14 +60,48 @@ direct child of that root, nothing is removed.
 
 On a plain local launch with packaged UI (no `OPENCHAMBER_SERVER_URL`, no
 remote or SSH default instance, local server not skipped) main navigates the
-splash to the application as soon as the login-shell probe has resolved,
-before the local server is imported, and the renderer parses, fetches and
-compiles the application while the server starts. The runtime values the
-application needs before any request (local origin, API base, client token,
-request headers) do not exist yet, so that document ends with a parser-blocking
-`<script src="/__runtime-config.js">`; main answers it once `activateMainWindow`
-has the resolved runtime (`packaged-runtime-config.mjs`). Module scripts run only
-after parsing ends, so no application code runs before the values are set.
+splash to the application at once, before the login-shell probe and before the
+local server is imported. The document ends with a parser-blocking
+`<script src="/__runtime-config.js">`, held until main has the runtime values
+(`packaged-runtime-config.mjs`). Main predicts them instead of waiting for the
+server (`local-runtime-preflight.mjs`): the port the server will take (the
+stored port if free, else the default), the boot outcome, and the window's
+local client token, which main issues itself. It releases the script with
+those values, so the application runs and paints its cached state while the
+server starts. Until `activateMainWindow` has the resolved runtime, a
+`webRequest` hold keeps every request to the predicted origin pending, so the
+application sees a slow server, not a refused connection. When the server
+took the predicted address the hold lets the requests through, even when the
+window reloads for another reason (a different boot outcome). When it did not
+(the port was taken in between, the server was skipped), the hold cancels them
+and keeps cancelling every later request to that origin until the reload has
+replaced the document, so the token never reaches whatever answers there, not
+even from the old document; then the hold comes off, and the address is free for
+anything the user connects to later. When the resolved runtime differs from the
+prediction at all, main reloads the window with the resolved values. The boot
+outcome rides in the same answer only for the main window during startup, so
+the application never waits for the copy the init script sets at `dom-ready`;
+other windows and later loads keep getting it there. Module scripts run only after parsing ends, so no application code runs
+before the values are set.
+
+Main serves every packaged document and chunk through the `openchamber-ui:`
+protocol, so while it evaluates the server's module graph (about 250 ms) the
+window waits for each chunk. On that plain local launch main therefore imports
+the server only once the window reports its first content: the restored
+session's cached transcript has been put on screen, or there was none to put
+(`__OPENCHAMBER_STARTUP_CONTENT_READY__`, sent once from
+`seedTranscriptFromCache`). A window that restores no session sends nothing, so
+the import starts 400 ms after the document loads, and never later than 1.5 s
+into the wait. The window's requests to the server wait in the hold meanwhile,
+so live data arrives about as much later as the transcript arrives sooner. The
+web build also preloads the transcript renderer's static imports on that scheme
+(`vite-preload-app-graph.ts`), so the transcript does not fetch them one lazy
+chunk after another.
+The entry loads the application with a dynamic import, which the document's
+own preload list does not follow, so the web build adds the application's
+chunks to a preload list that applies on this scheme only
+(`packages/web/vite-preload-app-graph.ts`): they are fetched during the wait
+instead of after it.
 Remote, SSH, environment-target, HMR and background launches keep the previous
 order: resolve, then navigate, with the splash reporting the connection attempt.
 
@@ -121,10 +160,15 @@ PDF iframes also start with an opaque origin under the packaged UI protocol. The
 
 The preload bridge exposes desktop-only APIs to the web UI through `window.__OPENCHAMBER_DESKTOP__`. Privileged commands are checked in `main.mjs`, not only in the UI.
 
-Confirmed chat application links use the local-page-gated `desktop_open_external_url`
-command and the OS protocol handler. `external-url-policy.mjs` validates schemes
-again in main, with the same exclusions as the shared UI classifier. Native
-opening failures do not fall back to a browser window for application links.
+Confirmed chat application links and mail links clicked in chat use the local-page-gated
+`desktop_open_external_url` command and the OS protocol handler. Preload exposes
+`openExternal` only on local pages, so remote-served pages cannot reach it.
+`external-url-policy.mjs` validates schemes again in main, with the same exclusions
+as the shared UI classifier, and admits `mailto:` only with RFC 6068 compose headers.
+Native opening failures do not fall back to a browser window for application or mail links.
+Automatic popup and navigation fallbacks in main and Mini Chat windows
+(`window-navigation-guards.mjs`) open only normalized `http:` and `https:` URLs
+externally; every other scheme is refused without calling `shell.openExternal`.
 
 Native menu actions reach the renderer as one DOM event per click. Main must not also send them over IPC: preload turns every IPC emit into a call to its bridge listeners and a DOM event, so the action would run again. Update-check notifications go over IPC only, for the same reason.
 
@@ -180,12 +224,12 @@ so the window crashed for hours. Counting crashes in a row stops any such
 loop, and dropping the saved layout removes the trigger seen so far. Settings
 and the open chat stay; a crash they cause still stops at the fourth crash.
 
-The compatibility gate can reuse the embedded managed OpenCode CLI preflight
+The compatibility gate can reuse the embedded managed OpenCode preflight
 through `desktop_managed_opencode_compatible`. Main matches the requested
 API origin to the local backend and reads the lifecycle-owned preflight promise.
 A pending check is shared; successful checks allow UI initialization before
 server health becomes ready. Restart invalidates the result. This avoids a second
-CLI version process during startup.
+version process during startup.
 External OpenCode, remote instances, HMR backends without an embedded handle,
 and unavailable IPC retain the HTTP compatibility check. The renderer discards
 IPC results if its endpoint changes while the read is pending.
@@ -197,6 +241,7 @@ IPC results if its endpoint changes while the read is pending.
 | `entry.mjs` | What Electron loads: pre-`ready` configuration, single-instance lock, the first window, then a dynamic import of `main.mjs` |
 | `compile-cache.mjs` | Node's V8 code cache for the packaged main process: enabling it under userData, keeping it out of child environments, flushing and pruning after startup |
 | `packaged-runtime-config.mjs` | Runtime values for packaged application documents: the script that asks main for them, the check on the asking frame, and the blocking script and gate used while the first navigation runs ahead of the local server |
+| `local-runtime-preflight.mjs` | What the first window gets before the local server starts: the predicted server port (shared with the server's own port choice), the local client token main issues, and the `webRequest` hold on the predicted origin that lets requests through or cancels them once the server's real address is known |
 | `early-startup.mjs` | Settings and window-state reading, splash markup, main-window options, the early window handoff and buffered app events; shared by both bundles. Its window icon in an unpackaged Windows run is `dev-icon.ico`, the Windows icon behind construction tape (source `resources/icons/dev-icon-win.svg`), so the taskbar tells a dev copy apart; Linux keeps the usual icon, because GNOME takes the dock icon from the installed app's `.desktop` entry |
 | `main.mjs` | Electron main process, app lifecycle, windows, menus, deep links, native IPC handlers, updates, local server startup |
 | `electron-host-probe.mjs` | Chromium direct-host probes, identity checks, attempt deadlines, and response cleanup |
@@ -205,7 +250,7 @@ IPC results if its endpoint changes while the read is pending.
 | `app-cache.mjs` | Help > Clear Cache: drops the HTTP cache only, keeps site storage (device settings, pinned sessions, login cookies), reloads windows |
 | `session-link-gate.mjs` | Whether the main window's current document listens for session links: it does once it asks for its pending links, or after a fallback delay for a remote page that never asks. Until then links wait in the queue |
 | `pairing-deep-link.mjs` | Validates an `openchamber://connect` pairing link for the confirmation prompt. After the user confirms, the main window's renderer redeems it (`desktop_take_pending_host_actions`) with the same code as Import Link, so relay-only links pair over the E2EE tunnel. `openchamber://host/<id>` for a host with a relay leg goes through the same queue |
-| `remote-page-policy.mjs` | What remote-safe IPC accepts from and returns to another server's page: splash colour parsing, host list without credentials |
+| `remote-page-policy.mjs` | What remote-safe IPC accepts from and returns to another server's page: the commands remote pages may invoke, splash colour parsing, tray locale codes, host list without credentials |
 | `shell-environment.mjs` | Asynchronous login-shell environment discovery and shared one-shot probe |
 | `windows-app-discovery.mjs` | Windows "Open in": which apps are installed, their icons, and launch candidates. Every `where.exe` and PowerShell lookup is awaited, because a synchronous spawn per candidate froze the window for the whole scan |
 | `linux-app-discovery.mjs` | Linux "Open in": installed FreeDesktop entries, their icons, launch candidates and the chain that runs them. The generic "Terminal" id tries `xdg-terminal-exec` first with `--dir=<path>`, the only spelling the reference implementation parses. The binary runs only after its file, or the file a packaged launcher forwards to, shows support for `--dir=`, and `--print-id` runs bounded only where that file lists it, because older versions ignore that flag and `--help` and open a terminal. Explicit apps reach it only after their own entry fails. Every terminal candidate starts in the project directory; entries get it as an argument through `%f`/`%F` or a known working-directory option. A single-instance terminal without either opens in its own directory. A candidate that exits non-zero within 1 second counts as failed and the chain moves on (#6092) |
@@ -217,9 +262,10 @@ IPC results if its endpoint changes while the read is pending.
 | `scripts/electron-dev.mjs` | Desktop dev launcher with Vite HMR support |
 | `scripts/ensure-electron.mjs` | Verifies the installed Electron binary is complete and repairs it via the postinstall under Bun |
 | `scripts/build-web-assets.mjs` | Builds `packages/web` and stages UI assets into `resources/web-dist` |
-| `scripts/prepare-opencode-cli.mjs` | Downloads and stages the pinned OpenCode CLI into `resources/opencode-cli` |
+| `opencode-server/` | The OpenCode server the app ships, built from OpenCode's npm packages; see its `DOCUMENTATION.md` |
+| `scripts/prepare-opencode-server.mjs` | Bundles the pinned OpenCode server and stages it, with the target's native files, into `resources/opencode-server` |
+| `scripts/verify-opencode-server.mjs` | Checks the staged (`--staged`) or packaged (`--packaged`) OpenCode server: version, target natives, `--version` |
 | `scripts/windows-executable.mjs` | Reads the CPU architecture of a Windows executable from its PE header |
-| `scripts/opencode-cli-version.mjs` | Reads the pinned OpenCode CLI version and parses `opencode --version` output |
 | `scripts/bundle-main.mjs` | Bundles Electron main code into `dist-bundle/{entry,main,early-startup}.mjs` for packaging |
 | `scripts/rebuild-native.mjs` | Rebuilds native modules against the Electron runtime |
 | `scripts/package.mjs` | Runs `electron-builder`, with unsigned Windows builds when signing env is missing. With `OPENCHAMBER_DESKTOP_CHANNEL=canary` it passes the configuration from `scripts/canary-build-config.mjs`, which swaps in the Canary icons |
@@ -275,6 +321,10 @@ bun run electron:dev
 
 `bun run electron:dev` starts the web dev server with HMR, then launches Electron against `packages/electron/entry.mjs`. An in-app restart under this script skips `app.relaunch()`: Electron exits with the code the script passes in `OPENCHAMBER_ELECTRON_DEV_RELAUNCH_EXIT_CODE`, and the script starts Electron again while the HMR server keeps running. On Windows, the HMR launcher resolves npm's `bun.cmd` shim to the underlying `bun.exe` before spawning Bun child processes.
 
+Unpackaged desktop and its HMR server default to `~/.config/openchamber-dev` for OpenChamber data. An explicit `OPENCHAMBER_DATA_DIR` takes precedence. OpenCode's own data is unchanged. The existing custom-data-directory migration copies projects, themes and speech models when they are absent from the new directory; it does not copy `settings.json`.
+
+The HMR launcher starts the Electron splash while it resolves the login-shell environment and starts the dev server. It passes the resolved data directory through a temporary start file after the API is healthy. Electron waits for that file before loading main, so its settings and the HMR server use the same directory without racing an in-process fallback server.
+
 The Electron workspace package trusts Electron's install script so `bun install` downloads the platform runtime in fresh checkouts and worktrees.
 
 Electron's postinstall (`node install.js`) is run by `bun install` with the system Node. Older Electron releases bundled `extract-zip@2.0.1`, which under Node 24 silently unpacked only the first entry of the Electron zip, leaving `dist/` without the binary and `path.txt` missing. Electron 43+ ships its own fixed extractor (`@electron-internal/extract-zip`), but to keep interrupted or wrong-architecture installs from blocking desktop work:
@@ -295,11 +345,18 @@ bun run lint:electron
 
 `electron:dev:bundled` builds and uses packaged web assets instead of the HMR server. Use it when testing behavior closer to a packaged app.
 
-Both dev variants run the staged OpenCode CLI from `resources/opencode-cli` (the one `prepare:opencode-cli` stages and packaged builds ship), not the `opencode` on PATH. `electron-dev.mjs` passes the directory to the backend as `OPENCHAMBER_BUNDLED_OPENCODE_CLI_DIR`; when the binary is missing it warns and falls back to PATH.
+Both dev variants run the staged OpenCode server from `resources/opencode-server` (the one `prepare:opencode-server` stages and packaged builds ship), not the `opencode` on PATH. `electron-dev.mjs` passes the directory to the backend as `OPENCHAMBER_BUNDLED_OPENCODE_SERVER_DIR`; the HMR backend runs it on the machine's Node. When it is missing, the launcher warns and falls back to PATH.
 
 ## Packaging
 
-Built-in SDK extensions are built by the web build into `@openchamber/web/server/built-in-extensions`. Electron Builder unpacks that directory from ASAR, and `main.mjs` supplies its physical path to the backend. This keeps both iframe assets and future Node service entries usable. Sources and the registry live in `packages/extensions`; user data remains in the instance data directory.
+Built-in SDK extensions ship in `@openchamber/web/build/server/built-in-extensions`. Electron Builder unpacks that directory from ASAR, and `main.mjs` supplies its physical path to the backend. Sources and the registry live in `packages/extensions`; user data remains in the instance data directory.
+
+The server and CLI ship from `@openchamber/web/build/{server,bin}` through the
+package exports map. `build:web-assets` builds that output as well as the UI.
+Development selects the `openchamber-source` export condition and preloads
+`packages/web/scripts/register-server-sources.mjs`. The resolver maps missing
+server and CLI `.js` imports to their converted `.ts` sources, so development
+keeps working without a backend build.
 
 From the repo root:
 
@@ -310,7 +367,7 @@ bun run electron:build
 That runs, in order:
 
 1. `build:web-assets` to build the web UI and copy it into `packages/electron/resources/web-dist`.
-2. `prepare:opencode-cli` to download/cache the pinned OpenCode CLI and copy it into `packages/electron/resources/opencode-cli`.
+2. `prepare:opencode-server` to bundle the pinned OpenCode server and stage it, with the target architecture's native files, into `packages/electron/resources/opencode-server`.
 3. `prepare:ripgrep` to download/cache the target architecture's ripgrep and copy it into `packages/electron/resources/ripgrep`.
 4. `bundle:main` to create `packages/electron/dist-bundle/{entry,main,early-startup}.mjs`.
 5. `rebuild:native` to rebuild native modules for Electron.
@@ -318,7 +375,16 @@ That runs, in order:
 
 Build output goes to `packages/electron/dist`.
 
-Electron Builder copies the `@openchamber/web` workspace package whole, ignoring its `files` field, so `build.files` in `package.json` excludes what the packaged runtime never loads: the web package's `dist` (packaged builds serve `Resources/web-dist` through `OPENCHAMBER_DIST_DIR`), its `src`, configs, tests and stray tarballs; TypeScript sources, source maps and Markdown other than licenses from every dependency; `bun-pty`, which only the Bun runtime imports; luxon builds other than `build/node` (CommonJS, for cron-parser) and `build/es6` (ESM, for the server); and `node-pty` prebuilds other than `${platform}-${arch}` (the Electron-rebuilt `build/Release` binary loads first; `${platform}` is the build host, which matches the target because `rebuild:native` already builds for the host OS). Keep these exclusions in the top-level `files`: Electron Builder treats a platform-level `files` list as its own file set, and one holding only exclusions copies the whole package directory into the archive. The `afterPack` hook then reads the `app.asar` header (`scripts/packaged-app-contents.cjs`) and fails the build when anything outside `node_modules` other than the bundled main files, `preload.mjs` and `package.json` is packed, when the web `dist` is packed, or when the bundled main files, the web server entry and manifest, or the unpacked git helpers are missing.
+Electron Builder copies workspace packages regardless of their `files` field.
+The top-level `build.files` rules exclude the web package's original `server`,
+`bin`, UI `dist`, sources, configs and tests. The UI ships once in
+`Resources/web-dist`, selected through `OPENCHAMBER_DIST_DIR`. The web package's
+inline-source maps stay packaged; other dependency maps, TypeScript and
+non-license Markdown stay out. Existing exclusions for Bun-only modules,
+unused luxon builds and other-platform native binaries remain in place.
+`afterPack` checks the resulting ASAR for the emitted entry, its source map,
+manifest, built-in registry and unpacked git helpers. It rejects original
+server and CLI trees, duplicate web UI output and unexpected app files.
 
 Windows voice-model installation uses the native decoder from `7zip-bin`, a runtime dependency of the web backend. Its executable stays in `app.asar.unpacked` so the server can spawn it directly with a hidden window. Windows packaging keeps only the target decoder architecture; macOS and Linux packaging exclude all decoder binaries. The `afterPack` check requires the target Windows decoder in both the ASAR header and the unpacked directory, including ARM64 builds on x64 hosts. Extraction and staging remain owned by the [dictation module](../web/server/lib/dictation/DOCUMENTATION.md).
 
@@ -338,7 +404,7 @@ Making terminals and OpenCode their own responsible process (a private `responsi
 2. `build-installer` puts the signed `OpenChamber.exe` into the same unpacked app and builds the installer from it (`--prepackaged`), with the signed uninstaller in place. The request uses `windows-installer`.
 3. `finalize` regenerates the blockmap and `latest.yml`, which electron-builder computed from the unsigned installer.
 
-Only those executables are ours. Electron's DLLs, `elevate.exe`, the bundled OpenCode CLI, ripgrep and node-pty's binaries come from upstream projects, and SignPath Foundation's terms forbid signing them with our certificate; they ship unsigned inside the signed installer.
+Only those executables are ours. Electron's DLLs, `elevate.exe`, the bundled OpenCode server's native files, ripgrep and node-pty's binaries come from upstream projects, and SignPath Foundation's terms forbid signing them with our certificate; they ship unsigned inside the signed installer.
 
 #### Why Windows releases get their own workflow
 
@@ -358,7 +424,7 @@ macOS packaging needs Xcode/build tools for notarized builds and icon asset comp
 
 Windows packaging needs NSIS support through `electron-builder`. If no Windows signing env is set, `package.mjs` disables code signing and builds an unsigned installer. `build.nsis.include` adds `resources/installer.nsh`, which declares the installer and uninstaller DPI-aware; without it Windows scales their windows as a bitmap and they look blurred at a display scale above 100% (#5010). Windows updates use `latest.yml` for x64 and the `latest-arm64.yml` channel for ARM64 so each installation resolves an architecture-matching installer.
 
-Linux packages must be built natively. Set `OPENCHAMBER_TARGET_ARCH=x64` or `OPENCHAMBER_TARGET_ARCH=arm64` when packaging; the build rejects a target that does not match the Linux host. The same target selects the bundled OpenCode CLI, native Electron rebuild, and Electron Builder architecture. Linux identity is stable across architectures: executable `openchamber`, desktop file `openchamber.desktop`, icon `openchamber`, and `StartupWMClass=openchamber`.
+Linux packages must be built natively. Set `OPENCHAMBER_TARGET_ARCH=x64` or `OPENCHAMBER_TARGET_ARCH=arm64` when packaging; the build rejects a target that does not match the Linux host. The same target selects the bundled OpenCode server's native files, native Electron rebuild, and Electron Builder architecture. Linux identity is stable across architectures: executable `openchamber`, desktop file `openchamber.desktop`, icon `openchamber`, and `StartupWMClass=openchamber`.
 
 The Linux icon is the 512×512 `resources/icons/app-icon.png`, which the AppImage carries at `usr/share/icons/hicolor/512x512/apps/openchamber.png`. Keep it a PNG of at most 512×512: electron-builder's default AppImage path puts an SVG at `hicolor/scalable/` without the `apps/` directory, and the hicolor theme declares no size above 512, so in both cases launchers cannot resolve `Icon=openchamber` (#4766, #2934).
 
@@ -366,7 +432,7 @@ GNOME 46+ shows a window's icon only through a `.desktop` file that matches its 
 
 The `.deb` and `.rpm` install to `/opt/OpenChamber` and use their own `resources/linux/after-install.tpl` and `after-remove.tpl`: electron-builder's scripts minus the `/usr/bin/openchamber` link, because `openchamber` on `PATH` is the CLI of `@openchamber/web` and the link would replace it. The menu entry starts `/opt/OpenChamber/openchamber`. The package `Maintainer` and `Homepage` come from `linux.maintainer` and `homepage` in `package.json`; `fpm` refuses to build a `.deb` without them.
 
-After packaging, run `bun run --cwd packages/electron verify:linux-appimage`. The verifier extracts the final AppImage and checks its ELF architecture, desktop identity, theme icon and `.DirIcon`, Electron executable, pinned OpenCode CLI version and architecture, and all packaged native `.node` modules.
+After packaging, run `bun run --cwd packages/electron verify:linux-appimage`. The verifier extracts the final AppImage and checks its ELF architecture, desktop identity, theme icon and `.DirIcon`, Electron executable, the bundled OpenCode server (pinned version and the architecture of its native files), and all packaged native `.node` modules.
 
 Running a packaged Linux AppImage requires FUSE (`libfuse.so.2`, typically `libfuse2` / `libfuse2t64` on Debian/Ubuntu). Without FUSE, start with `APPIMAGE_EXTRACT_AND_RUN=1`. Keep the AppImage on a writable path so in-app updates can replace it.
 
@@ -378,7 +444,7 @@ The AppImage launcher also prepends its own directories to `PATH`, `LD_LIBRARY_P
 
 Linux updates are supported when the packaged app runs from a writable AppImage or from an installed `.deb` or `.rpm`. electron-updater picks its installer from `resources/package-type`, which electron-builder writes into the packages: the AppImage is replaced in place by electron-updater. A package is downloaded by electron-updater but installed by `linux-package-install.mjs`: one `pkexec` call running `apt install` for a `.deb`, or the first of `zypper`/`dnf`/`yum`/`rpm` for an `.rpm`, so the system asks for the administrator password once. It runs asynchronously because electron-updater's installers use `spawnSync`, which freezes every window through the prompt and the install, and because its dpkg path retries a cancelled `dpkg -i` with `apt-get install -f`, a second prompt. Package installs relaunch through `linux-relaunch.mjs` instead of `app.relaunch()`: Chromium starts the relaunched process with `no_new_privs`, which every later `pkexec` refuses ("must be setuid root"), so the next update would fail without a prompt. A failed install after the backend stopped, a cancelled prompt included, relaunches the current version on every platform. Update checks, downloads, and installation report an actionable error when neither an AppImage nor a package type is found, or the AppImage is invalid or read-only; a missing release feed (`latest-linux.yml` 404 before the first Linux publish) is treated as “no update available”. Authenticated Web clients connected to the embedded Desktop Host use this same `electron-updater` check, download, and restart flow rather than a package-manager command, except on a `.deb` or `.rpm` host: its password prompt would appear only on the host's screen while its server is down, so the check reports `installBlocked: 'desktop-host'` and the install route refuses with 409, and clients tell the user to update on that computer. Release builds keep `latest-linux.yml` (x64) and `latest-linux-arm64.yml` separate; each lists that architecture's AppImage, `.deb` and `.rpm`, each updater takes the file of its own format, and `verify-update-manifest.mjs` checks every listed file against its bytes before upload. Linux updates download full files (no `.blockmap` differential channel yet).
 
-`desktop_restart` does not answer the renderer before the install is decided. On the apply-update path it calls `quitAndInstall()` and keeps the IPC call open until the app quits or `autoUpdater` emits `error`, which the platform installers do asynchronously (a rejected code signature, or a Squirrel session disabled by an earlier failure). A failed install rejects the IPC call and rolls back the quit/install flags. A failure before backend shutdown leaves the app running; one after it relaunches the current version, because the in-process server does not restart in place. A Linux package install runs its own async install in place of `quitAndInstall()` and detaches the `error` listener first, so an unrelated update-check error during the password prompt cannot relaunch the app under a running install. A still-running app after the grace period resolves the call. The installer grace period starts after backend cleanup, so a slow terminal shutdown cannot remove the error listener before installation begins.
+`desktop_restart` does not answer the renderer before the install is decided. On the apply-update path, including a countdown that reaches zero, it calls `quitAndInstall()` and keeps the IPC call open until the app quits or `autoUpdater` emits `error`, which the platform installers do asynchronously (a rejected code signature, or a Squirrel session disabled by an earlier failure). A failed install rejects the IPC call and rolls back the quit/install flags. A failure before backend shutdown leaves the app running; one after it relaunches the current version, because the in-process server does not restart in place. A Linux package install runs its own async install in place of `quitAndInstall()` and detaches the `error` listener first, so an unrelated update-check error during the password prompt cannot relaunch the app under a running install. A still-running app after the grace period resolves the call. The installer grace period starts after backend cleanup, so a slow terminal shutdown cannot remove the error listener before installation begins.
 
 ### Updater End-to-End Fixture
 
@@ -428,16 +494,29 @@ window and works while the main window is hidden or minimized without revealing
 it. The menu can open with cached usage; the renderer pushes a new tray snapshot
 when the fetch lands. No quota timer runs for the tray.
 
-## Bundled OpenCode CLI
+The tray menu and tooltip use `tray-locales.mjs`, sharing locale normalization
+and common actions with `menu-locales.mjs`. The controller seeds the initial
+empty menu in the preferred locale before the renderer sends live state.
+The controller retains its last snapshot so `desktop_set_tray_locale` can rebuild
+labels immediately, even while session activity is idle. That command is
+remote-safe and accepts only a locale the tray has labels for, so a window
+loading its UI from a remote instance moves the tray to its language while
+`desktop_set_locale` (native menus) stays local-only. Only the window that
+published the snapshot the tray shows relabels it; a Mini Chat or another
+window's locale is kept and applied when that window publishes next. The renderer resolves
+instance and quota fallback text again when its dictionary loads; user-provided
+host and session names remain literal.
 
-Packaged Desktop builds include the official OpenCode CLI release pinned by `opencodeCli.version` in `packages/electron/package.json` (OpenChamber requires OpenCode 2.x). OpenCode 2.x ships on npm rather than as GitHub release assets, so `prepare:opencode-cli` downloads the platform package tarball (`@opencode/cli-<os>-<arch>`, the same one OpenCode's own installer uses), caches it under `packages/electron/.cache/opencode-cli`, stages `opencode` or `opencode.exe` into `resources/opencode-cli`, and verifies `opencode --version` before packaging. Re-running the step is fast when the staged binary already matches the pinned version. The target architecture comes from `OPENCHAMBER_TARGET_ARCH` or `ELECTRON_BUILDER_ARCH`, falling back to the build host. A Windows build for another architecture does not run the binary, because the arm64 release job runs on an x64 runner that cannot start it; there the step checks the version in the package's `package.json` instead; on Windows `verify:opencode-cli` and `verify:opencode-cli:packaged` also read the binary's PE header (`scripts/windows-executable.mjs`) and fail when it was built for another architecture.
+## Bundled OpenCode server
+
+Packaged Desktop builds include OpenCode's server at the exact `@opencode/server` version pinned in `devDependencies` of `packages/electron/package.json` (OpenChamber requires OpenCode 2.x), built from OpenCode's npm packages rather than shipped as OpenCode's CLI binary. `prepare:opencode-server` bundles `opencode-server/serve.mjs` with Bun into `resources/opencode-server`, downloads the target platform's native packages (node-pty, the file watcher, FFF and its FFI binding, OpenCode's persistent PTY daemon) from npm at the versions their parent packages name, caches them under `packages/electron/.cache/opencode-server`, and stages their files under `resources/opencode-server/assets` with a `manifest.json`. The target architecture comes from `OPENCHAMBER_TARGET_ARCH` or `ELECTRON_BUILDER_ARCH`, falling back to the build host. `verify:opencode-server` and `verify:opencode-server:packaged` check the version, read the header of every native file (Mach-O, PE or ELF, `scripts/binary-architecture.mjs`) against the target architecture, and run `--version`: on the packaged app's own executable on macOS and Windows when this host can run it, else on Node, which needs no native code for it (the Linux executable loads GTK first, which CI runners need not have). The app runs the server on its own executable with `ELECTRON_RUN_AS_NODE=1`; `opencode-server/DOCUMENTATION.md` has the contract.
 
 Managed local Desktop startup prefers OpenCode binaries in this order:
 
 0. `opencodeBinary` in the machine policy file, when an administrator pinned one. It has no fallback: an unusable pin stops startup instead of trying the entries below (see `packages/web/server/lib/enterprise-mode.js`).
 1. `settings.opencodeBinary`.
 2. Environment overrides: `OPENCODE_BINARY`, `OPENCODE_PATH`, `OPENCHAMBER_OPENCODE_PATH`, or `OPENCHAMBER_OPENCODE_BIN`.
-3. The bundled Desktop CLI in `process.resourcesPath/opencode-cli`.
+3. The bundled Desktop server in `process.resourcesPath/opencode-server` (`OPENCHAMBER_BUNDLED_OPENCODE_SERVER_DIR` in development). It is a script, so it never goes on PATH or into `OPENCODE_BINARY`: terminals and agent shells keep the user's own `opencode`.
 4. System installs discovered from PATH.
 5. Known npm/Bun/Homebrew/Scoop/Chocolatey and other standard install locations.
 6. Platform discovery through `where opencode` on Windows or a login shell on macOS/Linux.
@@ -461,7 +540,6 @@ The server (`packages/web/server/lib/fs/ripgrep.js`) looks for ripgrep in this o
 | `OPENCHAMBER_HMR_API_PORT` | Preferred API port for desktop dev, default `3901` |
 | `OPENCHAMBER_ELECTRON_REMOTE_DEBUGGING_PORT` | Development only: opens Chromium's DevTools protocol on this loopback port so a debugger can attach to the dev window; ignored in packaged builds |
 | `OPENCHAMBER_RUNTIME=desktop` | Set by Electron before starting the web server |
-| `OPENCHAMBER_OPENCODE_CLI_VERSION` | Optional packaging override for the bundled OpenCode CLI version; defaults to `opencodeCli.version` in `packages/electron/package.json` |
 | `OPENCHAMBER_TARGET_ARCH` | Explicit desktop package architecture (`x64` or `arm64`); Linux requires it to match the native host |
 | `OPENCHAMBER_DESKTOP_NOTIFY=true` | Enables desktop notification flow in the web server |
 | `OPENCHAMBER_SKIP_API_COMPRESSION=true` | Defaulted by Desktop to reduce local CPU overhead |
@@ -473,6 +551,9 @@ The server (`packages/web/server/lib/fs/ripgrep.js`) looks for ripgrep in this o
 
 - Floating Mini Chat windows. Each new one opens pinned on top of other
   windows; its pin button unpins that window only, and nothing is persisted.
+  The window is shown the moment it is created, in the theme colour
+  (`resolveSplashBackgroundColor`, as the main window), and its document
+  paints into it; it does not wait for `ready-to-show`.
 - Quake Mode (Windows Terminal-style): one configurable global hotkey
   (``Ctrl+` `` by default, deliberately without the Win key) toggles the existing
   main window between hidden and a top-attached dropdown on the display holding
@@ -503,6 +584,20 @@ The server (`packages/web/server/lib/fs/ripgrep.js`) looks for ripgrep in this o
   in the window that shows its instance and raises that window; the
   receiving window is brought forward first only when it already shows the
   same instance, so the local window does not jump in front of a remote one.
+  A pull request notification (`itemUrl`, an http(s) address, and `directory`;
+  main checks the address and opens nothing itself) waits in main
+  (`notification-tracker-item.mjs`), the newest one only and for a minute at
+  most, and main sends the main window `openchamber:tracker-item-waiting`, which
+  carries nothing, unless the window is loading: a page on its way out must not
+  take the click. The listener (`useDesktopTrackerItemClicks`) takes the click
+  with `desktop_take_pending_tracker_item` on that nudge and whenever it mounts,
+  so a click made while the main window is missing, loading, on a startup or
+  recovery screen or remounting its main view opens once a listener is there.
+  A Mini Chat has no Tracker and takes none. A missing main window is opened. The
+  renderer hands a notification of another instance to
+  `desktop_open_host_tracker_item`, which opens it in that instance's window,
+  reusing an open one, the way `desktop_open_host_session` does for sessions;
+  a new window starts on the web route `?item=&itemDir=`.
 - User-confirmed local folder selection. The shared UI supplies the requested directory as the picker `defaultPath`; confirmation is required before filesystem access is retried.
 - Theme-file selection uses the local `~/.vscode/extensions` directory when present.
   The local-page-gated `desktop_pick_theme_file` command returns only the selected
@@ -519,6 +614,7 @@ The server (`packages/web/server/lib/fs/ripgrep.js`) looks for ripgrep in this o
 - Tunnel lifecycle integration through the web server runtime.
 - Remote dev-server previews use a direct WebSocket tunnel when the instance has an HTTP address. Relay-only instances keep the encrypted relay transport in the renderer and bridge its raw bytes to the browser panel through a local Electron listener.
 - Auto-update checks, downloads, and restart/apply flow.
+- Browser keys and mouse buttons for a page in the browser panel (`browser-panel-navigation.mjs`): Cmd+R (Ctrl+R off macOS) reloads the page, with Shift past the cache, and a mouse's side buttons go back and forward in that page's history. A focused page takes the keyboard before the app's shortcuts and menu, so main reads these on the page's own `before-input-event` and `before-mouse-event`. The toolbar's Cmd+R is handled in the renderer (`BrowserPane.tsx`). Off macOS the View menu's Reload still reloads the whole window when the focus is outside the page.
 - The browser panel's own session (`persist:openchamber-browser`): its storage is
   cleared only through the scoped clear-data command, and camera, microphone,
   location, and device-picker requests from pages shown there are denied. A focused
@@ -537,6 +633,12 @@ The server (`packages/web/server/lib/fs/ripgrep.js`) looks for ripgrep in this o
   drops session cookies (no expiry) on quit, and many sign-ins live in one, so
   before quitting they are rewritten with an expiry (`browser-panel-cookies.mjs`),
   as Chrome keeps them when it continues where you left off.
+  Pages see a plain Chrome user agent, without the `OpenChamber/` and
+  `Electron/` tokens, because some sites refuse Electron. Google's sign-in
+  hosts (`accounts.google.com`, `accounts.youtube.com`) are the exception:
+  Google rejects an embedded browser that claims to be Chrome ("This browser
+  or app may not be secure") and lets one that names Electron through, so
+  requests to those hosts get the `Electron/` token back in their header.
 - `window.open` from a page in that session (`browserPanelWindowOpenTarget`): a
   scripted popup opens as a sandboxed child window of the app window, keeping
   `window.opener`, so a Google, GitHub or SSO sign-in can post its result back;
@@ -548,10 +650,19 @@ The server (`packages/web/server/lib/fs/ripgrep.js`) looks for ripgrep in this o
   form posted into a new window is not repeated and keeps Electron's agent.
   Chromium reports `window.open(url)` without window features as a new tab, the
   same as a target=_blank link, so the session's preload (`browser-panel-preload.cjs`, exposes nothing) marks every
-  `window.open` that keeps its opener as a popup. A link aimed at a new tab is
+  `window.open` that keeps its opener as a popup. A popup that is not a POST
+  and opens while an agent's click, hover, typing or dialog answer runs on
+  the page, or within 5 seconds after that action (`browser-panel-agent-actions.mjs`), becomes a background panel tab
+  owned by the acting session instead, without `window.opener`, so the agent
+  can drive and close it; it keeps the sign-ins of the page that opened it; the user's own key, mouse or touch press on the page ends
+  that window early. The panel tells main which session acts through
+  `desktop_browser_agent_action`. A link aimed at a new tab is
   noopener by default and becomes a panel tab
-  (`openchamber:browser-panel-open-tab` to the renderer). Pages of an
-  isolated space keep everything in place, so nothing leaves the space's session.
+  (`openchamber:browser-panel-open-tab` to the renderer). The event carries
+  Electron's referrer URL and policy for the new tab's first load; a renderer
+  older than the shell ignores it. Pages of an isolated space keep everything in
+  place, so nothing leaves the space's session; a link loaded in place sends the
+  same referrer.
   Popups close with the window that opened them and do not count as app windows
   when closing the last one hides the app on macOS.
 
@@ -575,7 +686,7 @@ Add new native capabilities in this order:
 
 1. Add or update the `preload.mjs` bridge only if a new renderer-facing shape is needed.
 2. Add the real command handling in `main.mjs` under `openchamber:invoke`.
-3. Gate privileged commands in main process logic so remote pages cannot access local filesystem or shell capabilities. A command added to `COMMANDS_SAFE_FOR_REMOTE` takes input from, and answers, another server's page: parse what it stores and strip credentials from what it returns (`remote-page-policy.mjs`). Splash colours, for example, end up in the trusted splash page, and `desktop_hosts_get` hands remote pages the host list without tokens or auth headers.
+3. Gate privileged commands in main process logic so remote pages cannot access local filesystem or shell capabilities. A command added to `COMMANDS_SAFE_FOR_REMOTE` (`remote-page-policy.mjs`) takes input from, and answers, another server's page: parse what it stores and strip credentials from what it returns (`remote-page-policy.mjs`). Splash colours, for example, end up in the trusted splash page, and `desktop_hosts_get` hands remote pages the host list without tokens or auth headers.
 4. Keep shared UI runtime contracts in `packages/ui` and server/runtime APIs in `packages/web` when the behavior is not inherently native.
 
 ## Update channels and Canary

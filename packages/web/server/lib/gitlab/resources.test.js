@@ -27,8 +27,10 @@ function setup(overrides = {}, options = {}) {
       edit: vi.fn(async (_id, _iid, options) => ({ ...openMR, draft: options.draft ?? false, title: options.title ?? openMR.title })),
       merge: vi.fn(async () => ({ ...openMR, state: 'merged' })),
       allDiffs: list([{ old_path: 'a.ts', new_path: 'a.ts', diff: '@@' }]),
+      showReviewers: vi.fn(async () => []),
     },
     MergeRequestNotes: { all: list([{ id: 4, body: 'Looks good', author: { id: 3, username: 'sam' } }]) },
+    MergeRequestApprovals: { showConfiguration: vi.fn(async () => ({ approved_by: [] })) },
     Jobs: { all: vi.fn(async () => [{ id: 8, name: 'test', status: 'running' }]) },
     Issues: {
       all: list([{ iid: 3, title: 'Bug', web_url: `${origin}/me/repo/-/issues/3`, state: 'opened' }]),
@@ -117,7 +119,7 @@ describe('GitLab resource service', () => {
     expect(issuesAll.mock.calls.at(-1)?.[0]).toMatchObject({ state: 'closed', scope: 'assigned_to_me' });
   });
 
-  it('adds commits and review verdicts only when the timeline asks', async () => {
+  it('adds commits only when the timeline asks, keeping verdicts and reviewers in the plain context', async () => {
     const commits = [
       { id: 'bbb', title: 'second', author_name: 'Sam', committed_date: '2026-10-02T10:00:00Z', web_url: `${origin}/team/repo/-/commit/bbb` },
       { id: 'aaa', title: 'first', author_name: 'Sam', committed_date: '2026-10-01T10:00:00Z', web_url: `${origin}/team/repo/-/commit/aaa` },
@@ -137,13 +139,112 @@ describe('GitLab resource service', () => {
     const plain = await service.changeRequestContext('/repo', 5, {});
     expect(plain).not.toHaveProperty('commits');
     expect(allCommits).not.toHaveBeenCalled();
+    expect(plain.verdicts).toMatchObject([{ state: 'approved', createdAt: '2026-10-02T11:00:00Z', author: { username: 'sam' } }]);
+    expect(plain.reviewers).toEqual([expect.objectContaining({ id: '7', username: 'ann' })]);
 
     const result = await service.changeRequestContext('/repo', 5, { includeTimeline: true });
     expect(result.commits.map((commit) => commit.headline)).toEqual(['first', 'second']);
     expect(result.commitsComplete).toBe(true);
-    expect(result.verdicts).toMatchObject([{ state: 'approved', createdAt: '2026-10-02T11:00:00Z', author: { username: 'sam' } }]);
+    expect(result.verdicts).toEqual(plain.verdicts);
     expect(result.issueComments.map((comment) => comment.body)).toEqual(['Looks good']);
-    expect(result.reviewers).toEqual([expect.objectContaining({ id: '7', username: 'ann' })]);
+    expect(result.reviewers).toEqual(plain.reviewers);
+  });
+
+  it('reads one state per reviewer only with the timeline', async () => {
+    const showReviewers = vi.fn(async () => [
+      { user: { id: 7, username: 'ann' }, state: 'approved' },
+      { user: { id: 8, username: 'bo' }, state: 'requested_changes' },
+      { user: { id: 9, username: 'cy' }, state: 'unreviewed' },
+      { user: { id: 10, username: 'di' }, state: 'reviewed' },
+      { user: { id: 11, username: 'ed' }, state: 'review_started' },
+      { user: { id: 12, username: 'flo' }, state: 'unapproved' },
+    ]);
+    const { service } = setup({
+      MergeRequests: { ...setup().client.MergeRequests, showReviewers, allCommits: list([]) },
+      MergeRequestDiscussions: { all: list([]) },
+    });
+
+    const plain = await service.changeRequestContext('/repo', 5, {});
+    expect(plain).not.toHaveProperty('reviewerStates');
+    expect(plain).not.toHaveProperty('reviews');
+    expect(showReviewers).not.toHaveBeenCalled();
+
+    const result = await service.changeRequestContext('/repo', 5, { includeTimeline: true });
+    expect(result.reviewerStates.map(({ user, state }) => [user.username, state])).toEqual([
+      ['ann', 'approved'], ['bo', 'changes_requested'], ['cy', 'pending'], ['di', 'commented'], ['ed', 'pending'], ['flo', 'pending'],
+    ]);
+  });
+
+  it('leaves reviewer states unknown when no entry of a non-empty answer parses', async () => {
+    const { service } = setup({
+      MergeRequests: {
+        ...setup().client.MergeRequests,
+        showReviewers: vi.fn(async () => [{ user: { id: 8, username: 'bo' }, state: 'some_future_state' }]),
+        allCommits: list([]),
+        show: vi.fn(async () => ({ ...openMR, reviewers: [{ id: 8, username: 'bo' }] })),
+      },
+      MergeRequestDiscussions: { all: list([]) },
+    });
+
+    const result = await service.changeRequestContext('/repo', 5, { includeTimeline: true });
+    expect(result).not.toHaveProperty('reviewerStates');
+    expect(result.reviewers.map((user) => user.username)).toEqual(['bo']);
+  });
+
+  it('keeps the states it understands and leaves the rest to the plain roster', async () => {
+    const showReviewers = vi.fn(async () => [
+      { user: { id: 7, username: 'ann' }, state: 'approved' },
+      { user: { id: 8, username: 'bo' }, state: 'some_future_state' },
+      { user: { id: 9, username: 'cy' } },
+    ]);
+    const { service } = setup({
+      MergeRequests: {
+        ...setup().client.MergeRequests,
+        showReviewers,
+        allCommits: list([]),
+        show: vi.fn(async () => ({ ...openMR, reviewers: [{ id: 7, username: 'ann' }, { id: 8, username: 'bo' }, { id: 9, username: 'cy' }] })),
+      },
+      MergeRequestDiscussions: { all: list([]) },
+    });
+
+    const result = await service.changeRequestContext('/repo', 5, { includeTimeline: true });
+    expect(result.reviewerStates.map(({ user, state }) => [user.username, state])).toEqual([['ann', 'approved']]);
+    expect(result.reviewers.map((user) => user.username)).toEqual(['ann', 'bo', 'cy']);
+  });
+
+  // 404 is an instance older than the reviewers endpoint; 500 and 401 are a
+  // transient failure and an expired token. None of them fails the preview.
+  it('leaves reviewer state unknown and keeps the plain roster when the reviewers endpoint fails, whatever the status', async () => {
+    for (const status of [404, 500, 401]) {
+      const showReviewers = vi.fn(async () => { throw Object.assign(new Error('reviewers unavailable'), { status }); });
+      const { service } = setup({
+        MergeRequests: {
+          ...setup().client.MergeRequests,
+          showReviewers,
+          allCommits: list([]),
+          show: vi.fn(async () => ({ ...openMR, reviewers: [{ id: 7, username: 'ann' }] })),
+        },
+        MergeRequestDiscussions: { all: list([]) },
+      });
+      const result = await service.changeRequestContext('/repo', 5, { includeTimeline: true });
+      expect(result).not.toHaveProperty('reviewerStates');
+      expect(result.reviewers).toEqual([expect.objectContaining({ id: '7', username: 'ann' })]);
+    }
+  });
+
+  it('reads older approvals where the reviewers endpoint answers empty', async () => {
+    const { service } = setup({
+      MergeRequests: {
+        ...setup().client.MergeRequests,
+        showReviewers: vi.fn(async () => []),
+        allCommits: list([]),
+        show: vi.fn(async () => ({ ...openMR, approvals: { approved_by: [{ id: 11, username: 'eve' }] } })),
+      },
+      MergeRequestDiscussions: { all: list([]) },
+    });
+
+    const result = await service.changeRequestContext('/repo', 5, { includeTimeline: true });
+    expect(result.reviewerStates).toEqual([expect.objectContaining({ state: 'approved', user: expect.objectContaining({ username: 'eve' }) })]);
   });
 
   it('reads the chain of open merge requests stacked by branch around this one, as far as each link is the only one', async () => {
@@ -202,6 +303,55 @@ describe('GitLab resource service', () => {
     ]);
   });
 
+  it('marks the same outdated thread in the review state and the context read', async () => {
+    const sha = 'd'.repeat(40);
+    const old = 'c'.repeat(40);
+    const discussion = {
+      id: 'disc1', individual_note: false,
+      notes: [{
+        id: 10, type: 'DiffNote', body: 'Old line', resolvable: true, resolved: false,
+        author: { id: 3, username: 'sam' },
+        position: { position_type: 'text', new_path: 'a.ts', new_line: 4, head_sha: old },
+      }],
+    };
+    // Written on the whole file before the same push: it stays a whole-file thread, not an outdated line.
+    const fileDiscussion = {
+      id: 'disc2', individual_note: false,
+      notes: [{
+        id: 11, type: 'DiffNote', body: 'About this file', resolvable: true, resolved: false,
+        author: { id: 3, username: 'sam' },
+        position: { position_type: 'file', new_path: 'a.ts', head_sha: old },
+      }],
+    };
+    const mergeRequest = { ...openMR, sha, diff_refs: { base_sha: 'a'.repeat(40), start_sha: 'b'.repeat(40), head_sha: sha } };
+    const requester = { post: vi.fn(async () => ({ body: { data: { project: { mergeRequest: {
+      discussionLocked: false,
+      userPermissions: { createNote: true },
+      discussions: { nodes: [{ id: 'gid://gitlab/Discussion/disc1', notes: { nodes: [{ userPermissions: { resolveNote: true } }] } }] },
+    } } } } })) };
+    const { service } = setup({
+      MergeRequests: { ...setup().client.MergeRequests, all: list([mergeRequest]), allCommits: list([]), show: vi.fn(async () => mergeRequest), requester },
+      MergeRequestDiscussions: { all: list([discussion, fileDiscussion]) },
+      MergeRequestDraftNotes: { all: vi.fn(async () => []) },
+      Users: { showCurrentUser: vi.fn(async () => ({ id: 3, username: 'sam' })) },
+    });
+
+    const state = await service.reviewState('/repo', 5, null, 'origin');
+    const context = await service.changeRequestContext('/repo', 5, { includeTimeline: true });
+
+    // Both reads agree: the thread is outdated, has no line on the current head, and takes no reply there.
+    expect(state.threads).toEqual([
+      expect.objectContaining({ id: 'disc1', outdated: true, line: null, startLine: null, canReply: false }),
+      expect.objectContaining({ id: 'disc2', outdated: false, path: 'a.ts', line: null, canReply: true }),
+    ]);
+    expect(context.reviewComments.find((note) => note.id === '11')?.thread).not.toHaveProperty('outdated');
+    expect(context.reviewComments.find((note) => note.id === '10')).toMatchObject({
+      // The raw note keeps the line it was written on; the preview drops it from the thread it builds.
+      line: 4,
+      thread: { id: 'disc1', outdated: true },
+    });
+  });
+
   it("says what this account may do with a thread when GitLab's GraphQL answers", async () => {
     const post = vi.fn(async () => ({ body: { data: { project: { mergeRequest: {
       discussionLocked: true,
@@ -216,6 +366,117 @@ describe('GitLab resource service', () => {
     const result = await service.changeRequestContext('/repo', 5, { includeTimeline: true });
     // A locked discussion takes no replies, and this account may not resolve the thread.
     expect(result.issueComments[0].thread).toEqual({ id: 'abc', resolved: false, resolvable: true, first: true, canResolve: false, canReply: false });
+  });
+
+  it('reads cross-references from the timeline system notes, one per mention', async () => {
+    const mentioned = (id, body, createdAt) => ({
+      id, system: true, body, created_at: createdAt, author: { id: 3, username: 'sam', avatar_url: `${origin}/uploads/sam.png` },
+    });
+    const notes = [
+      mentioned(1, 'mentioned in issue #21', '2026-10-02T10:00:00Z'),
+      mentioned(2, 'mentioned in issue lib/sub#3', '2026-10-02T11:00:00Z'),
+      mentioned(3, 'mentioned in merge request !45', '2026-10-02T12:00:00Z'),
+      mentioned(4, 'mentioned in issue #7 and public issue #8', '2026-10-02T13:00:00Z'),
+      // A project in the same namespace goes by its slug alone.
+      mentioned(9, 'mentioned in merge request tools!23', '2026-10-02T13:30:00Z'),
+      mentioned(10, 'mentioned in issue tools#24', '2026-10-02T13:40:00Z'),
+      // A commit reference and any other system note name no item.
+      mentioned(5, 'mentioned in commit 0123456789abcdef', '2026-10-02T14:00:00Z'),
+      mentioned(6, 'added 1 commit', '2026-10-02T15:00:00Z'),
+      // Only a system note is GitLab's own record of a cross-reference.
+      { id: 7, body: 'mentioned in issue #99', created_at: '2026-10-02T16:00:00Z', author: { id: 3, username: 'sam' } },
+      { id: 8, system: true, body: 'mentioned in a comment', created_at: '2026-10-02T17:00:00Z' },
+    ];
+    const { service } = setup({
+      // team/repo is the merge request's own project, by path.
+      Projects: { show: vi.fn(async (id) => (id === 'team/repo' || Number(id) === 2 ? targetProject : sourceProject)) },
+      MergeRequests: { ...setup().client.MergeRequests, allCommits: list([]) },
+      MergeRequestDiscussions: { all: list(notes.map((note) => ({ id: `d${note.id}`, individual_note: true, notes: [note] }))) },
+    });
+
+    // The timeline alone, as every preview outside the Source Board reads it, carries none.
+    const timelineOnly = await service.changeRequestContext('/repo', 5, { includeTimeline: true, project: { owner: 'team', name: 'repo' } });
+    expect(timelineOnly).not.toHaveProperty('references');
+    const result = await service.changeRequestContext('/repo', 5, { includeTimeline: true, includeReferences: true, project: { owner: 'team', name: 'repo' } });
+
+    const author = { login: 'sam', avatarUrl: `${origin}/uploads/sam.png` };
+    expect(result.references).toEqual([
+      { kind: 'issue', number: 21, url: `${origin}/team/repo/-/issues/21`, repo: 'team/repo', createdAt: '2026-10-02T10:00:00Z', author },
+      // The note names the project a cross-project reference lives in.
+      { kind: 'issue', number: 3, url: `${origin}/lib/sub/-/issues/3`, repo: 'lib/sub', createdAt: '2026-10-02T11:00:00Z', author },
+      { kind: 'pull', number: 45, url: `${origin}/team/repo/-/merge_requests/45`, repo: 'team/repo', createdAt: '2026-10-02T12:00:00Z', author },
+      { kind: 'issue', number: 7, url: `${origin}/team/repo/-/issues/7`, repo: 'team/repo', createdAt: '2026-10-02T13:00:00Z', author },
+      { kind: 'issue', number: 8, url: `${origin}/team/repo/-/issues/8`, repo: 'team/repo', createdAt: '2026-10-02T13:00:00Z', author },
+      { kind: 'pull', number: 23, url: `${origin}/team/tools/-/merge_requests/23`, repo: 'team/tools', createdAt: '2026-10-02T13:30:00Z', author },
+      { kind: 'issue', number: 24, url: `${origin}/team/tools/-/issues/24`, repo: 'team/tools', createdAt: '2026-10-02T13:40:00Z', author },
+    ]);
+    // A system note carries no title.
+    expect(result.references.some((reference) => 'title' in reference)).toBe(false);
+  });
+
+  it('leaves the cross-references off when no system note names another item', async () => {
+    const { service } = setup({
+      MergeRequests: { ...setup().client.MergeRequests, allCommits: list([]) },
+      MergeRequestDiscussions: { all: list([{ id: 'abc', individual_note: true, notes: [{ id: 10, body: 'Rename this', author: { id: 3, username: 'sam' } }] }]) },
+    });
+
+    const timeline = await service.changeRequestContext('/repo', 5, { includeTimeline: true, includeReferences: true });
+    expect(timeline).not.toHaveProperty('references');
+
+    // A list-only read asks for no notes on top of the one it already reads.
+    const context = await service.changeRequestContext('/repo', 5, {});
+    expect(context).not.toHaveProperty('references');
+  });
+
+  it.each([
+    ['gitlab.com', 'https://gitlab.com'],
+    ['a self-hosted host', 'https://gitlab.example.com:8443'],
+  ])("reads an issue's cross-references and builds their URLs on %s", async (_label, host) => {
+    const project = { id: 11, path_with_namespace: 'me/repo', web_url: `${host}/me/repo`, http_url_to_repo: `${host}/me/repo.git` };
+    const issue = { iid: 3, title: 'Bug', web_url: `${host}/me/repo/-/issues/3`, state: 'opened' };
+    const client = {
+      Projects: { show: vi.fn(async () => project) },
+      Issues: { show: vi.fn(async () => issue) },
+      IssueNotes: { all: vi.fn(async () => [
+        { id: 1, system: true, body: 'mentioned in issue #9', created_at: '2026-01-02T00:00:00Z', author: { username: 'sam' } },
+        { id: 2, system: true, body: 'mentioned in merge request other/lib!4', created_at: '2026-01-01T00:00:00Z' },
+      ]) },
+    };
+    const resolveProjects = vi.fn(async () => ({
+      branch: 'main',
+      projects: [{ projectPath: 'me/repo', remoteName: 'origin', url: `${host}/me/repo` }],
+    }));
+    const service = createGitLabResourceService({ origin: host, client, resolveProjects });
+
+    const result = await service.getIssue('/repo', 3, undefined, 'origin', { includeReferences: true });
+
+    // Oldest first, whichever order the notes arrived in.
+    expect(result.references).toEqual([
+      { kind: 'pull', number: 4, url: `${host}/other/lib/-/merge_requests/4`, repo: 'other/lib', createdAt: '2026-01-01T00:00:00Z', author: null },
+      { kind: 'issue', number: 9, url: `${host}/me/repo/-/issues/9`, repo: 'me/repo', createdAt: '2026-01-02T00:00:00Z', author: { login: 'sam' } },
+    ]);
+    expect(client.IssueNotes.all).toHaveBeenCalledWith('11', 3, { sort: 'desc', orderBy: 'created_at', perPage: 100, maxPages: 1 });
+  });
+
+  it('keeps an issue readable when its cross-reference read fails', async () => {
+    const { service } = setup({
+      IssueNotes: { all: vi.fn(async () => { throw Object.assign(new Error('unavailable'), { status: 503 }); }) },
+    });
+
+    const issue = await service.getIssue('/repo', 3, undefined, 'origin', { includeReferences: true });
+    expect(issue).toMatchObject({ number: 3 });
+    expect(issue).not.toHaveProperty('references');
+  });
+
+  it('reads no notes for an issue detail that shows no timeline', async () => {
+    const all = vi.fn(async () => []);
+    const { service } = setup({ IssueNotes: { all } });
+
+    const issue = await service.getIssue('/repo', 3, undefined, 'origin');
+
+    expect(issue).toMatchObject({ number: 3 });
+    expect(issue).not.toHaveProperty('references');
+    expect(all).not.toHaveBeenCalled();
   });
 
   it('starts, answers and resolves threads on the merge request the path names', async () => {
@@ -599,6 +860,27 @@ describe('GitLab resource service', () => {
     expect(client.MergeRequests.edit).not.toHaveBeenCalled();
   });
 
+  it('converts a merge request to a draft by adding the title prefix, and does nothing when it already is one', async () => {
+    const mergeRequests = {
+      ...setup().client.MergeRequests,
+      show: vi.fn(async () => ({ ...openMR, draft: false, title: 'Feature' })),
+      edit: vi.fn(async (_id, _iid, options) => ({ ...openMR, draft: true, title: options.title })),
+    };
+    const { service, client } = setup({ MergeRequests: mergeRequests }, { canonicalReads: true });
+    const payload = {
+      providerTarget: { projectId: '2', number: 5 },
+      targetProject: { id: '2', owner: 'team', name: 'repo' },
+      expectedTarget: { project: { id: '2', owner: 'team', name: 'repo' }, number: 5, head: 'feature', base: 'main' },
+    };
+    await expect(service.draftChangeRequest(payload)).resolves.toEqual({ draft: true });
+    expect(client.MergeRequests.edit).toHaveBeenCalledWith('2', 5, { title: 'Draft: Feature' });
+
+    mergeRequests.show.mockResolvedValue({ ...openMR, draft: true, title: 'Draft: Feature' });
+    client.MergeRequests.edit.mockClear();
+    await expect(service.draftChangeRequest(payload)).resolves.toEqual({ draft: true });
+    expect(client.MergeRequests.edit).not.toHaveBeenCalled();
+  });
+
   it('rejects a malformed ready mutation response', async () => {
     const malformed = { ...openMR, draft: undefined, work_in_progress: undefined };
     const { service } = setup({
@@ -654,9 +936,12 @@ describe('GitLab resource service', () => {
     mergeRequests.show.mockResolvedValue({ ...openMR, draft: false });
     await expect(service.reconcileChangeRequestMutation(providerTarget, 'change-request-ready'))
       .resolves.toEqual({ state: 'succeeded', result: { ready: true } });
+    mergeRequests.show.mockResolvedValue({ ...openMR, draft: true });
+    await expect(service.reconcileChangeRequestMutation(providerTarget, 'change-request-draft'))
+      .resolves.toEqual({ state: 'succeeded', result: { draft: true } });
     await expect(service.reconcileChangeRequestMutation(providerTarget, 'change-request-update'))
       .resolves.toEqual({ state: 'outcome-unknown' });
-    expect(mergeRequests.show).toHaveBeenCalledTimes(3);
+    expect(mergeRequests.show).toHaveBeenCalledTimes(4);
   });
 
   it('keeps ready reconciliation unknown when provider draft state is malformed', async () => {
@@ -845,7 +1130,7 @@ describe('GitLab comments and reviews', () => {
   it('reads labels and active members, and sets labels and reviewers as whole sets', async () => {
     const editMR = vi.fn(async (_id, _iid, update) => ({ ...openMR, labels: update.labels?.split(',') ?? [] }));
     const editIssue = vi.fn(async () => ({ iid: 3, title: 'Bug', web_url: `${origin}/me/repo/-/issues/3`, state: 'opened' }));
-    const { service } = setup({
+    const { service, client } = setup({
       MergeRequests: { ...setup().client.MergeRequests, edit: editMR, show: vi.fn(async () => ({ ...openMR, labels: ['bug'], reviewers: [{ id: 7, username: 'ann' }] })) },
       Issues: { ...setup().client.Issues, edit: editIssue },
       ProjectLabels: { all: vi.fn(async () => [{ name: 'bug', color: '#d73a4a' }, { name: '' }]) },
@@ -859,6 +1144,9 @@ describe('GitLab comments and reviews', () => {
     await expect(service.listLabels('/repo', { owner: 'team', name: 'repo' })).resolves.toEqual([{ name: 'bug', color: 'd73a4a' }]);
     await expect(service.listReviewerCandidates('/repo', { owner: 'team', name: 'repo' }))
       .resolves.toEqual([{ id: '7', login: 'ann', avatarUrl: `${origin}/a.png` }]);
+    expect(client.ProjectMembers.all).toHaveBeenLastCalledWith('2', { includeInherited: true, perPage: 100, maxPages: 1 });
+    await service.listReviewerCandidates('/repo', { owner: 'team', name: 'repo' }, undefined, 'assignee');
+    expect(client.ProjectMembers.all).toHaveBeenLastCalledWith('2', { includeInherited: true, perPage: 100 });
 
     await service.setLabels({ kind: 'change-request-labels', labels: ['bug', 'docs'], providerTarget: { projectId: '2', number: 5 } });
     await service.setLabels({ kind: 'issue-labels', labels: [], providerTarget: { projectId: '1', number: 3 } });
@@ -898,6 +1186,48 @@ describe('GitLab comments and reviews', () => {
       .resolves.toMatchObject({ state: 'failed' });
   });
 
+  it('edits an issue title and description and reconciles from the answered issue', async () => {
+    const editIssue = vi.fn(async (_id, _iid, update) => ({
+      iid: 3, title: update.title, description: update.description, web_url: origin + '/me/repo/-/issues/3', state: 'opened',
+    }));
+    const showIssue = vi.fn(async () => ({
+      iid: 3, title: 'Bug, revised', description: 'Steps to reproduce', web_url: origin + '/me/repo/-/issues/3', state: 'opened',
+    }));
+    const { service } = setup({ Issues: { ...setup().client.Issues, edit: editIssue, show: showIssue } });
+    const project = { id: '1', owner: 'me', name: 'repo' };
+
+    await expect(service.updateIssue({
+      title: 'Bug, revised',
+      body: 'Steps to reproduce',
+      providerTarget: { projectId: '1', number: 3 },
+      targetProject: project,
+      expectedTarget: { project, number: 3 },
+    })).resolves.toEqual({});
+    expect(editIssue).toHaveBeenLastCalledWith('1', 3, { title: 'Bug, revised', description: 'Steps to reproduce' });
+
+    // Without a body the description is left as it is, not cleared.
+    await expect(service.updateIssue({
+      title: 'Bug, revised', providerTarget: { projectId: '1', number: 3 }, targetProject: project,
+    })).resolves.toEqual({});
+    expect(editIssue).toHaveBeenLastCalledWith('1', 3, { title: 'Bug, revised' });
+
+    editIssue.mockResolvedValueOnce({
+      iid: 3, title: 'Another title', description: 'Steps to reproduce', web_url: origin + '/me/repo/-/issues/3', state: 'opened',
+    });
+    await expect(service.updateIssue({
+      title: 'Bug, revised', body: 'Steps to reproduce', providerTarget: { projectId: '1', number: 3 }, targetProject: project,
+    })).rejects.toThrow('unexpected issue');
+
+    await expect(service.reconcileIssueUpdate({ projectId: '1', number: 3 }, { title: 'Bug, revised', body: 'Steps to reproduce' }))
+      .resolves.toEqual({ state: 'succeeded', result: {} });
+    showIssue.mockResolvedValueOnce({
+      iid: 3, title: 'Bug, revised', description: 'Other steps', web_url: origin + '/me/repo/-/issues/3', state: 'opened',
+    });
+    // A differing value cannot tell another edit from a write that never landed.
+    await expect(service.reconcileIssueUpdate({ projectId: '1', number: 3 }, { title: 'Bug, revised', body: 'Steps to reproduce' }))
+      .resolves.toEqual({ state: 'outcome-unknown' });
+  });
+
   it('comments on merge requests and on issues in the bound project', async () => {
     const mrNote = vi.fn(async () => ({ id: 8 }));
     const issueNote = vi.fn(async () => ({ id: 9 }));
@@ -917,6 +1247,101 @@ describe('GitLab comments and reviews', () => {
     expect(mrNote).toHaveBeenCalledWith('2', 5, 'Looks good');
     await expect(service.resolveIssueMutation(context, { project: { owner: 'me', name: 'repo' }, number: 3, headSha: 'abc' }))
       .rejects.toMatchObject({ code: 'INVALID_SOURCE_CONTROL_MUTATION_CONTEXT' });
+  });
+});
+
+describe('GitLab conversation note mutations', () => {
+  const providerTarget = { projectId: '2', number: 5 };
+  const issueTarget = { projectId: '1', number: 3 };
+  const noteClient = (overrides = {}) => ({
+    show: vi.fn(async (_project, _iid, noteId) => ({ id: noteId, body: 'Before', noteable_iid: 5, noteable_type: 'MergeRequest' })),
+    edit: vi.fn(async (_project, _iid, noteId, update) => ({ id: noteId, body: update.body, noteable_iid: 5, noteable_type: 'MergeRequest' })),
+    remove: vi.fn(async () => ({})),
+    ...overrides,
+  });
+
+  it('edits and removes a merge request note after confirming it belongs to the target', async () => {
+    const notes = noteClient();
+    const { service } = setup({ MergeRequestNotes: { ...setup().client.MergeRequestNotes, ...notes } });
+
+    await expect(service.updateChangeRequestComment({ providerTarget, commentId: '7', body: 'After' })).resolves.toEqual({});
+    expect(notes.edit).toHaveBeenCalledWith('2', 5, 7, { body: 'After' });
+    await expect(service.deleteChangeRequestComment({ providerTarget, commentId: '7' })).resolves.toEqual({});
+    expect(notes.remove).toHaveBeenCalledWith('2', 5, 7);
+    expect(notes.show).toHaveBeenCalledTimes(2);
+  });
+
+  it('edits and removes an issue note after confirming it belongs to the target', async () => {
+    const notes = noteClient({
+      show: vi.fn(async (_project, _iid, noteId) => ({ id: noteId, body: 'Before', noteable_iid: 3, noteable_type: 'Issue' })),
+      edit: vi.fn(async (_project, _iid, noteId, update) => ({ id: noteId, body: update.body, noteable_iid: 3, noteable_type: 'Issue' })),
+    });
+    const { service } = setup({ IssueNotes: { ...setup().client.IssueNotes, ...notes } });
+
+    await expect(service.updateIssueComment({ providerTarget: issueTarget, commentId: '9', body: 'After' })).resolves.toEqual({});
+    expect(notes.edit).toHaveBeenCalledWith('1', 3, 9, { body: 'After' });
+    await expect(service.deleteIssueComment({ providerTarget: issueTarget, commentId: '9' })).resolves.toEqual({});
+    expect(notes.remove).toHaveBeenCalledWith('1', 3, 9);
+  });
+
+  it('refuses a note another issue or merge request answered, writing nothing', async () => {
+    const foreign = noteClient({ show: vi.fn(async (_project, _iid, noteId) => ({ id: noteId, body: 'Before', noteable_iid: 9, noteable_type: 'MergeRequest' })) });
+    const merged = setup({ MergeRequestNotes: { ...setup().client.MergeRequestNotes, ...foreign } });
+    await expect(merged.service.updateChangeRequestComment({ providerTarget, commentId: '7', body: 'After' }))
+      .rejects.toMatchObject({ code: 'SOURCE_CONTROL_MUTATION_TARGET_INVALID', status: 409 });
+    await expect(merged.service.deleteChangeRequestComment({ providerTarget, commentId: '7' }))
+      .rejects.toMatchObject({ code: 'SOURCE_CONTROL_MUTATION_TARGET_INVALID', status: 409 });
+    expect(foreign.edit).not.toHaveBeenCalled();
+    expect(foreign.remove).not.toHaveBeenCalled();
+
+    const wrongType = noteClient({ show: vi.fn(async (_project, _iid, noteId) => ({ id: noteId, body: 'Before', noteable_iid: 3, noteable_type: 'MergeRequest' })) });
+    const issue = setup({ IssueNotes: { ...setup().client.IssueNotes, ...wrongType } });
+    await expect(issue.service.deleteIssueComment({ providerTarget: issueTarget, commentId: '9' }))
+      .rejects.toMatchObject({ code: 'SOURCE_CONTROL_MUTATION_TARGET_INVALID', status: 409 });
+    expect(wrongType.remove).not.toHaveBeenCalled();
+  });
+
+  it('verifies the edited body GitLab answers', async () => {
+    const notes = noteClient({ edit: vi.fn(async (_project, _iid, noteId) => ({ id: noteId, body: 'Something else' })) });
+    const { service } = setup({ MergeRequestNotes: { ...setup().client.MergeRequestNotes, ...notes } });
+    await expect(service.updateChangeRequestComment({ providerTarget, commentId: '7', body: 'After' }))
+      .rejects.toThrow('unexpected note');
+  });
+
+  it('reconciles both mutations without ever answering not-applied', async () => {
+    const show = vi.fn(async () => ({ id: 7, body: 'After' }));
+    const { service } = setup({ MergeRequestNotes: { ...setup().client.MergeRequestNotes, show } });
+    const update = { commentId: '7', body: 'After' };
+    await expect(service.reconcileChangeRequestComment(providerTarget, 'update', update))
+      .resolves.toEqual({ state: 'succeeded', result: {} });
+    show.mockResolvedValueOnce({ id: 7, body: 'Changed again' });
+    await expect(service.reconcileChangeRequestComment(providerTarget, 'update', update)).resolves.toEqual({ state: 'outcome-unknown' });
+    show.mockRejectedValueOnce(new Error('unreadable'));
+    await expect(service.reconcileChangeRequestComment(providerTarget, 'update', update)).resolves.toEqual({ state: 'outcome-unknown' });
+
+    show.mockRejectedValueOnce(Object.assign(new Error('gone'), { cause: { response: { status: 404 } } }));
+    await expect(service.reconcileChangeRequestComment(providerTarget, 'delete', { commentId: '7' }))
+      .resolves.toEqual({ state: 'succeeded', result: {} });
+    show.mockResolvedValueOnce({ id: 7, body: 'Still here' });
+    await expect(service.reconcileChangeRequestComment(providerTarget, 'delete', { commentId: '7' })).resolves.toEqual({ state: 'outcome-unknown' });
+    show.mockRejectedValueOnce(new Error('unreadable'));
+    await expect(service.reconcileChangeRequestComment(providerTarget, 'delete', { commentId: '7' })).resolves.toEqual({ state: 'outcome-unknown' });
+  });
+
+  it('marks only the notes this account wrote as editable, in discussion threads too', async () => {
+    const mine = { id: 4, body: 'Mine', author: { id: 3, username: 'sam' } };
+    const theirs = { id: 5, body: 'Theirs', author: { id: 4, username: 'ann' } };
+    const { service } = setup({
+      MergeRequests: { ...setup().client.MergeRequests, allCommits: list([]) },
+      MergeRequestNotes: { ...setup().client.MergeRequestNotes, all: list([mine, theirs]) },
+      MergeRequestDiscussions: { all: list([{ id: 'abc', individual_note: false, notes: [mine, theirs] }]) },
+      IssueNotes: { ...setup().client.IssueNotes, all: list([mine, theirs]) },
+    }, { providerUserId: `${origin}#3` });
+    const flags = (notes) => notes.map((note) => [note.id, note.canUpdate ?? null, note.canDelete ?? null]);
+
+    const timeline = await service.changeRequestContext('/repo', 5, { includeTimeline: true });
+    expect(flags(timeline.issueComments)).toEqual([['4', true, true], ['5', false, false]]);
+    expect(flags(await service.issueComments('/repo', 3))).toEqual([['4', true, true], ['5', false, false]]);
   });
 });
 
@@ -1047,6 +1472,69 @@ describe("GitLab fork merge requests through the maintainer's upstream clone", (
   });
 });
 
+describe('GitLab context reviews', () => {
+  const timeline = { remote: 'origin', includeTimeline: true };
+  const withApprovals = (answer, overrides = {}) => {
+    const showConfiguration = vi.fn(async () => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    const base = setup().client;
+    return { showConfiguration, ...setup({
+      MergeRequestApprovals: { showConfiguration },
+      MergeRequests: { ...base.MergeRequests, allCommits: list([]), ...overrides },
+      MergeRequestDiscussions: { all: list([]) },
+    }) };
+  };
+
+  it('answers an empty list when nobody approved', async () => {
+    const { service, showConfiguration } = withApprovals({ approved: false, approved_by: [] });
+    const context = await service.changeRequestContext('/repo', 5, timeline);
+    expect(showConfiguration).toHaveBeenCalledWith('1', { mergerequestIId: 5 });
+    expect(context.reviews).toEqual([]);
+  });
+
+  // GitLab Free and Community Edition answer only `approved_by` and the viewer's own fields,
+  // and an approver outside every rule is listed there too.
+  it('lists every approver from the merge request approvals, on a Free answer as well', async () => {
+    const { service } = withApprovals({
+      approved: true, user_has_approved: false, user_can_approve: true,
+      approved_by: [
+        { user: { id: 3, username: 'sam', avatar_url: 'https://a/sam.png' }, approved_at: '2026-10-02T00:00:00Z' },
+        { user: { id: 4, username: 'ann' } },
+        { user: { id: 3, username: 'sam' } },
+      ],
+    });
+
+    const context = await service.changeRequestContext('/repo', 5, timeline);
+
+    expect(context.reviews).toEqual([
+      { id: 'approval:sam', state: 'approved', author: { login: 'sam', avatarUrl: 'https://a/sam.png' }, submittedAt: '2026-10-02T00:00:00Z' },
+      { id: 'approval:ann', state: 'approved', author: { login: 'ann' }, submittedAt: null },
+    ]);
+  });
+
+  it.each([
+    ['no approver in the answer can be read', { approved_by: [{ user: { id: 3 } }, { name: 'x' }] }],
+    ['the answer has no approver list', { approved: true }],
+    ['the read fails', new Error('GitLab unavailable')],
+  ])('omits the reviews when %s, keeping the rest of the context', async (_case, answer) => {
+    const { service } = withApprovals(answer);
+    const context = await service.changeRequestContext('/repo', 5, timeline);
+    expect(context).not.toHaveProperty('reviews');
+    expect(context.changeRequest).toMatchObject({ number: 5 });
+    expect(context.issueComments).toBeDefined();
+  });
+
+  it('offers the viewer\'s own withdrawal only on an open merge request', async () => {
+    const open = await withApprovals({ approved_by: [] }).service.changeRequestContext('/repo', 5, timeline);
+    expect(open.canDismissReviews).toBe(true);
+    const merged = await withApprovals({ approved_by: [] }, { show: vi.fn(async () => ({ ...openMR, state: 'merged' })) })
+      .service.changeRequestContext('/repo', 5, timeline);
+    expect(merged.canDismissReviews).toBe(false);
+  });
+});
+
 describe('GitLab live summaries', () => {
   it('maps merge request and issue state onto the shared badge shape and skips what GitLab cannot answer', async () => {
     const byNumber = {
@@ -1108,5 +1596,77 @@ describe('GitLab live summaries', () => {
     const refused = Object.assign(new Error('401 Unauthorized'), { cause: { response: { status: 401 } } });
     const { service } = setup({ MergeRequests: { ...setup().client.MergeRequests, show: vi.fn(async () => { throw refused; }) } });
     await expect(service.liveSummaries({ refs: [{ owner: 'team', repo: 'app', number: 1 }] })).rejects.toBe(refused);
+  });
+});
+
+describe('GitLab label filtering', () => {
+  it('asks for every label, comma-joined and in order, on both lists and a searched list', async () => {
+    const { service, client } = setup();
+    await service.listChangeRequests('/repo', { labels: ['bug'] });
+    expect(client.MergeRequests.all).toHaveBeenLastCalledWith(expect.objectContaining({ labels: 'bug' }));
+    await service.listChangeRequests('/repo', { labels: ['bug', 'needs review'] });
+    expect(client.MergeRequests.all).toHaveBeenLastCalledWith(expect.objectContaining({ labels: 'bug,needs review' }));
+    await service.listIssues('/repo', { labels: ['bug'] });
+    expect(client.Issues.all).toHaveBeenLastCalledWith(expect.objectContaining({ labels: 'bug' }));
+    await service.listIssues('/repo', { labels: ['bug', 'needs review'] });
+    expect(client.Issues.all).toHaveBeenLastCalledWith(expect.objectContaining({ labels: 'bug,needs review' }));
+    await service.listChangeRequests('/repo', { query: 'login', labels: ['bug'] });
+    expect(client.MergeRequests.all).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'login', labels: 'bug' }));
+    await service.listIssues('/repo', { query: 'login', labels: ['bug'] });
+    expect(client.Issues.all).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'login', labels: 'bug' }));
+  });
+
+  it('sends no label parameter for an empty filter', async () => {
+    const { service, client } = setup();
+    await service.listChangeRequests('/repo', { labels: [] });
+    expect(client.MergeRequests.all.mock.calls.at(-1)?.[0]).not.toHaveProperty('labels');
+    await service.listIssues('/repo', {});
+    expect(client.Issues.all.mock.calls.at(-1)?.[0]).not.toHaveProperty('labels');
+  });
+
+  it('refuses a label containing a comma before any provider call', async () => {
+    const { service, client } = setup();
+    await expect(service.listChangeRequests('/repo', { labels: ['bug,docs'] }))
+      .rejects.toMatchObject({ code: 'INVALID_SOURCE_CONTROL_READ_CONTEXT', status: 400 });
+    await expect(service.listIssues('/repo', { labels: ['bug,docs'] }))
+      .rejects.toMatchObject({ code: 'INVALID_SOURCE_CONTROL_READ_CONTEXT', status: 400 });
+    expect(client.Projects.show).not.toHaveBeenCalled();
+    expect(client.MergeRequests.all).not.toHaveBeenCalled();
+    expect(client.Issues.all).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('GitLab review withdrawal', () => {
+  const providerTarget = { projectId: 2, number: 5 };
+  const approvals = (answer) => vi.fn(async () => {
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+
+  it('withdraws the viewer\'s approval and counts it done once the merge request reads it gone', async () => {
+    const unapprove = vi.fn(async () => ({}));
+    const showConfiguration = approvals({ user_has_approved: false, approved_by: [{ user: { id: 4, username: 'ann' } }] });
+    const { service } = setup({ MergeRequestApprovals: { unapprove, showConfiguration } });
+
+    await expect(service.dismissReview({ providerTarget })).resolves.toEqual({});
+    expect(unapprove).toHaveBeenCalledWith(2, 5);
+    expect(showConfiguration).toHaveBeenCalledWith(2, { mergerequestIId: 5 });
+  });
+
+  it.each([
+    ['still approves', { user_has_approved: true }],
+    ['does not say', { approved_by: [] }],
+    ['cannot be read', new Error('GitLab unavailable')],
+  ])('refuses to call a withdrawal done when the merge request %s', async (_case, answer) => {
+    const { service } = setup({ MergeRequestApprovals: { unapprove: vi.fn(async () => ({})), showConfiguration: approvals(answer) } });
+
+    await expect(service.dismissReview({ providerTarget })).rejects.toThrow('did not confirm');
+    await expect(service.reconcileReviewDismiss(providerTarget)).resolves.toEqual({ state: 'outcome-unknown' });
+  });
+
+  it('reconciles a restarted withdrawal from the same read of the viewer\'s approval', async () => {
+    const { service } = setup({ MergeRequestApprovals: { showConfiguration: approvals({ user_has_approved: false }) } });
+    await expect(service.reconcileReviewDismiss(providerTarget)).resolves.toEqual({ state: 'succeeded', result: {} });
   });
 });

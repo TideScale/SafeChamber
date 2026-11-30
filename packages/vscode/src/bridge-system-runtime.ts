@@ -3,7 +3,9 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { randomUUID } from 'crypto';
-import { getProviderSources, getStoredProviderConfig, readConfig, upsertProviderConfig } from './opencodeConfig';
+import { getProviderSources, getStoredProviderConfig, readConfig, readConfigLayers, upsertProviderConfig } from './opencodeConfig';
+import { providerRemovePayloadSchema, removeProviderFromAllLayers } from './providerRemoval';
+import { readInheritedProviderCanonical } from '../../web/server/lib/opencode/inherited-canonical.js';
 import { getProviderAuth } from './opencodeAuth';
 import { OpenCode } from '@opencode/client';
 import { asSessionId, asSessionIdList, asSessionMetadata, asTimestamp, parseJson, type JsonValue, type SessionArchiveOnOpenCode, type SessionMetadataOnOpenCode, type SessionStateStore } from './openchamberSessionState';
@@ -15,13 +17,20 @@ import { sessionNotificationSchema } from './sessionNotifications';
 import { getOpenCodeUpgradeStatus, upgradeManagedOpenCode } from './opencode-upgrade-runtime';
 import { normalizeWindowsDriveLetter, pathsEqualWithNormalizedDriveLetter } from './pathUtils';
 import { resolveWorkspaceFolders } from './workspaceResolver';
-import { isFileDeletionPatch, reconstructOriginalContentFromPatch } from './patchReconstruction';
+import { fileSidesFromFullPatch, isFileDeletionPatch, reconstructOriginalContentFromPatch } from './patchReconstruction';
 import type { BridgeContext, BridgeResponse } from './bridge';
 import { ENTERPRISE_MODE_ERROR, isEnterpriseMode, publicEnterprisePolicy } from '../../web/server/lib/enterprise-mode.js';
+import { isDoNotTrackSet, isUsageReportingAllowed } from '../../web/server/lib/usage-reporting.js';
 import { discoverProviderModels } from './model-discovery';
 import { openCodeTrust } from './opencodeTrust';
+import {
+  ALLOWED_VSCODE_COMMANDS,
+  allowedVSCodeCommandSchema,
+  commandEnvelopeSchema,
+  decideExternalUrl,
+  externalUrlPayloadSchema,
+} from './bridge-vscode-policy';
 
-/** The base URL a custom provider was saved with; discovery sends its stored key only there. */
 const readStoredProviderBaseURL = (providerID: string): string | undefined => {
   const provider = readConfig().provider;
   if (!provider || typeof provider !== 'object') return undefined;
@@ -40,7 +49,6 @@ const openCodeClientFor = (manager: OpenCodeManager | undefined, directory?: str
   return OpenCode.make({ baseUrl: apiUrl.replace(/\/+$/, ''), headers });
 };
 
-/** Archive state on the OpenCode instance this window manages. */
 const sessionArchiveOnOpenCode = (manager: OpenCodeManager | undefined): SessionArchiveOnOpenCode => {
   const client = openCodeClientFor(manager);
   return {
@@ -48,14 +56,12 @@ const sessionArchiveOnOpenCode = (manager: OpenCodeManager | undefined): Session
   };
 };
 
-/** Session metadata on the OpenCode instance this window manages. */
 const sessionMetadataOnOpenCode = (manager: OpenCodeManager | undefined): SessionMetadataOnOpenCode => {
   const client = openCodeClientFor(manager);
   return {
     read: async (sessionID) => {
       try {
         const session = await client.session.get({ sessionID });
-        // Round-trip through JSON: the wire type is opaque JSON, the store's is `JsonValue`.
         return asSessionMetadata(parseJson(JSON.stringify(session.metadata ?? {})) ?? undefined) ?? {};
       } catch (error) {
         if (error instanceof Error && isSessionNotFound(error)) return null;
@@ -112,7 +118,6 @@ const getOrCreateInstallId = (scope: string): string => {
 };
 
 const mapNodePlatformToApiPlatform = (value: string): 'macos' | 'windows' | 'linux' | 'android' | 'ios' | 'web' => {
-  // The webview already sends API-shaped values; Node's os.platform() is the fallback source.
   if (value === 'macos' || value === 'windows' || value === 'linux' || value === 'android' || value === 'ios' || value === 'web') {
     return value;
   }
@@ -141,8 +146,7 @@ const ensureVirtualDiffProviderRegistered = (ctx?: BridgeContext): void => {
     VIRTUAL_DIFF_SCHEME,
     {
       provideTextDocumentContent: (uri: vscode.Uri) => {
-        const key = new URLSearchParams(uri.query).get('key') || '';
-        return virtualDiffContents.get(key) ?? '';
+        return virtualDiffContents.get(uri.query) ?? '';
       },
     },
   );
@@ -152,9 +156,10 @@ const ensureVirtualDiffProviderRegistered = (ctx?: BridgeContext): void => {
   }
 };
 
-const createVirtualOriginalDiffUri = (modifiedPath: string, content: string): vscode.Uri => {
+const createVirtualOriginalDiffUri = (modifiedPath: string, content: string, commentPath?: string): vscode.Uri => {
   const key = `${Date.now()}-${++virtualDiffCounter}`;
-  virtualDiffContents.set(key, content);
+  const query = JSON.stringify(commentPath ? { key, path: commentPath } : { key });
+  virtualDiffContents.set(query, content);
 
   if (virtualDiffContents.size > 100) {
     const firstKey = virtualDiffContents.keys().next().value;
@@ -166,7 +171,7 @@ const createVirtualOriginalDiffUri = (modifiedPath: string, content: string): vs
   return vscode.Uri.from({
     scheme: VIRTUAL_DIFF_SCHEME,
     path: `/${path.basename(modifiedPath) || 'original'}`,
-    query: `key=${encodeURIComponent(key)}`,
+    query,
   });
 };
 
@@ -212,7 +217,6 @@ export async function handleSystemBridgeMessage(
           return { id, type, success: true, data: { version: null, error: 'OpenCode manager unavailable' } };
         }
         const base = `${apiUrl.replace(/\/+$/, '')}/`;
-        // OpenCode 2.0.8 replaced `/api/health` with `/api/info`.
         const response = await fetch(new URL('api/info', base).toString(), {
           method: 'GET',
           headers: { Accept: 'application/json', ...ctx?.manager?.getOpenCodeAuthHeaders() },
@@ -268,10 +272,8 @@ export async function handleSystemBridgeMessage(
       return { id, type, success: true, data: { models } };
     }
 
-    // The same machine policy the web server enforces (policy file or
-    // OPENCHAMBER_ENTERPRISE_MODE in the editor's environment).
     case 'api:openchamber:enterprise-policy': {
-      return { id, type, success: true, data: publicEnterprisePolicy() };
+      return { id, type, success: true, data: { ...publicEnterprisePolicy(), doNotTrack: isDoNotTrackSet() } };
     }
 
     case 'api:openchamber:update-check': {
@@ -292,9 +294,7 @@ export async function handleSystemBridgeMessage(
         const archRaw = typeof body.arch === 'string' && body.arch.trim().length > 0
           ? body.arch.trim()
           : os.arch();
-        // Enterprise mode keeps the check (security fixes must reach the
-        // machine) but never reports usage.
-        const reportUsage = body.reportUsage !== false && !isEnterpriseMode();
+        const reportUsage = isUsageReportingAllowed(typeof body.reportUsage === 'boolean' ? body.reportUsage : undefined);
 
         const requestBody = {
           appType: 'vscode',
@@ -348,29 +348,35 @@ export async function handleSystemBridgeMessage(
     }
 
     case 'editor:openDiff': {
-      const { original, modified, label, line, patch } = payload as {
+      const { original, modified, label, line, patch, snapshot } = payload as {
         original: string;
         modified: string;
         label?: string;
         line?: number;
         patch?: string;
+        snapshot?: boolean;
       };
       try {
         let modifiedUri = vscode.Uri.file(modified);
         const patchText = typeof patch === 'string' && patch.trim().length > 0 ? patch : undefined;
-        // A file the patch deleted is gone from disk: its diff shows the old
-        // content against an empty right side.
-        const deleted = patchText !== undefined && isFileDeletionPatch(patchText)
-          && !(await vscode.workspace.fs.stat(modifiedUri).then(() => true, () => false));
-        const modifiedText = deleted ? '' : (await vscode.workspace.openTextDocument(modifiedUri)).getText();
+        const sides = snapshot === true && patchText !== undefined ? fileSidesFromFullPatch(patchText) : null;
         let originalUri = original ? vscode.Uri.file(original) : modifiedUri;
 
-        if (patchText !== undefined) {
-          const originalContent = reconstructOriginalContentFromPatch(modifiedText, patchText);
-          if (typeof originalContent === 'string') {
-            ensureVirtualDiffProviderRegistered(ctx);
-            originalUri = createVirtualOriginalDiffUri(modified, originalContent);
-            if (deleted) modifiedUri = createVirtualOriginalDiffUri(modified, '');
+        if (sides) {
+          ensureVirtualDiffProviderRegistered(ctx);
+          originalUri = createVirtualOriginalDiffUri(modified, sides.original, modified);
+          modifiedUri = createVirtualOriginalDiffUri(modified, sides.modified, modified);
+        } else {
+          const deleted = patchText !== undefined && isFileDeletionPatch(patchText)
+            && !(await vscode.workspace.fs.stat(modifiedUri).then(() => true, () => false));
+          const modifiedText = deleted ? '' : (await vscode.workspace.openTextDocument(modifiedUri)).getText();
+          if (patchText !== undefined) {
+            const originalContent = reconstructOriginalContentFromPatch(modifiedText, patchText);
+            if (typeof originalContent === 'string') {
+              ensureVirtualDiffProviderRegistered(ctx);
+              originalUri = createVirtualOriginalDiffUri(modified, originalContent);
+              if (deleted) modifiedUri = createVirtualOriginalDiffUri(modified, '');
+            }
           }
         }
 
@@ -399,10 +405,6 @@ export async function handleSystemBridgeMessage(
       }
     }
 
-    // Archive state goes to OpenCode, with the archive file for sessions whose
-    // directory is gone; metadata is merge-patched onto OpenCode's record (see
-    // openchamberSessionState.ts). The proxy runtime folds the files back onto
-    // session reads.
     case 'api:sessions/archive': {
       const { ids, archivedAt } = (payload || {}) as { ids?: JsonValue; archivedAt?: JsonValue };
       const targets = asSessionIdList(ids);
@@ -435,13 +437,19 @@ export async function handleSystemBridgeMessage(
       }
     }
 
-    case 'api:sessions/metadata:set': {
-      const body = (payload || {}) as { sessionId?: JsonValue; patch?: JsonValue };
+    case 'api:sessions/metadata:set':
+    case 'api:sessions/metadata:compare-and-set': {
+      const body = (payload || {}) as { sessionId?: JsonValue; patch?: JsonValue; expected?: JsonValue };
       const sessionId = asSessionId(body.sessionId);
       if (!sessionId) return { id, type, success: false, error: 'a session id is required' };
       const patch = asSessionMetadata(body.patch);
       if (!patch) return { id, type, success: false, error: 'patch must be an object' };
       try {
+        if (type === 'api:sessions/metadata:compare-and-set') {
+          const expected = asSessionMetadata(body.expected);
+          if (!expected) return { id, type, success: false, error: 'expected must be an object' };
+          return { id, type, success: true, data: await deps.sessionState.compareAndSetMetadata(sessionId, expected, patch, sessionMetadataOnOpenCode(ctx?.manager)) };
+        }
         return { id, type, success: true, data: { metadata: await deps.sessionState.setMetadata(sessionId, patch, sessionMetadataOnOpenCode(ctx?.manager)) } };
       } catch (error) {
         return { id, type, success: false, error: error instanceof Error ? error.message : String(error) };
@@ -460,7 +468,8 @@ export async function handleSystemBridgeMessage(
         const sources = getProviderSources(providerId, workingDirectory);
         sources.auth.exists = Boolean(await getProviderAuth(providerId));
         const config = getStoredProviderConfig(providerId, workingDirectory);
-        return { id, type, success: true, data: { providerId, sources, config } };
+        const inheritedCanonical = readInheritedProviderCanonical(readConfigLayers(workingDirectory), providerId);
+        return { id, type, success: true, data: { providerId, sources, config, inheritedCanonical } };
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         return { id, type, success: false, error: errorMessage };
@@ -489,7 +498,6 @@ export async function handleSystemBridgeMessage(
       if (!providerId) {
         return { id, type, success: false, error: 'Provider ID is required' };
       }
-      // Enterprise mode: providers come only from the OpenCode config.
       if (isEnterpriseMode()) {
         return { id, type, success: false, error: ENTERPRISE_MODE_ERROR };
       }
@@ -531,6 +539,26 @@ export async function handleSystemBridgeMessage(
       }
     }
 
+    case 'api:provider:remove': {
+      const { providerId, directory } = providerRemovePayloadSchema.safeParse(payload).data ?? {};
+      if (!providerId) {
+        return { id, type, success: false, error: 'Provider ID is required' };
+      }
+      if (isEnterpriseMode()) {
+        return { id, type, success: false, error: ENTERPRISE_MODE_ERROR };
+      }
+      try {
+        const workingDirectory = typeof directory === 'string' && directory.trim().length > 0
+          ? directory.trim()
+          : ctx?.manager?.getWorkingDirectory();
+        const removed = removeProviderFromAllLayers(providerId, workingDirectory);
+        if (removed) await ctx?.manager?.restart();
+        return { id, type, success: true, data: { success: true, removed } };
+      } catch (error) {
+        return { id, type, success: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
     case 'api:provider:discover-models': {
       if (isEnterpriseMode()) {
         return { id, type, success: false, error: ENTERPRISE_MODE_ERROR };
@@ -539,7 +567,6 @@ export async function handleSystemBridgeMessage(
         const providerID = payload && typeof payload === 'object' && typeof (payload as { providerID?: unknown }).providerID === 'string'
           ? (payload as { providerID: string }).providerID.trim()
           : '';
-        // A stored key that cannot be read leaves discovery to the key in the form.
         const storedAuth = providerID ? await getProviderAuth(providerID).catch(() => null) : null;
         const storedApiKey = storedAuth?.type === 'api' && typeof storedAuth.key === 'string'
           ? storedAuth.key
@@ -639,8 +666,6 @@ export async function handleSystemBridgeMessage(
         }
         const folders = vscode.workspace.workspaceFolders ?? [];
         const uri = vscode.Uri.file(normalizeWindowsDriveLetter(targetPath.trim()));
-        // `Uri.fsPath` lowercases the Windows drive letter again, so both sides
-        // have to go through the shared comparison (see pathUtils).
         const alreadyAdded = folders.some(
           (folder) => pathsEqualWithNormalizedDriveLetter(folder.uri.fsPath, uri.fsPath),
         );
@@ -666,12 +691,19 @@ export async function handleSystemBridgeMessage(
     }
 
     case 'vscode:command': {
-      const { command, args } = (payload || {}) as { command?: string; args?: unknown[] };
-      if (!command) {
+      const envelope = commandEnvelopeSchema.safeParse(payload);
+      if (!envelope.success || envelope.data.command.trim().length === 0) {
         return { id, type, success: false, error: 'Command is required' };
       }
+      if (!ALLOWED_VSCODE_COMMANDS.has(envelope.data.command)) {
+        return { id, type, success: false, error: `Command is not allowed: ${envelope.data.command}` };
+      }
+      const parsed = allowedVSCodeCommandSchema.safeParse(payload);
+      if (!parsed.success) {
+        return { id, type, success: false, error: `Invalid arguments for command: ${envelope.data.command}` };
+      }
       try {
-        const result = await vscode.commands.executeCommand(command, ...(args || []));
+        const result = await vscode.commands.executeCommand(parsed.data.command, ...parsed.data.args);
         return { id, type, success: true, data: { result } };
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
@@ -680,13 +712,32 @@ export async function handleSystemBridgeMessage(
     }
 
     case 'vscode:openExternalUrl': {
-      const { url } = (payload || {}) as { url?: string };
-      const target = typeof url === 'string' ? url.trim() : '';
-      if (!target) {
+      const parsedPayload = externalUrlPayloadSchema.safeParse(payload);
+      if (!parsedPayload.success) {
         return { id, type, success: false, error: 'URL is required' };
       }
+      const decision = decideExternalUrl(parsedPayload.data.url, vscode.env.uriScheme);
+      if (decision.action === 'refuse') {
+        return { id, type, success: false, error: decision.error };
+      }
       try {
-        await vscode.env.openExternal(vscode.Uri.parse(target));
+        const uri = vscode.Uri.parse(decision.url, true);
+        if (uri.scheme.toLowerCase() !== decision.scheme) {
+          return { id, type, success: false, error: 'URL scheme cannot be opened externally' };
+        }
+        if (decision.action === 'confirm') {
+          const deliveredUrl = encodeURI(uri.toString(true));
+          const open = vscode.l10n.t('Open');
+          const choice = await vscode.window.showWarningMessage(
+            vscode.l10n.t('Open this link in another app?'),
+            { modal: true, detail: vscode.l10n.t('The link uses {0}:// and opens whichever app handles it.\n\n{1}', decision.scheme, deliveredUrl) },
+            open,
+          );
+          if (choice !== open) {
+            return { id, type, success: true, data: { opened: false } };
+          }
+        }
+        await vscode.env.openExternal(uri);
         return { id, type, success: true, data: { opened: true } };
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);

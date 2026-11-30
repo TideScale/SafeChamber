@@ -10,6 +10,7 @@ import {
   mergeConfigDocuments,
   projectAgent,
   projectAssistantContent,
+  withSessionMetadata,
   projectMessage,
   projectSession,
   projectToolPart,
@@ -36,6 +37,30 @@ describe("projectSession", () => {
     expect(session.metadata).toEqual({ pinned: true })
     expect("parentID" in session).toBe(false)
     expect("agent" in session).toBe(false)
+  })
+
+  test("a workflow agent nests under the session that ran it, which OpenCode does not know as its parent", () => {
+    const metadata = { openchamber: { kind: "workflow-agent", parentID: "ses_parent" } }
+    expect(projectSession({ ...sessionInfo, metadata }).parentID).toBe("ses_parent")
+    expect(projectSession({ ...sessionInfo, parentID: "ses_opencode", metadata }).parentID).toBe("ses_opencode")
+    expect("parentID" in projectSession({ ...sessionInfo, metadata: { openchamber: { parentID: "ses_parent" } } })).toBe(false)
+  })
+
+  test("a session an agent runs for its own work nests under that agent's session until the user takes it over", () => {
+    const link = { openchamber: { kind: "operator-child", parentID: "ses_operator", work: { state: "open" } } }
+    const child = projectSession({ ...sessionInfo, metadata: link })
+    expect(child.parentID).toBe("ses_operator")
+
+    const takenOver = withSessionMetadata(child, { openchamber: { work: { state: "open" } } })
+    expect("parentID" in takenOver).toBe(false)
+    expect(withSessionMetadata(takenOver, link).parentID).toBe("ses_operator")
+  })
+
+  test("a metadata change never moves a subagent away from its OpenCode parent", () => {
+    const subagent = projectSession({ ...sessionInfo, parentID: "ses_opencode" })
+    const relinked = withSessionMetadata(subagent, { openchamber: { kind: "operator-child", parentID: "ses_other" } })
+    expect(relinked.parentID).toBe("ses_opencode")
+    expect(withSessionMetadata(subagent, {}).parentID).toBe("ses_opencode")
   })
 
   test("an untitled session gets an empty title rather than undefined", () => {
@@ -218,9 +243,34 @@ describe("projectUserParts", () => {
     const parts = projectUserParts({ text: "" }, { sessionID: "s", messageID: "m", created: 1 })
     expect(parts).toEqual([])
   })
+
+  test("skills attached to a stored prompt stay on the message without their text", () => {
+    const attached = projectMessage({
+      id: "msg_u", type: "user", time: { created: 1 }, text: "Follow $demo",
+      skills: [{ id: "demo", name: "Demo", text: "<skill_content>…</skill_content>" }],
+    }, "ses_1")
+    expect(attached.message).toEqual({ id: "msg_u", sessionID: "ses_1", role: "user", time: { created: 1 }, skills: [{ id: "demo", name: "Demo" }] })
+    const plain = projectMessage({ id: "msg_p", type: "user", time: { created: 2 }, text: "hi" }, "ses_1")
+    expect(plain.message).not.toHaveProperty("skills")
+  })
 })
 
 describe("projectMessage (other roles)", () => {
+  test("completed compactions retain the summarizing model, independently of the session model", () => {
+    const model = { providerID: "summary-provider", id: "summary-model" }
+    const entry = projectMessage({
+      id: "compact", type: "compaction", time: { created: 1 }, status: "completed",
+      reason: "auto", summary: "Summary", model,
+    }, "ses_1")
+    expect(entry.message).toMatchObject({ role: "compaction", model })
+    const legacy = projectMessage({
+      id: "old", type: "compaction", time: { created: 1 }, status: "completed",
+      reason: "auto", summary: "Summary",
+    }, "ses_1")
+    expect(legacy.message).toMatchObject({ role: "compaction", summary: "Summary" })
+    expect(legacy.message).not.toHaveProperty("model")
+  })
+
   test("every non-conversation message projects with its role and no parts", () => {
     const items: SessionMessageInfo[] = [
       { id: "1", type: "synthetic", time: { created: 1 }, text: "ctx" },

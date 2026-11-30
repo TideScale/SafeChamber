@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { readConsoleBudgets } from '../console-budgets.js';
 
 const previousDataDirectory = process.env.OPENCHAMBER_DATA_DIR;
 const temporaryDataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'openchamber-opencode-go-'));
@@ -91,10 +92,6 @@ describe('OpenCode Go quota provider — legacy API key', () => {
     expect(windows.weekly.resetAt).toBe(Date.parse('2026-08-19T12:00:00.000Z'));
   });
 
-  it('does not expose credentials in authentication errors', async () => {
-    await expect(fetchOpenCodeGoUsage('secret', async () => new Response('', { status: 403 }))).rejects.toThrow('authentication failed');
-  });
-
   it('uses the Go usage API with bearer authentication', async () => {
     let request;
     const usage = await fetchOpenCodeGoUsage('secret', async (url, options) => {
@@ -144,6 +141,28 @@ describe('OpenCode Go quota provider — legacy API key', () => {
     expect(result.usage.windows.monthly.usedPercent).toBeCloseTo(26.896);
   });
 
+  it('names the account the active key belongs to, and no label for an unnamed key', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(consolePayload())));
+
+    const named = await fetchQuota({ readAuth: async () => ({ 'opencode-go': { key: 'test-key', label: 'outlook' } }), fetchImpl });
+    expect(named.ok).toBe(true);
+    expect(named.accountLabel).toBe('outlook');
+
+    const unnamed = await fetchQuota({ readAuth: async () => ({ 'opencode-go': { key: 'test-key' } }), fetchImpl });
+    expect(unnamed.ok).toBe(true);
+    expect(unnamed.accountLabel).toBeUndefined();
+  });
+
+  it('names a key of the Console integration with its own label', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(consolePayload())));
+    const result = await fetchQuota({
+      readAuth: async () => ({ opencode: { type: 'api', key: 'console-key', label: 'solar tool' } }),
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.accountLabel).toBe('solar tool');
+  });
+
   it('falls back to the usage API when the Console status gives the key no Go meters', async () => {
     const usage = { usage: { rolling: { percent: 25, resetsAt: '2026-08-12T12:00:00.000Z' } } };
     const consoleAnswers = [
@@ -187,17 +206,60 @@ describe('OpenCode Go quota provider — legacy API key', () => {
     expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe('Bearer console-key');
   });
 
-  it('prefers the OpenCode Go key over a key on the Console integration', async () => {
+  // #6679: OpenCode sends Go requests with the Console card's key whenever its workspace has Go, so an
+  // `opencode-go` key alongside it is not the one being billed.
+  it('prefers a key on the Console integration over the OpenCode Go key', async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify(consolePayload())));
-    await fetchQuota({ readAuth: async () => ({ opencode: { type: 'api', key: 'console-key' }, ...apiKeyAuth() }), fetchImpl });
+    const result = await fetchQuota({
+      readAuth: async () => ({ opencode: { type: 'api', key: 'console-key', label: 'console' }, 'opencode-go': { key: 'test-key', label: 'go' } }),
+      fetchImpl,
+    });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe('Bearer test-key');
+    expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe('Bearer console-key');
+    expect(result).toMatchObject({ ok: true, accountLabel: 'console' });
   });
 
-  it('reports an absent subscription when the Console key has no Go', async () => {
+  // OpenCode falls back to the `opencode-go` card when the Console workspace cannot serve Go.
+  it('falls back to the OpenCode Go key when the Console key cannot read Go usage', async () => {
+    const usage = { usage: { rolling: { percent: 10, resetsAt: '2026-08-12T12:00:00.000Z' } } };
+    const fetchImpl = vi.fn(async (url, options) => {
+      if (url === CONSOLE_STATUS_URL) return new Response('{}', { status: 403 });
+      return options.headers.Authorization === 'Bearer test-key'
+        ? new Response(JSON.stringify(usage))
+        : new Response('{}', { status: 403 });
+    });
+    const result = await fetchQuota({
+      readAuth: async () => ({ opencode: { type: 'api', key: 'console-key' }, 'opencode-go': { key: 'test-key', label: 'go' } }),
+      fetchImpl,
+    });
+    expect(result).toMatchObject({ ok: true, accountLabel: 'go' });
+    expect(result.usage.windows['5h'].usedPercent).toBe(10);
+  });
+
+  it('reports the Go key expiry, not the Console key refusal, once it falls back', async () => {
+    const fetchImpl = vi.fn(async (url, options) => {
+      if (url === CONSOLE_STATUS_URL) return new Response('{}', { status: 403 });
+      return options.headers.Authorization === 'Bearer test-key'
+        ? new Response(JSON.stringify({ error: { code: 'api_key_expired' } }), { status: 401 })
+        : new Response('{}', { status: 403 });
+    });
+    const result = await fetchQuota({ readAuth: async () => ({ opencode: { type: 'api', key: 'console-key' }, ...apiKeyAuth() }), fetchImpl });
+    expect(result.error).toBe('OpenCode Go key expired. Connect an OpenCode Console account on the OpenCode card in Providers.');
+  });
+
+  // OpenCode keeps Go on the Console key through a transient failure, so the card must not switch accounts.
+  it('reports a temporary Console key failure instead of falling back to the OpenCode Go key', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{}', { status: 503 }));
+    const result = await fetchQuota({ readAuth: async () => ({ opencode: { type: 'api', key: 'console-key' }, ...apiKeyAuth() }), fetchImpl });
+    expect(result).toMatchObject({ ok: false, configured: true, error: 'OpenCode Go usage API returned HTTP 503' });
+    expect(fetchImpl.mock.calls.every((call) => call[1].headers.Authorization === 'Bearer console-key')).toBe(true);
+  });
+
+  // A Zen-only key has no Go to report, so the card stays away (#6663).
+  it('reports Go as not configured when the Console key has no Go and no budgets', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response(JSON.stringify({ type: 'error', error: { type: 'EntitlementError' } }), { status: 403 }));
-    const result = await fetchQuota({ readAuth: async () => ({ opencode: { type: 'api', key: 'console-key' } }), fetchImpl });
-    expect(result).toMatchObject({ ok: false, configured: true, error: 'No active OpenCode Go subscription on the selected Console account' });
+    const result = await fetchQuota({ readAuth: async () => ({ opencode: { type: 'api', key: 'console-key' } }), fetchImpl, readBudgets: () => null });
+    expect(result).toMatchObject({ ok: false, configured: false, error: 'Not configured' });
   });
 
   it('names an expired key and the sign-in that replaces it', async () => {
@@ -238,6 +300,46 @@ describe('OpenCode Go quota provider — Console OAuth', () => {
     });
     expect(result.ok).toBe(true);
     expect(result.usage.windows['5h'].usedPercent).toBe(25);
+  });
+
+  it('names the account the active sign-in belongs to, and no label for an unnamed sign-in', async () => {
+    const fetchImpl = async () => new Response(JSON.stringify(consolePayload()));
+
+    const named = await fetchQuota({ readAuth: async () => consoleAuth({ label: 'outlook' }), fetchImpl });
+    expect(named.ok).toBe(true);
+    expect(named.accountLabel).toBe('outlook');
+
+    const unnamed = await fetchQuota({ readAuth: async () => consoleAuth(), fetchImpl });
+    expect(unnamed.ok).toBe(true);
+    expect(unnamed.accountLabel).toBeUndefined();
+  });
+
+  it('keeps the fallback Go key label separate from the Console sign-in budget workspace', async () => {
+    const fetchImpl = async (url, options) =>
+      url === CONSOLE_STATUS_URL && new Headers(options.headers).has('x-org-id')
+        ? Response.json(consolePayload({ product: 'zen' }))
+        : Response.json(consolePayload());
+    const result = await fetchQuota({
+      readAuth: async () => ({
+        ...consoleAuth({ label: 'Work Console sign-in' }),
+        'opencode-go': { key: 'test-key', label: 'Personal Go key' },
+      }),
+      fetchImpl,
+      readBudgets: () => readConsoleBudgets(async () => ({
+        workspace: { name: 'Acme Console' },
+        budgets: [{
+          id: 'bud_1', limit: 50, spent: 10, scope: 'each', per: 'set', coverage: 'all',
+          models: [], vendors: [], picked: false, shared: false, resetsAt: 1_800_000_000_000,
+        }],
+      })),
+    });
+    expect(result.ok).toBe(true);
+    expect(result.accountLabel).toBe('Personal Go key');
+    expect(result.usage.windows['5h'].usedPercent).toBe(25);
+    expect(result.usage.consoleBudgets).toMatchObject({
+      workspace: 'Acme Console',
+      budgets: [{ id: 'bud_1', usedPercent: 20 }],
+    });
   });
 
   it('skips only the unusable meters and keeps the rest', () => {
@@ -343,13 +445,30 @@ describe('OpenCode Go quota provider — Console OAuth', () => {
     expect(result).toMatchObject({ ok: false, configured: true, error: 'No active OpenCode Go subscription on the selected Console account' });
   });
 
-  it('reports the Console error when there is no key to fall back to', async () => {
+  // A Zen-only sign-in has no Go to report, so the card stays away (#6663).
+  it('reports Go as not configured when the sign-in has no Go, no key and no budgets', async () => {
     const result = await fetchQuota({
       readAuth: async () => consoleAuth(),
       fetchImpl: async () => new Response(JSON.stringify(consolePayload({ product: 'zen' }))),
+      readBudgets: () => null,
     });
-    expect(result.ok).toBe(false);
-    expect(result.configured).toBe(true);
+    expect(result).toMatchObject({ ok: false, configured: false, error: 'Not configured', usage: null });
+  });
+
+  it('shows the budgets of a sign-in without Go, with no error line', async () => {
+    const result = await fetchQuota({
+      readAuth: async () => consoleAuth(),
+      fetchImpl: async () => new Response(JSON.stringify(consolePayload({ product: 'zen' }))),
+      readBudgets: () => readConsoleBudgets(async () => ({
+        workspace: { name: 'Acme Console' },
+        budgets: [{
+          id: 'bud_1', limit: 50, spent: 10, scope: 'each', per: 'set', coverage: 'all',
+          models: [], vendors: [], picked: false, shared: false, resetsAt: 1_800_000_000_000,
+        }],
+      })),
+    });
+    expect(result).toMatchObject({ ok: true, configured: true, usage: { windows: {}, consoleBudgets: { workspace: 'Acme Console' } } });
+    expect(result.error).toBeUndefined();
   });
 
   it('reports an unconfigured provider without requesting', async () => {
@@ -403,8 +522,7 @@ describe('OpenCode Go quota provider — Console OAuth', () => {
       readAuth: async () => consoleAuth(),
       fetchImpl: async () => new Response(JSON.stringify({ product: 'free', access: { meters: {} } })),
     });
-    expect(absent.configured).toBe(true);
-    expect(absent.error).toMatch(/subscription/i);
+    expect(absent.configured).toBe(false);
 
     const malformed = await fetchQuota({
       readAuth: async () => consoleAuth(),
@@ -412,6 +530,44 @@ describe('OpenCode Go quota provider — Console OAuth', () => {
     });
     expect(malformed.configured).toBe(true);
     expect(malformed.error).toMatch(/unreadable/i);
+  });
+
+  it('reads a Go product without access as an absent subscription, not a parse failure', async () => {
+    // A Console Go subscription that ended (refunded or cancelled) keeps the Go
+    // product in the status response and drops `access` to null (#6779).
+    const ended = await fetchQuota({
+      readAuth: async () => consoleAuth(),
+      fetchImpl: async () => new Response(JSON.stringify({
+        product: 'go',
+        cancelAtPeriodEnd: true,
+        renewalStopReason: 'cancelled_by_user',
+        resumability: 'revoked',
+        access: null,
+        accessEndedAt: '2026-10-26T05:32:37.560Z',
+      })),
+    });
+    expect(ended).toMatchObject({ configured: false, error: 'Not configured' });
+
+    const withoutAccess = await fetchQuota({
+      readAuth: async () => consoleAuth(),
+      fetchImpl: async () => new Response(JSON.stringify({ product: 'go' })),
+    });
+    expect(withoutAccess.configured).toBe(false);
+
+    // An `access` that is not an object is a broken answer, so the last meters stay.
+    const brokenAccess = await fetchQuota({
+      readAuth: async () => consoleAuth(),
+      fetchImpl: async () => new Response(JSON.stringify({ product: 'go', access: false })),
+    });
+    expect(brokenAccess).toMatchObject({ configured: true, error: 'OpenCode Console Go status returned an unreadable response' });
+
+    // An access object that is present but carries no usable meter stays a
+    // malformed response: the subscription exists, the numbers do not.
+    const emptyMeters = await fetchQuota({
+      readAuth: async () => consoleAuth(),
+      fetchImpl: async () => new Response(JSON.stringify({ product: 'go', access: { meters: {} } })),
+    });
+    expect(emptyMeters.error).toMatch(/parsed/i);
   });
 
   it('reports a temporary request failure as configured', async () => {

@@ -7,7 +7,7 @@ import { Icon } from "@/components/icon/Icon";
 import { shortcutRegistry } from "@/lib/shortcuts";
 import { handleDropdownNavigationKey } from "./dropdown-navigation";
 import { useMenuWindowDismiss } from "./menu-window-dismiss";
-import { dropdownMenuItemClass, dropdownMenuPopupClass, dropdownMenuSeparatorClass, dropdownMenuSubTriggerClass } from "./dropdown-menu.styles";
+import { dropdownMenuItemClass, dropdownMenuPopupClass, dropdownMenuScrollClass, dropdownMenuSeparatorClass, dropdownMenuSubTriggerClass } from "./dropdown-menu.styles";
 import { GlassRedrawGuard } from "./glass-redraw-guard"
 import { PopupOverlayScrollbar } from "./AttachedOverlayScrollbar"
 
@@ -40,7 +40,6 @@ function renderFromAsChild(asChild: boolean | undefined, children: React.ReactNo
   return { children };
 }
 
-// The wrapper owns `actionsRef` to close the menu on window blur.
 type DropdownMenuProps = Omit<React.ComponentProps<typeof BaseMenu.Root>, "actionsRef"> & {
   disableGlobalShortcuts?: boolean;
 };
@@ -75,8 +74,7 @@ function DropdownMenu({
   }, [isOpen]);
 
   const handleOpenChange: NonNullable<React.ComponentProps<typeof BaseMenu.Root>['onOpenChange']> = (nextOpen, eventDetails) => {
-    // Base UI treats a state-driven opening as hover-dismissible because it has
-    // no opening DOM event. Filtering can move the popup off a stationary mouse.
+    // external: https://base-ui.com/react/components/menu Controlled openings lack an opening DOM event, so hover dismissal must follow the opening reason.
     if (!nextOpen && eventDetails.reason === 'trigger-hover' && !openedOnHoverRef.current) {
       eventDetails.cancel();
       return;
@@ -169,12 +167,8 @@ function DropdownMenuContent({
 }: ContentProps) {
   const portalContext = React.useContext(DropdownPortalContext);
   void onCloseAutoFocus
-  // Content that changes while the menu is open (a filtered picker list,
-  // items that arrive late) eases the popup into its new height.
   const morphHeight = useHeightMorphRef();
   const [popup, setPopup] = React.useState<HTMLDivElement | null>(null);
-  // Returns its cleanup (React 19), so a caller's ref keeps its own: a
-  // cleanup it returned runs, else it gets null as before.
   const setPopupRef = React.useCallback((node: HTMLDivElement | null) => {
     morphHeight(node);
     setPopup(node);
@@ -220,7 +214,7 @@ function DropdownMenuContent({
           }}
           className={cn(
             dropdownMenuPopupClass,
-            "overlay-scrollbar-target",
+            dropdownMenuScrollClass,
             className
           )}
           {...props}
@@ -229,8 +223,6 @@ function DropdownMenuContent({
           {children}
           <GlassRedrawGuard />
         </BaseMenu.Popup>
-        {/* A menu scrolls only where its caller gave it overflow; the thumb
-            shows only then. */}
         <PopupOverlayScrollbar scroller={popup} />
       </BaseMenu.Positioner>
     </BaseMenu.Portal>
@@ -299,6 +291,30 @@ function DropdownMenuRadioItem({
       </span>
       {children}
     </BaseMenu.RadioItem>
+  )
+}
+
+function DropdownMenuCheckboxItem({
+  className,
+  children,
+  ...props
+}: React.ComponentProps<typeof BaseMenu.CheckboxItem>) {
+  return (
+    <BaseMenu.CheckboxItem
+      data-slot="dropdown-menu-checkbox-item"
+      className={cn(
+        "data-[highlighted]:bg-interactive-hover hover:bg-interactive-hover relative flex cursor-pointer items-start gap-2 rounded-lg py-1 ps-2 pe-8 typography-ui-label outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        className
+      )}
+      {...props}
+    >
+      <span className="pointer-events-none absolute inset-e-2 flex size-3.5 items-center justify-center text-foreground">
+        <BaseMenu.CheckboxItemIndicator>
+          <Icon name="check" className="size-3" />
+        </BaseMenu.CheckboxItemIndicator>
+      </span>
+      {children}
+    </BaseMenu.CheckboxItem>
   )
 }
 
@@ -395,7 +411,7 @@ function DropdownMenuSubContent({
           }}
           className={cn(
             dropdownMenuPopupClass,
-            "overlay-scrollbar-target",
+            dropdownMenuScrollClass,
             className
           )}
           {...props}
@@ -418,6 +434,7 @@ export {
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuCheckboxItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubTrigger,

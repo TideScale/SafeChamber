@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { directoryReachability, directoryUnreachableError } from '../directory-reachability/index.js';
 import { completeWorktreeCheckoutHydration, getWorktreeBootstrapGateStatus, getWorktreeBootstrapStatus } from './service.js';
 import { createWorktreeBootstrapStore } from './worktree-bootstrap-storage.js';
 
@@ -26,6 +27,169 @@ afterEach(async () => {
 });
 
 describe('worktree bootstrap storage', () => {
+  it('holds other folders at most one short wait behind one that does not answer, and reads it once it does', { timeout: 15_000 }, async () => {
+    const directory = await temporaryDirectory('worktree-bootstrap-offline-');
+    const offline = path.join(directory, 'nas');
+    const local = path.join(directory, 'local');
+    await fs.mkdir(offline);
+    await fs.mkdir(local);
+    const filePath = path.join(directory, 'bootstrap.json');
+    const failure = await createWorktreeBootstrapStore({ filePath }).write(offline, {
+      status: 'failed', phase: 'directory-created', error: 'Failed', errorCode: 'UNKNOWN', updatedAt: 1,
+    });
+    const waits = (target) => path.basename(String(target)) === 'nas';
+    const fsImpl = { ...fs, realpath: (target) => (waits(target) ? new Promise(() => {}) : fs.realpath(target)) };
+    const store = createWorktreeBootstrapStore({ filePath, fsImpl });
+    const original = directoryReachability.assertReachable;
+    const spy = vi.spyOn(directoryReachability, 'assertReachable').mockImplementation(async (target) => {
+      if (waits(target)) throw directoryUnreachableError(target);
+      return original(target);
+    });
+    try {
+      await getWorktreeBootstrapGateStatus(offline, { bootstrapStore: store });
+      const written = { status: 'ready', phase: 'setup-ready', error: null, updatedAt: 2 };
+      await expect(store.write(local, written)).resolves.toMatchObject(written);
+      spy.mockRestore();
+      const startedAt = Date.now();
+      const stalled = [1, 2, 3].map(() => expect(store.read(offline)).rejects.toMatchObject({ code: 'DIRECTORY_UNREACHABLE' }));
+      await expect(store.write(local, written)).resolves.toMatchObject(written);
+      expect(Date.now() - startedAt).toBeLessThan(5000);
+      await Promise.all(stalled);
+    } finally {
+      spy.mockRestore();
+    }
+    await expect(getWorktreeBootstrapGateStatus(offline, { bootstrapStore: createWorktreeBootstrapStore({ filePath }) }))
+      .resolves.toMatchObject(failure);
+  });
+
+  it('forgets a failed checkout after its directory disappears, including the cached gate state', async () => {
+    const directory = await temporaryDirectory('worktree-bootstrap-orphan-');
+    const checkout = path.join(directory, 'checkout');
+    await fs.mkdir(checkout);
+    const store = createWorktreeBootstrapStore({ filePath: path.join(directory, 'bootstrap.json') });
+    const failure = await store.write(checkout, {
+      status: 'failed', phase: 'directory-created', error: 'Failed', errorCode: 'UNKNOWN', updatedAt: 1,
+    });
+    await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: store })).resolves.toEqual(failure);
+    await fs.rmdir(checkout);
+
+    await Promise.all([1, 2, 3].map(() => getWorktreeBootstrapStatus(checkout, { bootstrapStore: store })));
+    await expect(getWorktreeBootstrapStatus(checkout, { bootstrapStore: store }))
+      .resolves.toMatchObject({ status: 'ready', error: null });
+    await expect(store.read(checkout)).resolves.toBeNull();
+    await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: store }))
+      .resolves.toMatchObject({ status: 'ready', error: null });
+  });
+
+  it('forgets a cached failure after another store prunes the missing checkout', async () => {
+    const directory = await temporaryDirectory('worktree-bootstrap-external-prune-');
+    const checkout = path.join(directory, 'checkout');
+    await fs.mkdir(checkout);
+    const filePath = path.join(directory, 'bootstrap.json');
+    const first = createWorktreeBootstrapStore({ filePath });
+    const second = createWorktreeBootstrapStore({ filePath });
+    const failure = await first.write(checkout, {
+      status: 'failed', phase: 'directory-created', error: 'Failed', errorCode: 'UNKNOWN', updatedAt: 1,
+    });
+    await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: first })).resolves.toEqual(failure);
+    await fs.rmdir(checkout);
+    await expect(second.remove(checkout, { ifMissingFailed: true })).resolves.toBe(true);
+
+    await expect(getWorktreeBootstrapStatus(checkout, { bootstrapStore: first }))
+      .resolves.toMatchObject({ status: 'ready', error: null });
+    await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: first }))
+      .resolves.toMatchObject({ status: 'ready', error: null });
+  });
+
+  it('opens the gate for a cached failure once its directory is deleted', async () => {
+    const directory = await temporaryDirectory('worktree-bootstrap-gate-orphan-');
+    const checkout = path.join(directory, 'checkout');
+    await fs.mkdir(checkout);
+    const store = createWorktreeBootstrapStore({ filePath: path.join(directory, 'bootstrap.json') });
+    const failure = await store.write(checkout, {
+      status: 'failed', phase: 'directory-created', error: 'Failed', errorCode: 'UNKNOWN', updatedAt: 1,
+    });
+    await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: store })).resolves.toEqual(failure);
+
+    await fs.rmdir(checkout);
+
+    await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: store }))
+      .resolves.toMatchObject({ status: 'ready', error: null });
+    await expect(store.read(checkout)).resolves.toBeNull();
+  });
+
+  it('keeps failing a cached failure whose directory still exists', async () => {
+    const directory = await temporaryDirectory('worktree-bootstrap-gate-present-');
+    const checkout = path.join(directory, 'checkout');
+    await fs.mkdir(checkout);
+    const store = createWorktreeBootstrapStore({ filePath: path.join(directory, 'bootstrap.json') });
+    const failure = await store.write(checkout, {
+      status: 'failed', phase: 'directory-created', error: 'Failed', errorCode: 'UNKNOWN', updatedAt: 1,
+    });
+    await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: store })).resolves.toEqual(failure);
+    await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: store })).resolves.toEqual(failure);
+
+    await expect(store.read(checkout)).resolves.toEqual(failure);
+  });
+
+  it('forgets a removed failed checkout on the first gated request after restart', async () => {
+    const directory = await temporaryDirectory('worktree-bootstrap-orphan-restart-');
+    const checkout = path.join(directory, 'checkout');
+    const filePath = path.join(directory, 'bootstrap.json');
+    const store = createWorktreeBootstrapStore({ filePath, maxRecords: 1 });
+    await store.write(checkout, {
+      status: 'failed', phase: 'directory-created', error: 'Failed', errorCode: 'UNKNOWN', updatedAt: 1,
+    });
+
+    await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: createWorktreeBootstrapStore({ filePath }) }))
+      .resolves.toMatchObject({ status: 'ready', error: null });
+    await expect(store.read(checkout)).resolves.toBeNull();
+    await expect(store.write(path.join(directory, 'next'), {
+      status: 'pending', phase: 'directory-created', error: null, updatedAt: 2,
+    })).resolves.toMatchObject({ status: 'pending' });
+  });
+
+  it('retains failures when the filesystem cannot confirm the checkout is gone', async () => {
+    const directory = await temporaryDirectory('worktree-bootstrap-unreadable-checkout-');
+    const checkout = path.join(directory, 'checkout');
+    const filePath = path.join(directory, 'bootstrap.json');
+    const store = createWorktreeBootstrapStore({ filePath });
+    const failure = await store.write(checkout, {
+      status: 'failed', phase: 'directory-created', error: 'Failed', errorCode: 'UNKNOWN', updatedAt: 1,
+    });
+    const denied = createWorktreeBootstrapStore({ filePath, fsImpl: {
+      ...fs, lstat: async (target, options) => {
+        if (target.toLowerCase() === checkout.toLowerCase()) throw Object.assign(new Error('Denied'), { code: 'EACCES' });
+        return fs.lstat(target, options);
+      },
+    } });
+
+    await expect(denied.remove(checkout, { ifMissingFailed: true })).rejects.toMatchObject({ code: 'EACCES' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(getWorktreeBootstrapGateStatus(checkout, { bootstrapStore: denied })).resolves.toEqual(failure);
+    } finally {
+      warn.mockRestore();
+    }
+    await expect(store.read(checkout)).resolves.toEqual(failure);
+  });
+
+  it('does not remove a newer pending record when pruning an old failure', async () => {
+    const directory = await temporaryDirectory('worktree-bootstrap-orphan-race-');
+    const checkout = path.join(directory, 'checkout');
+    const filePath = path.join(directory, 'bootstrap.json');
+    const first = createWorktreeBootstrapStore({ filePath });
+    const second = createWorktreeBootstrapStore({ filePath });
+    await first.write(checkout, {
+      status: 'failed', phase: 'directory-created', error: 'Failed', errorCode: 'UNKNOWN', updatedAt: 1,
+    });
+    const pending = { status: 'pending', phase: 'directory-created', error: null, updatedAt: 2 };
+    await second.write(checkout, pending);
+
+    await expect(first.remove(checkout, { ifMissingFailed: true })).resolves.toBe(false);
+    await expect(second.read(checkout)).resolves.toEqual(pending);
+  });
+
   it('persists status by directory fingerprint without writing the directory', async () => {
     const dataDirectory = await temporaryDirectory('worktree-bootstrap-store-');
     const filePath = path.join(dataDirectory, 'bootstrap.json');
@@ -86,6 +250,31 @@ describe('worktree bootstrap storage', () => {
     expect(encoded).not.toContain('git@example.com');
     expect(encoded).not.toContain('token_secret');
     expect(encoded).not.toContain('process output');
+    await expect(createWorktreeBootstrapStore({ filePath }).read(directory)).resolves.toMatchObject({
+      hydration: { submodules: [{ path: 'vendor/module', error: { message: 'Worktree checkout hydration failed' } }] },
+    });
+  });
+
+  it('stores a hydration failure whose endpoint path has percent-encoded spaces', async () => {
+    const dataDirectory = await temporaryDirectory('worktree-bootstrap-space-endpoint-');
+    const store = createWorktreeBootstrapStore({ filePath: path.join(dataDirectory, 'bootstrap.json') });
+    const displayUrl = 'https://dev.azure.com/org/CRM%202.0/_git/CRM%20Module';
+    await store.write(path.join(dataDirectory, 'azure'), {
+      status: 'failed', phase: 'directory-created', error: 'Hydration failed',
+      errorCode: 'AUTHENTICATION_REQUIRED', updatedAt: 1,
+      hydration: {
+        status: 'authorization-required',
+        submodules: [{
+          path: 'vendor/module', status: 'authorization-required',
+          endpoint: { displayUrl, fingerprint: 'module_fingerprint' },
+          error: { code: 'AUTHENTICATION_REQUIRED', message: 'Grant required' },
+        }],
+        lfs: [],
+      },
+    });
+    await expect(store.read(path.join(dataDirectory, 'azure'))).resolves.toMatchObject({
+      hydration: { submodules: [{ endpoint: { displayUrl } }] },
+    });
   });
 
   it('round-trips a checkout with too many files to inspect with its own public message', async () => {
@@ -128,7 +317,7 @@ describe('worktree bootstrap storage', () => {
     expect(result).toMatchObject({
       status: 'failed',
       phase: 'git-ready',
-      errorCode: 'UNKNOWN',
+      errorCode: 'OUTCOME_UNKNOWN',
       error: expect.stringContaining('repair'),
     });
     await expect(store.read(worktree)).resolves.toEqual(result);
@@ -161,6 +350,7 @@ describe('worktree bootstrap storage', () => {
     const dataDirectory = await temporaryDirectory('worktree-bootstrap-gate-');
     const broken = path.join(dataDirectory, 'broken');
     const healthy = path.join(dataDirectory, 'healthy');
+    await fs.mkdir(broken);
     const filePath = path.join(dataDirectory, 'bootstrap.json');
     // Written by the previous run: this process holds nothing in memory for it.
     await createWorktreeBootstrapStore({ filePath }).write(broken, {

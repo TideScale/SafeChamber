@@ -4,6 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRemoteClientAuthRuntime } from './remote-clients.js';
+import { consumeRelayProof, relayProofHeaders } from '../relay/provenance.js';
+import { issueDesktopLocalClientToken } from './desktop-local-token.js';
+
+// What the server does with every request before any handler sees it.
+const received = (headers) => {
+  const req = { headers };
+  consumeRelayProof(req);
+  return req;
+};
 
 const createRuntime = async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'openchamber-remote-clients-test-'));
@@ -120,8 +129,9 @@ describe('remote client auth runtime', () => {
       expect(created.client.usesRelay).toBe(false);
       expect(await runtime.hasActiveRelayClients()).toBe(false);
 
-      // A tunneled request is the authoritative proof the device uses the relay.
-      const relayReq = { headers: { 'x-openchamber-relay-connection': 'conn-1' } };
+      // A request the relay dispatcher stamped is the authoritative proof the
+      // device uses the relay.
+      const relayReq = received({ 'x-openchamber-relay-connection': 'conn-1', ...relayProofHeaders() });
       const authenticated = await runtime.authenticateBearerToken(created.token, relayReq);
       expect(authenticated?.ok).toBe(true);
       expect(authenticated?.client.usesRelay).toBe(true);
@@ -133,6 +143,37 @@ describe('remote client auth runtime', () => {
       expect(listed[0].usesRelay).toBe(true);
       expect(listed[0].lastTransport).toBe('direct');
       expect(await runtime.hasActiveRelayClients()).toBe(true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a direct-only device direct when it sends the relay headers itself', async () => {
+    const { dir, runtime } = await createRuntime();
+    try {
+      const created = await runtime.createClient({ label: 'Phone', localOnly: true });
+      // The LAN case and the same-host proxy case look the same to the server:
+      // client-chosen headers, whichever address the connection comes from.
+      const forgedRequests = [
+        { headers: { 'x-openchamber-relay-connection': 'forged' } },
+        { headers: { 'x-openchamber-relay-connection': 'forged', 'x-openchamber-relay-proof': 'guess' } },
+        { headers: { 'x-openchamber-relay-connection': 'forged', 'x-openchamber-relay-proof': '' } },
+      ];
+
+      for (const forged of forgedRequests) {
+        const authenticated = await runtime.authenticateBearerToken(created.token, received(forged.headers));
+        expect(authenticated?.ok).toBe(true);
+        expect(authenticated?.client.lastTransport).toBe('direct');
+        expect(authenticated?.client.usesRelay).toBe(false);
+      }
+      const listed = await runtime.listClients();
+      expect(listed[0].localOnly).toBe(true);
+      expect(await runtime.hasActiveRelayClients()).toBe(false);
+
+      const relayed = await runtime.authenticateBearerToken(created.token, received(relayProofHeaders()));
+      expect(relayed?.client.lastTransport).toBe('relay');
+      expect(relayed?.client.usesRelay).toBe(true);
+      expect((await runtime.listClients())[0].localOnly).toBe(false);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -168,6 +209,41 @@ describe('remote client auth runtime', () => {
       const clients = await runtime.listClients();
       expect(clients).toHaveLength(1);
       expect(typeof clients[0].revokedAt).toBe('string');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the desktop window token', () => {
+  const fromPeer = (remoteAddress, headers = {}) => {
+    const req = { headers, socket: { remoteAddress } };
+    consumeRelayProof(req);
+    return req;
+  };
+
+  it('lets the desktop window in on loopback without a stored device', async () => {
+    const { dir, runtime } = await createRuntime();
+    try {
+      const token = issueDesktopLocalClientToken();
+      const result = await runtime.authenticateBearerToken(token, fromPeer('127.0.0.1'));
+      expect(result).toMatchObject({ ok: true, clientId: 'desktop-local', client: { id: 'desktop-local', clientKind: 'desktop-local', revokedAt: null } });
+      expect((await runtime.authenticateBearerToken(token, fromPeer('::ffff:127.0.0.1'))).ok).toBe(true);
+      expect(await runtime.listClients()).toEqual([]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses the token from another machine, through the relay, after a newer one, or without a request', async () => {
+    const { dir, runtime } = await createRuntime();
+    try {
+      const token = issueDesktopLocalClientToken();
+      expect(await runtime.authenticateBearerToken(token, fromPeer('192.168.1.20'))).toBeNull();
+      expect(await runtime.authenticateBearerToken(token, fromPeer('127.0.0.1', relayProofHeaders()))).toBeNull();
+      expect(await runtime.authenticateBearerToken(token)).toBeNull();
+      issueDesktopLocalClientToken();
+      expect(await runtime.authenticateBearerToken(token, fromPeer('127.0.0.1'))).toBeNull();
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

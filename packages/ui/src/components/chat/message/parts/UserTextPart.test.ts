@@ -1,4 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import type { Root, RootContent } from 'mdast';
+import remarkParse from 'remark-parse';
+import { defaultRemarkPlugins } from 'streamdown';
+import { unified } from 'unified';
 
 import { buildSkillHref } from '@/lib/messages/inlineMessageLinks';
 import type { Part } from '@/lib/opencode/model';
@@ -84,6 +88,14 @@ describe('prepareUserMarkdownContent', () => {
         expect(content).toContain('hello  \n[/skill-name]');
     });
 
+    test('links a skill an MCP server serves, named <server>:<skill>', () => {
+        const content = prepareUserMarkdownContent({ textContent: 'use $docs:pdf.', skillNames: new Set(['docs:pdf']) });
+
+        expect(content).toContain('[/docs:pdf](#openchamber-skill:docs%3Apdf)');
+        expect(prepareUserMarkdownContent({ textContent: 'ship $deploy:prod', skillNames: new Set(['deploy']) }))
+            .toBe('ship [/deploy](#openchamber-skill:deploy)⁠:prod');
+    });
+
     test('turns citations of the message attachments into attachment links', () => {
         const content = prepareUserMarkdownContent({
             textContent: 'Look at [OpenChamber_2026@2x.png] and [notes], see [docs](https://example.com)',
@@ -142,5 +154,87 @@ describe('prepareUserMarkdownContent', () => {
             sessionMentions: { chips: sessionMentionChipsOf(parts), origins: [] },
         });
         expect(content).toBe('see [A](<openchamber://session/ses_a>)\u2060, then [A](<openchamber://session/ses_a>) next');
+    });
+
+    test('doubles backslashes before ASCII punctuation so the markdown renderer keeps them literal', () => {
+        // User types a Windows path; `\.` must render as `\.`, not `.`.
+        const content = prepareUserMarkdownContent({
+            textContent: 'C:\\Users\\myuser\\.unsloth',
+            skillNames: new Set(),
+        });
+        expect(content).toBe('C:\\Users\\myuser\\\\.unsloth');
+    });
+
+    test('leaves backslashes before letters untouched', () => {
+        const content = prepareUserMarkdownContent({
+            textContent: 'C:\\Users\\myuser\\.unsloth',
+            skillNames: new Set(),
+        });
+        expect(content).toContain('\\U');
+        expect(content).toContain('\\m');
+        expect(content).toContain('\\\\.');
+    });
+
+    test('doubles a backslash before punctuation mid-text', () => {
+        const content = prepareUserMarkdownContent({
+            textContent: 'a\\.b',
+            skillNames: new Set(),
+        });
+        expect(content).toBe('a\\\\.b');
+    });
+
+    test('does not double backslashes inside fenced code blocks', () => {
+        const content = prepareUserMarkdownContent({
+            textContent: '```\nC:\\Users\\.unsloth\n```',
+            skillNames: new Set(),
+        });
+        expect(content).toContain('C:\\Users\\.unsloth');
+    });
+
+    test('does not double backslashes inside inline code spans', () => {
+        const textContent = 'see `C:\\a\\.b` path';
+        expect(prepareUserMarkdownContent({ textContent, skillNames: new Set() })).toBe(textContent);
+    });
+
+    test('leaves intentional Markdown escapes, math, and emoji escapes alone', () => {
+        const prepare = (textContent: string) => prepareUserMarkdownContent({ textContent, skillNames: new Set() });
+
+        expect(prepare('\\*not emphasis\\*')).toBe('\\*not emphasis\\*');
+        expect(prepare('Area \\(\\pi r^2\\)')).toBe('Area \\(\\pi r^2\\)');
+        expect(prepare('$$x+y$$ and \\[x\\]')).toBe('$$x+y$$ and \\[x\\]');
+        expect(prepare('\\:tada\\: and \\!now')).toBe('\\:tada\\: and \\!now');
+        expect(prepare('[t \\[Bug\\] m](https://example.test/x)')).toBe('[t \\[Bug\\] m](https://example.test/x)');
+    });
+
+    test('doubles a whole run of backslashes before a dot, and leaves KaTeX spacing alone', () => {
+        expect(prepareUserMarkdownContent({ textContent: 'a\\\\.b', skillNames: new Set() })).toBe('a\\\\\\\\.b');
+        expect(prepareUserMarkdownContent({ textContent: '$$1\\,000$$ and c\\?d', skillNames: new Set() })).toBe('$$1\\,000$$ and c\\\\?d');
+    });
+
+    test('keeps link, image and definition targets as typed while the label stays prose', () => {
+        const targets = (markdown: string): string[] => {
+            const urls: string[] = [];
+            const walk = (node: Root | RootContent): void => {
+                if ('url' in node) urls.push(node.url);
+                if ('children' in node) node.children.forEach(walk);
+            };
+            walk(unified().use(remarkParse).use([defaultRemarkPlugins.gfm]).parse(markdown));
+            return urls;
+        };
+        for (const source of ['[f](https://example.test/a\\.txt)', '[f](./a\\.txt "t\\.")', '[f](./a\\?b)', '<https://example.test/a\\.txt>', 'https://example.test/a\\.txt', '![i](./a\\.png)', '[f]\n\n[f]: ./a\\.txt']) {
+            const prepared = prepareUserMarkdownContent({ textContent: `C:\\a\\.b ${source}`, skillNames: new Set() });
+            expect(targets(prepared)).toEqual(targets(source));
+            expect(prepared.startsWith('C:\\a\\\\.b ')).toBe(true);
+        }
+        expect(prepareUserMarkdownContent({ textContent: '[C:\\a\\.b](./a\\.txt)', skillNames: new Set() })).toBe('[C:\\a\\\\.b](./a\\.txt)');
+    });
+
+    test('leaves the source of math and indented code alone', () => {
+        const prepare = (textContent: string) => prepareUserMarkdownContent({ textContent, skillNames: new Set() });
+
+        expect(prepare('\\(\\text{\\.{z}}\\) at a\\.b')).toBe('\\(\\text{\\.{z}}\\) at a\\\\.b');
+        expect(prepare('$x\\.{z}$ and $$\\.{z}$$')).toBe('$x\\.{z}$ and $$\\.{z}$$');
+        expect(prepare('\\[\n\\.{z}\n\\]')).toBe('\\[  \n\\.{z}  \n\\]');
+        expect(prepare('text\n\n    a\\.b')).toBe('text  \n  \n    a\\.b');
     });
 });

@@ -43,6 +43,24 @@ describe('getVisibleContextRailSurfaces', () => {
     expect(getVisibleContextRailSurfaces({ ...baseOptions, tabs: [{ mode: chat.mode }] }).some((s) => s.id === 'chat')).toBe(true);
   });
 
+  test('shows the shared pages surface while the server holds received pages, with or without a tab', () => {
+    const shown = (options: Partial<Parameters<typeof getVisibleContextRailSurfaces>[0]>) => getVisibleContextRailSurfaces({ ...baseOptions, ...options }).some((s) => s.id === 'pages');
+    expect(shown({})).toBe(false);
+    expect(shown({ receivedPagesShown: true })).toBe(true);
+    expect(shown({ tabs: [{ mode: 'pages', targetPath: 'rp_1' }] })).toBe(true);
+    // A user who hid it keeps it hidden.
+    expect(shown({ receivedPagesShown: true, hiddenSurfaces: ['pages'] })).toBe(false);
+  });
+
+  test('shows the subagents surface while the session has subagents or a tab is open, never on VS Code', () => {
+    const shown = (options: Partial<Parameters<typeof getVisibleContextRailSurfaces>[0]>) => getVisibleContextRailSurfaces({ ...baseOptions, ...options }).some((s) => s.id === 'subagents');
+    expect(shown({})).toBe(false);
+    expect(shown({ subagentsShown: true })).toBe(true);
+    expect(shown({ subagentsShown: true, isVSCode: true })).toBe(false);
+    expect(shown({ tabs: [{ mode: 'subagents' }] })).toBe(true);
+    expect(shown({ subagentsShown: true, hiddenSurfaces: ['subagents'] })).toBe(false);
+  });
+
   test('the browser surface can be opened from the rail with no tab yet', () => {
     const browser = CONTEXT_SURFACES.find((surface) => surface.id === 'browser');
     expect(browser?.availability).toBe('always');
@@ -50,8 +68,8 @@ describe('getVisibleContextRailSurfaces', () => {
   });
 
   test('respects the persisted user rail order inside each group', () => {
-    const surfaces = getVisibleContextRailSurfaces({ ...baseOptions, railOrder: ['diff', 'git', 'context'] });
-    expect(surfaces.slice(0, 2).map((surface) => surface.id)).toEqual(['diff', 'git']);
+    const surfaces = getVisibleContextRailSurfaces({ ...baseOptions, railOrder: ['pr', 'git', 'context'] });
+    expect(surfaces.slice(0, 2).map((surface) => surface.id)).toEqual(['pr', 'git']);
   });
 
   test('keeps each group together, placed where its first surface stands', () => {
@@ -62,7 +80,7 @@ describe('getVisibleContextRailSurfaces', () => {
     });
     expect(surfaces.map((surface) => surface.id)).toEqual([
       'notes',
-      'git', 'pr', 'diff', 'walkthrough',
+      'git', 'pr', 'walkthrough',
       'editor', 'terminal', 'browser',
       'context',
     ]);

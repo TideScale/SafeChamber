@@ -80,6 +80,8 @@ const defaultIdentityIdSchema = z.union([gitIdentityProfileIdSchema, z.literal('
   .nullable()
   .transform((value) => value || null);
 
+const sameJson = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right);
+
 export const useGitIdentitiesStore = create<GitIdentitiesStore>()(
   devtools(
     (set, get) => ({
@@ -99,7 +101,9 @@ export const useGitIdentitiesStore = create<GitIdentitiesStore>()(
         try {
           const profiles = gitIdentityProfilesSchema.parse(await getGitIdentities());
           if (!isRuntimeCurrent(runtime) || loadGeneration !== profilesLoadGeneration) return false;
-          if (mutationRevision === profilesMutationRevision) set({ profiles, isLoading: false });
+          if (mutationRevision === profilesMutationRevision) {
+            set((state) => (sameJson(state.profiles, profiles) ? { isLoading: false } : { profiles, isLoading: false }));
+          }
           else set({ isLoading: false });
           return true;
         } catch (error) {
@@ -117,21 +121,15 @@ export const useGitIdentitiesStore = create<GitIdentitiesStore>()(
           const raw = await getGlobalGitIdentity();
           const data = raw === null ? null : gitIdentitySummarySchema.parse(raw);
           if (!isRuntimeCurrent(runtime) || loadGeneration !== globalIdentityLoadGeneration) return false;
-          // The System identity is offered whether or not this machine has an
-          // author configured: it is how a person says no override applies
-          // here, and a machine with no author still has to be able to clone.
-          set({
-            globalIdentity: {
-              id: 'global',
-              // The display name is the product's word for it, resolved where
-              // it is rendered; the author's own name is the safe fallback.
-              name: data?.userName ?? '',
-              userName: data?.userName ?? '',
-              userEmail: data?.userEmail ?? '',
-              color: 'info',
-              icon: 'fingerprint',
-            },
-          });
+          const globalIdentity: GitIdentityProfile = {
+            id: 'global',
+            name: data?.userName ?? '',
+            userName: data?.userName ?? '',
+            userEmail: data?.userEmail ?? '',
+            color: 'info',
+            icon: 'fingerprint',
+          };
+          set((state) => (sameJson(state.globalIdentity, globalIdentity) ? {} : { globalIdentity }));
           return true;
         } catch (error) {
           if (!isRuntimeCurrent(runtime) || loadGeneration !== globalIdentityLoadGeneration) return false;
@@ -145,9 +143,6 @@ export const useGitIdentitiesStore = create<GitIdentitiesStore>()(
         const loadGeneration = ++defaultIdentityLoadGeneration;
         const mutationGeneration = defaultIdentityMutationGeneration;
         try {
-          // Shared settings loading owns the runtime API call, the HTTP
-          // fallback, caching and runtime-context invalidation; the generation
-          // guards below still reject a read a newer load or write outran.
           const settings = await loadDesktopSettings();
           if (!isRuntimeCurrent(runtime)) return false;
           const defaultId = defaultIdentityIdSchema.parse(settings?.defaultGitIdentityId ?? null);

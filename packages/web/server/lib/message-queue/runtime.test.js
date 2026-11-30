@@ -39,6 +39,9 @@ const createOpenCode = () => {
     children: {},
     tail: [],
     commands: [],
+    // What `/api/skill` lists; `knownSkillIds` is what a prompt accepts, so the two can disagree.
+    skills: [],
+    knownSkillIds: null,
     sent: [],
     switched: [],
     failNext: null,
@@ -48,6 +51,10 @@ const createOpenCode = () => {
     revert: null,
     // Admitted synthetic ids: as OpenCode, a second admission keeps the first.
     admitted: new Set(),
+    // Commands plugins add once the location's activation finishes, which `/api/model` waits for.
+    commandsAfterActivation: null,
+    // Sees each POST body before the fake answers, so a test can stage the next failure.
+    onPost: null,
   };
   // v2 wraps `/api/*` payloads in `{ location, data }`; a message page is
   // `{ data, cursor }` and lists newest first.
@@ -55,6 +62,7 @@ const createOpenCode = () => {
   const fetchImpl = vi.fn(async (url, init = {}) => {
     const { pathname } = new URL(url);
     const method = init.method ?? 'GET';
+    if (method === 'POST' && init.body) state.onPost?.(pathname, JSON.parse(init.body));
     if (state.failNext && state.failNext.test(pathname)) {
       state.failNext = null;
       return new Response('boom', { status: state.failStatus });
@@ -81,6 +89,15 @@ const createOpenCode = () => {
     }
     if (pathname.endsWith('/message')) return Response.json({ data: state.tail, cursor: {} });
     if (pathname === '/api/command') return wrapped(state.commands);
+    // OpenCode 2.4: a cold location lists no plugins until they activated, and its commands only after that.
+    if (pathname === '/api/plugin') {
+      if (state.commandsAfterActivation && state.commands !== state.commandsAfterActivation) {
+        state.commands = state.commandsAfterActivation;
+        return wrapped([]);
+      }
+      return wrapped([{ source: { type: 'builtin' }, features: {}, state: { status: 'active' } }]);
+    }
+    if (pathname === '/api/skill') return wrapped(state.skills);
     if (method === 'POST' && (pathname.endsWith('/model') || pathname.endsWith('/agent'))) {
       // Kept apart from `sent`: switching the session is not a message.
       state.switched.push({ path: pathname, body: JSON.parse(init.body) });
@@ -88,6 +105,9 @@ const createOpenCode = () => {
     }
     if (method === 'POST' && (pathname.endsWith('/prompt') || pathname.endsWith('/command') || pathname.endsWith('/synthetic'))) {
       const body = JSON.parse(init.body);
+      const known = state.knownSkillIds ?? state.skills.map((skill) => skill.id);
+      const missing = (body.skills ?? []).find((skill) => !known.includes(skill.id));
+      if (missing) return Response.json({ _tag: 'InvalidRequestError', message: `Skill not found: ${missing.id}`, field: 'skills' }, { status: 400 });
       if (pathname.endsWith('/synthetic') && state.admitted.has(body.id)) return wrapped({ id: body.id });
       if (pathname.endsWith('/synthetic')) state.admitted.add(body.id);
       state.sent.push({ path: pathname, body });
@@ -127,17 +147,40 @@ const createRuntime = ({ dataDir = makeDataDir(), openCode = createOpenCode(), k
   if (isDeliveryHeld) options.isDeliveryHeld = isDeliveryHeld;
   if (deliveryHoldReady) options.deliveryHoldReady = deliveryHoldReady;
   const runtime = createMessageQueueRuntime(options);
-  return {
-    runtime,
-    openCode,
-    dataDir,
-    broadcasts,
-    promptSent,
-    // The hub hands server-side subscribers already-translated events.
-    emit: (payload, directory = DIRECTORY) => eventHandler({ payload, directory, translated: () => [payload] }),
-    connect: () => statusHandler({ type: 'connect' }),
+  // The hub hands server-side subscribers already-translated events.
+  const emit = (payload, directory = DIRECTORY) => eventHandler({ payload, directory, translated: () => [payload] });
+  const connect = () => statusHandler({ type: 'connect' });
+
+  // Runs the timers the runtime armed at its 0 ms quiet delay, then waits out
+  // the requests and writes they started, until a pass starts nothing new.
+  const drain = async () => {
+    let calls;
+    do {
+      calls = openCode.fetchImpl.mock.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await runtime.flush();
+    } while (openCode.fetchImpl.mock.calls.length !== calls);
   };
+
+  // Completion barrier for the exactly-once cases: once the queue is empty and
+  // nothing is being sent, replay the triggers that start a send (an idle
+  // status and a reconnect) and wait for that processing. A duplicate then
+  // shows in the exact assertions that follow instead of arriving after them.
+  const replayAfterSend = async (sessionId = SESSION) => {
+    await vi.waitFor(() => expect(runtime.sessionSnapshot(sessionId)).toMatchObject({ items: [], sendingId: null }));
+    await drain();
+    emit({ type: 'session.status', properties: { sessionID: sessionId, status: { type: 'idle' } } });
+    connect();
+    await drain();
+  };
+
+  return { runtime, openCode, dataDir, broadcasts, promptSent, emit, connect, replayAfterSend };
 };
+
+/** Every send POST, landed or not: the fake keeps a repeated synthetic id out of `sent`, so `sent` alone hides a duplicate. */
+const sendPosts = (openCode) => openCode.fetchImpl.mock.calls
+  .filter(([url, init]) => init?.method === 'POST' && /\/(prompt|command|synthetic)$/.test(new URL(url).pathname))
+  .map(([url, init]) => ({ path: new URL(url).pathname, body: JSON.parse(init.body) }));
 
 const settle = async (ms = 30) => {
   await new Promise((resolve) => setTimeout(resolve, ms));
@@ -163,12 +206,13 @@ describe('scheduled task items', () => {
     const results = [];
     const { runtime, openCode } = createRuntime({ onScheduledTaskResult: (task, status) => results.push({ task, status }) });
     await runtime.enqueue(SESSION, DIRECTORY, scheduled());
-    await settle();
-    expect(openCode.state.switched).toEqual([]);
-    expect(openCode.state.sent).toHaveLength(1);
-    expect(openCode.state.sent[0].body).toEqual({ text: 'follow up' });
-    expect(runtime.sessionSnapshot(SESSION).items).toEqual([]);
-    expect(results).toEqual([{ task: { projectId: 'project-1', taskId: 'task-1' }, status: 'sent' }]);
+    await vi.waitFor(() => {
+      expect(openCode.state.switched).toEqual([]);
+      expect(openCode.state.sent).toHaveLength(1);
+      expect(openCode.state.sent[0].body).toEqual({ text: 'follow up' });
+      expect(runtime.sessionSnapshot(SESSION).items).toEqual([]);
+      expect(results).toEqual([{ task: { projectId: 'project-1', taskId: 'task-1' }, status: 'sent' }]);
+    });
     runtime.stop();
     await runtime.flush();
   });
@@ -176,8 +220,7 @@ describe('scheduled task items', () => {
   it('applies explicit selection and keeps the existing directory query', async () => {
     const { runtime, openCode } = createRuntime();
     await runtime.enqueue(SESSION, DIRECTORY, scheduled('project-1', { sendConfig: { providerID: 'openai', modelID: 'chosen', agent: 'plan' } }));
-    await settle();
-    expect(openCode.state.switched.map((entry) => entry.body)).toEqual([{ model: { providerID: 'openai', id: 'chosen' } }, { agent: 'plan' }]);
+    await vi.waitFor(() => expect(openCode.state.switched.map((entry) => entry.body)).toEqual([{ model: { providerID: 'openai', id: 'chosen' } }, { agent: 'plan' }]));
     const promptCall = openCode.fetchImpl.mock.calls.find(([url]) => new URL(url).pathname.endsWith('/prompt'));
     expect(new URL(promptCall[0]).searchParams.get('directory')).toBe(DIRECTORY);
     runtime.stop();
@@ -187,8 +230,7 @@ describe('scheduled task items', () => {
   it('supports an agent override without switching the target model', async () => {
     const { runtime, openCode } = createRuntime();
     await runtime.enqueue(SESSION, DIRECTORY, scheduled('project-1', { sendConfig: { agent: 'plan' } }));
-    await settle();
-    expect(openCode.state.switched.map((entry) => entry.body)).toEqual([{ agent: 'plan' }]);
+    await vi.waitFor(() => expect(openCode.state.switched.map((entry) => entry.body)).toEqual([{ agent: 'plan' }]));
     runtime.stop();
     await runtime.flush();
   });
@@ -203,9 +245,10 @@ describe('scheduled task items', () => {
     await second.runtime.load();
     expect(second.runtime.sessionSnapshot(SESSION).items[0].sendConfig).toEqual({ agent: 'plan' });
     second.runtime.start();
-    await settle();
-    expect(second.openCode.state.switched.map((entry) => entry.body)).toEqual([{ agent: 'plan' }]);
-    expect(second.openCode.state.sent).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(second.openCode.state.switched.map((entry) => entry.body)).toEqual([{ agent: 'plan' }]);
+      expect(second.openCode.state.sent).toHaveLength(1);
+    });
     second.runtime.stop();
     await second.runtime.flush();
   });
@@ -218,9 +261,10 @@ describe('scheduled task items', () => {
     });
     await runtime.enqueue(SESSION, DIRECTORY, scheduled());
     await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'ordinary' }));
-    await settle();
-    expect(results).toEqual(['failed']);
-    expect(openCode.state.sent[0].body.text).toBe('ordinary');
+    await vi.waitFor(() => {
+      expect(results).toEqual(['failed']);
+      expect(openCode.state.sent[0].body.text).toBe('ordinary');
+    });
     runtime.stop();
     await runtime.flush();
   });
@@ -255,13 +299,13 @@ describe('scheduled task items', () => {
     expect(results).toEqual([]);
     expect(openCode.state.sent).toEqual([]);
     await expect(runtime.enqueue(SESSION, DIRECTORY, scheduled())).rejects.toMatchObject({ status: 409 });
-    await settle(130);
-    expect(checks).toBe(2);
-    expect(results).toEqual(['sent']);
-    expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['follow up']);
+    await vi.waitFor(() => {
+      expect(checks).toBe(2);
+      expect(results).toEqual(['sent']);
+      expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['follow up']);
+    });
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['follow up', 'ordinary']);
+    await vi.waitFor(() => expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['follow up', 'ordinary']));
     runtime.stop();
     await runtime.flush();
   });
@@ -310,12 +354,39 @@ describe('scheduled task items', () => {
   });
 });
 
+describe('queued model', () => {
+  it('[issue-7456] a model and agent the composer only showed leave the session on its own', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    runtime.start();
+    openCode.state.statuses = { [SESSION]: { type: 'busy' } };
+    await runtime.enqueue(SESSION, DIRECTORY, item({
+      content: 'shown', text: 'shown',
+      sendConfig: { providerID: 'openai', modelID: 'gpt-old', agent: 'build', keepSessionModel: true, keepSessionAgent: true },
+    }));
+    await runtime.enqueue(SESSION, DIRECTORY, item({
+      content: 'picked', text: 'picked',
+      sendConfig: { providerID: 'openai', modelID: 'gpt-picked', agent: 'plan' },
+    }));
+
+    openCode.state.statuses = {};
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION)).toMatchObject({ items: [expect.anything()], sendingId: null }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(sendPosts(openCode)).toHaveLength(2));
+    await replayAfterSend();
+    const switched = openCode.state.switched.filter((entry) => entry.path.endsWith('/model'));
+    expect(switched.map((entry) => entry.body.model)).toEqual([{ providerID: 'openai', id: 'gpt-picked' }]);
+    // [issue-7550] The agent the message box only showed stays off the session too; a picked one still applies.
+    expect(openCode.state.switched.filter((entry) => entry.path.endsWith('/agent')).map((entry) => entry.body.agent)).toEqual(['plan']);
+  });
+});
+
 describe('auto routing', () => {
   it('switches a queued prompt and a queued command onto the routed model and agent', async () => {
     const resolveAutoSelection = vi.fn(async ({ model }) => (model?.id === 'auto'
       ? { model: { providerID: 'openai', id: 'gpt-6-astra' }, agent: 'plan', decision: {} }
       : null));
-    const { runtime, openCode, emit } = createRuntime({ resolveAutoSelection });
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime({ resolveAutoSelection });
     runtime.start();
     openCode.state.statuses = { [SESSION]: { type: 'busy' } };
     openCode.state.commands = [{ name: 'review', template: 'Review $ARGUMENTS' }];
@@ -325,20 +396,23 @@ describe('auto routing', () => {
 
     openCode.state.statuses = {};
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
+    await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION)).toMatchObject({ items: [expect.anything()], sendingId: null }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-
-    // v2 carries no model in a prompt body: the session is switched first.
-    const switched = openCode.state.switched.filter((entry) => entry.path.endsWith('/model'));
-    expect(switched.map((entry) => entry.body.model)).toEqual([
-      { providerID: 'openai', id: 'gpt-6-astra' },
-      { providerID: 'openai', id: 'gpt-6-astra' },
-    ]);
-    expect(openCode.state.switched.filter((entry) => entry.path.endsWith('/agent')).map((entry) => entry.body.agent))
-      .toEqual(['plan', 'plan']);
+    await vi.waitFor(() => {
+      // v2 carries no model in a prompt body: the session is switched first.
+      const switched = openCode.state.switched.filter((entry) => entry.path.endsWith('/model'));
+      expect(switched.map((entry) => entry.body.model)).toEqual([
+        { providerID: 'openai', id: 'gpt-6-astra' },
+        { providerID: 'openai', id: 'gpt-6-astra' },
+      ]);
+      expect(openCode.state.switched.filter((entry) => entry.path.endsWith('/agent')).map((entry) => entry.body.agent))
+        .toEqual(['plan', 'plan']);
+      expect(resolveAutoSelection).toHaveBeenCalledTimes(2);
+      expect(resolveAutoSelection.mock.calls[0][0]).toMatchObject({ sessionId: SESSION, directory: DIRECTORY, requestText: 'plain' });
+    });
+    await replayAfterSend();
+    expect(sendPosts(openCode).map((entry) => entry.path)).toEqual([`/api/session/${SESSION}/prompt`, `/api/session/${SESSION}/command`]);
     expect(resolveAutoSelection).toHaveBeenCalledTimes(2);
-    expect(resolveAutoSelection.mock.calls[0][0]).toMatchObject({ sessionId: SESSION, directory: DIRECTORY, requestText: 'plain' });
   });
 
   it('tells the classifier about an image attached to a queued send', async () => {
@@ -352,9 +426,7 @@ describe('auto routing', () => {
 
     openCode.state.statuses = {};
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-
-    expect(resolveAutoSelection.mock.calls[0][0].requestText).toBe("what's wrong?\n\n[The user attached an image: shot.png]");
+    await vi.waitFor(() => expect(resolveAutoSelection.mock.calls[0][0].requestText).toBe("what's wrong?\n\n[The user attached an image: shot.png]"));
   });
 });
 
@@ -390,6 +462,7 @@ describe('parseQueuedItemInput', () => {
     ]);
     expect(() => parseQueuedItemInput(item({ context: [{ kind: 'context', text: 'no metadata' }] }))).toThrow(TypeError);
     expect(() => parseQueuedItemInput(item({ context: [{ kind: 'other', text: 'x' }] }))).toThrow(TypeError);
+    expect(parseQueuedItemInput(item({ context })).context[0].metadata).toBe(context[0].metadata);
   });
 
   it('accepts an item that is only context', () => {
@@ -420,7 +493,7 @@ describe('a message queued as a goal', () => {
     const goalsDataDir = makeDataDir();
     process.env.OPENCHAMBER_DATA_DIR = goalsDataDir;
     const persisted = [];
-    const { runtime, openCode, emit } = createRuntime({
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime({
       persistSessionGoal: async (sessionID, directory, goal) => {
         persisted.push({ sessionID, directory, goal, sentBefore: openCode.state.sent.length });
       },
@@ -433,14 +506,18 @@ describe('a message queued as a goal', () => {
 
     openCode.state.active = {};
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
+    // The first send is done once only the goal message is left and nothing is in flight.
+    await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION)).toMatchObject({ items: [expect.anything()], sendingId: null }));
     expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['plain first']);
     expect(persisted).toEqual([]);
 
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'busy' } } });
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
+    // Arming the goal writes its objective file first, which can outlast a fixed settle on a loaded machine.
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(3), { timeout: 10_000 });
+    await replayAfterSend();
 
+    expect(sendPosts(openCode)).toHaveLength(3);
     expect(persisted).toHaveLength(1);
     expect(persisted[0]).toMatchObject({
       sessionID: SESSION,
@@ -483,7 +560,7 @@ describe('a message queued as a goal', () => {
     await vi.waitFor(() => {
       expect(runtime.sessionSnapshot(SESSION).items).toEqual([]);
       expect(persisted).toHaveLength(1);
-    });
+    }, { timeout: 10_000 });
     expect(fs.readFileSync(path.join(process.env.OPENCHAMBER_DATA_DIR, 'goals', `${SESSION}.md`), 'utf8')).toBe('the whole plan');
     runtime.stop();
     await runtime.flush();
@@ -491,8 +568,21 @@ describe('a message queued as a goal', () => {
 });
 
 describe('message queue runtime', () => {
+  it.each(['constructor', 'toString'])('delivers an idle session named %s despite inherited active-map members', async (sessionId) => {
+    const { runtime, openCode } = createRuntime();
+    runtime.start();
+    await runtime.enqueue(sessionId, DIRECTORY, item());
+    await vi.waitFor(() => {
+      expect(openCode.state.sent).toHaveLength(1);
+      expect(openCode.state.sent[0].path).toBe(`/api/session/${sessionId}/prompt`);
+      expect(runtime.sessionSnapshot(sessionId).items).toEqual([]);
+    });
+    runtime.stop();
+    await runtime.flush();
+  });
+
   it('delivers the head of the queue when the session goes idle, in order', async () => {
-    const { runtime, openCode, emit, promptSent, broadcasts } = createRuntime();
+    const { runtime, openCode, emit, promptSent, broadcasts, replayAfterSend } = createRuntime();
     runtime.start();
     openCode.state.active = { [SESSION]: { type: 'running' } };
 
@@ -503,89 +593,91 @@ describe('message queue runtime', () => {
 
     openCode.state.active = {};
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-
-    expect(openCode.state.sent).toHaveLength(1);
-    expect(openCode.state.sent[0].path).toBe(`/api/session/${SESSION}/prompt`);
-    // v2 selects model and agent on the session, so the prompt carries text
-    // and attachments only.
-    expect(openCode.state.sent[0].body).toEqual({ text: 'first' });
-    expect(promptSent).toEqual([SESSION]);
-    expect(runtime.sessionSnapshot(SESSION).items.map((entry) => entry.content)).toEqual(['second']);
-    // Clients learned about the in-flight item and then the removal.
-    expect(broadcasts.at(-1)).toMatchObject({
-      type: 'openchamber:message-queue.updated',
-      properties: { session: { sessionId: SESSION, sendingId: null } },
+    await vi.waitFor(() => {
+      expect(openCode.state.sent).toHaveLength(1);
+      expect(openCode.state.sent[0].path).toBe(`/api/session/${SESSION}/prompt`);
+      // v2 selects model and agent on the session, so the prompt carries text
+      // and attachments only.
+      expect(openCode.state.sent[0].body).toEqual({ text: 'first' });
+      expect(promptSent).toEqual([SESSION]);
+      expect(runtime.sessionSnapshot(SESSION).items.map((entry) => entry.content)).toEqual(['second']);
+      // Clients learned about the in-flight item and then the removal.
+      expect(broadcasts.at(-1)).toMatchObject({
+        type: 'openchamber:message-queue.updated',
+        properties: { session: { sessionId: SESSION, sendingId: null } },
+      });
     });
 
     // The next turn: busy, then idle again — the second message goes out.
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'busy' } } });
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent).toHaveLength(2);
-    expect(runtime.sessionSnapshot(SESSION).items).toEqual([]);
+    await vi.waitFor(() => {
+      expect(openCode.state.sent).toHaveLength(2);
+      expect(runtime.sessionSnapshot(SESSION).items).toEqual([]);
+    });
+    await replayAfterSend();
+    expect(sendPosts(openCode).map((entry) => entry.body.text)).toEqual(['first', 'second']);
+    expect(promptSent).toEqual([SESSION, SESSION]);
   });
 
-  it('waits for a background subagent before sending the queued message', async () => {
+  it('delivers a message queued while busy to the directory the session moved to, once', async () => {
+    const { runtime, openCode, emit, broadcasts } = createRuntime();
+    runtime.start();
+    openCode.state.active = { [SESSION]: { type: 'running' } };
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: 'after the move', text: 'after the move' }));
+    await settle();
+    expect(openCode.state.sent).toHaveLength(0);
+
+    emit({ type: 'session.updated', properties: { sessionID: SESSION, info: { id: SESSION, directory: '/repo/moved', projectID: 'project-1' } } });
+    expect(runtime.sessionSnapshot(SESSION).directory).toBe('/repo/moved');
+    expect(broadcasts.at(-1)).toMatchObject({
+      properties: { session: { sessionId: SESSION, directory: '/repo/moved', items: [{ content: 'after the move' }] } },
+    });
+
+    openCode.state.active = {};
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await settle();
+
+    expect(openCode.state.sent).toHaveLength(1);
+    expect(openCode.state.sent[0].body).toEqual({ text: 'after the move' });
+    const promptUrls = openCode.fetchImpl.mock.calls
+      .map(([url]) => new URL(url))
+      .filter((url) => url.pathname === `/api/session/${SESSION}/prompt`);
+    expect(promptUrls.map((url) => url.searchParams.get('directory'))).toEqual(['/repo/moved']);
+    expect(runtime.sessionSnapshot(SESSION)).toMatchObject({ directory: '/repo/moved', items: [], sendingId: null });
+
+    // A later idle finds nothing left to send.
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'busy' } } });
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await settle();
+    expect(openCode.state.sent).toHaveLength(1);
+  });
+
+  it('a session update without a projectID does not move the queue', async () => {
+    const { runtime, emit } = createRuntime();
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item());
+
+    emit({ type: 'session.updated', properties: { sessionID: SESSION, info: { id: SESSION, directory: '/repo/elsewhere', title: 'Renamed' } } });
+
+    expect(runtime.sessionSnapshot(SESSION).directory).toBe(DIRECTORY);
+    runtime.stop();
+    await runtime.flush();
+  });
+
+  it('sends the queued message to an idle parent while its background subagents run', async () => {
     const { runtime, openCode, emit } = createRuntime();
     runtime.start();
-    // The parent paused: it is idle while its background subagent works.
-    openCode.state.children = { [SESSION]: ['ses_child'] };
-    openCode.state.active = { ses_child: { type: 'running' } };
+    // The parent is idle while its subagent and that one's own subagent work.
+    openCode.state.children = { [SESSION]: ['ses_child'], ses_child: ['ses_grandchild'] };
+    openCode.state.active = { ses_child: { type: 'running' }, ses_grandchild: { type: 'running' } };
 
     await runtime.enqueue(SESSION, DIRECTORY, item({ content: 'next', text: 'next' }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent).toHaveLength(0);
-
-    // The subagent finished and OpenCode ran the parent again with its result.
-    openCode.state.active = {};
-    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'busy' } } });
-    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent).toHaveLength(1);
-    expect(openCode.state.sent[0].body).toEqual({ text: 'next' });
-  });
-
-  it('keeps queued messages until a nested background subagent finishes', async () => {
-    const { runtime, openCode, emit } = createRuntime();
-    runtime.start();
-    openCode.state.children = { [SESSION]: ['ses_child'], ses_child: ['ses_grandchild'] };
-    openCode.state.active = { ses_grandchild: { type: 'running' } };
-    await runtime.enqueue(SESSION, DIRECTORY, item({ content: 'first', text: 'first' }));
-    await runtime.enqueue(SESSION, DIRECTORY, item({ content: 'second', text: 'second' }));
-    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent).toHaveLength(0);
-    expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(2);
-
-    openCode.state.active = {};
-    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['first']);
-    expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(1);
-    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'busy' } } });
-    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['first', 'second']);
-    runtime.stop();
-  });
-
-  it('keeps the queue intact when a nested lineage read fails', async () => {
-    const { runtime, openCode, emit } = createRuntime();
-    runtime.start();
-    openCode.state.children = { [SESSION]: ['ses_child'], ses_child: ['ses_grandchild'] };
-    openCode.state.active = { ses_grandchild: { type: 'running' } };
-    openCode.state.failNext = /\/api\/session\/ses_child$/;
-    await runtime.enqueue(SESSION, DIRECTORY, item());
-    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent).toHaveLength(0);
-    expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(1);
-    openCode.state.active = {};
-    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(openCode.state.sent).toHaveLength(1);
+      expect(openCode.state.sent[0].body).toEqual({ text: 'next' });
+    });
     runtime.stop();
   });
 
@@ -603,8 +695,7 @@ describe('message queue runtime', () => {
     // must not strand it).
     openCode.state.tail = [{ type: 'assistant', time: { created: 10_001, completed: 10_002 } }];
     emit({ type: 'message.updated', properties: { info: { role: 'assistant', sessionID: SESSION, time: { created: 10_001, completed: 10_002 } } } });
-    await settle();
-    expect(openCode.state.sent).toHaveLength(1);
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(1));
   });
 
   it('delivers past an unfinished tail that predates this runtime (dead pre-restart run)', async () => {
@@ -616,9 +707,10 @@ describe('message queue runtime', () => {
     openCode.state.tail = [{ type: 'assistant', time: { created: 1 } }];
     await runtime.enqueue(SESSION, DIRECTORY, item());
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent).toHaveLength(1);
-    expect(openCode.state.sent[0].path).toBe(`/api/session/${SESSION}/prompt`);
+    await vi.waitFor(() => {
+      expect(openCode.state.sent).toHaveLength(1);
+      expect(openCode.state.sent[0].path).toBe(`/api/session/${SESSION}/prompt`);
+    });
   });
 
   it('treats an unreachable OpenCode as unknown, not idle', async () => {
@@ -630,12 +722,11 @@ describe('message queue runtime', () => {
     await settle(5);
     expect(openCode.state.sent).toHaveLength(0);
     // Retried after the status fetch recovers.
-    await settle(40);
-    expect(openCode.state.sent).toHaveLength(1);
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(1));
   });
 
   it('keeps a failed item and retries with backoff', async () => {
-    const { runtime, openCode, emit, broadcasts } = createRuntime({ retryDelayMs: () => 20 });
+    const { runtime, openCode, emit, broadcasts, replayAfterSend } = createRuntime({ retryDelayMs: () => 20 });
     runtime.start();
     await runtime.enqueue(SESSION, DIRECTORY, item());
     openCode.state.failNext = /\/prompt$/;
@@ -645,9 +736,14 @@ describe('message queue runtime', () => {
     expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(1);
     expect(runtime.sessionSnapshot(SESSION).sendingId).toBeNull();
     expect(broadcasts.at(-1).properties.session.sendingId).toBeNull();
-    await settle(40);
+    await vi.waitFor(() => {
+      expect(openCode.state.sent).toHaveLength(1);
+      expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(0);
+    });
+    await replayAfterSend();
+    // The failed attempt and the retry that landed; nothing after.
+    expect(sendPosts(openCode)).toHaveLength(2);
     expect(openCode.state.sent).toHaveLength(1);
-    expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(0);
   });
 
   it('keeps a queued prompt when the runtime returns an HTML app shell', async () => {
@@ -689,13 +785,12 @@ describe('message queue runtime', () => {
     emit({ type: 'session.idle', properties: { sessionID: SESSION, aborted: true, reason: 'user' } });
     await settle(10);
     expect(openCode.state.sent).toHaveLength(0);
-    await settle(80);
-    expect(openCode.state.sent).toHaveLength(1);
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(1));
   });
 
   it('waits while an auto-review holds the session and delivers on release', async () => {
     let held = true;
-    const { runtime, openCode, emit } = createRuntime({ isDeliveryHeld: (sessionId) => held && sessionId === SESSION });
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime({ isDeliveryHeld: (sessionId) => held && sessionId === SESSION });
     runtime.start();
     await runtime.enqueue(SESSION, DIRECTORY, item());
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
@@ -704,8 +799,9 @@ describe('message queue runtime', () => {
 
     held = false;
     runtime.release(SESSION);
-    await settle();
-    expect(openCode.state.sent).toHaveLength(1);
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(1));
+    await replayAfterSend();
+    expect(sendPosts(openCode)).toHaveLength(1);
   });
 
   it('delivers a restored queue only once the hold owner has loaded', async () => {
@@ -730,8 +826,9 @@ describe('message queue runtime', () => {
 
     held = false;
     ready();
-    await settle();
-    expect(second.openCode.state.sent).toHaveLength(1);
+    await vi.waitFor(() => expect(second.openCode.state.sent).toHaveLength(1));
+    await second.replayAfterSend();
+    expect(sendPosts(second.openCode)).toHaveLength(1);
     second.runtime.stop();
   });
 
@@ -750,9 +847,12 @@ describe('message queue runtime', () => {
     expect(second.runtime.sessionSnapshot(SESSION).items.map((entry) => entry.content)).toEqual(['persisted']);
     expect(second.runtime.sessionSnapshot(SESSION).items[0].contextPreview).toBe('Saved context preview');
     second.connect();
-    await settle();
-    expect(second.openCode.state.sent).toHaveLength(1);
-    expect(second.openCode.state.sent[0].body).toEqual({ text: 'persisted' });
+    await vi.waitFor(() => {
+      expect(second.openCode.state.sent).toHaveLength(1);
+      expect(second.openCode.state.sent[0].body).toEqual({ text: 'persisted' });
+    });
+    await second.replayAfterSend();
+    expect(sendPosts(second.openCode)).toEqual([{ path: `/api/session/${SESSION}/prompt`, body: { text: 'persisted' } }]);
   });
 
   it('moves an unreadable queue file aside instead of treating it as empty', async () => {
@@ -768,17 +868,15 @@ describe('message queue runtime', () => {
     const { runtime, openCode, emit } = createRuntime();
     runtime.start();
     let release;
-    // active map, message tail, the subagent check (empty active map),
-    // model switch, then the prompt itself (held open until released)
+    // active map, message tail, model switch, then the prompt itself (held
+    // open until released)
     openCode.fetchImpl.mockImplementationOnce(async () => Response.json({ location: {}, data: {} }))
       .mockImplementationOnce(async () => Response.json({ data: [], cursor: {} }))
-      .mockImplementationOnce(async () => Response.json({ data: {} }))
       .mockImplementationOnce(async () => new Response(null, { status: 204 }))
       .mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(new Response(null, { status: 204 })); }));
     const { itemId } = await runtime.enqueue(SESSION, DIRECTORY, item());
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(runtime.sessionSnapshot(SESSION).sendingId).toBe(itemId);
+    await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION).sendingId).toBe(itemId));
 
     await expect(runtime.remove(SESSION, itemId)).rejects.toMatchObject({ status: 409 });
     await expect(runtime.take(SESSION, itemId)).rejects.toMatchObject({ status: 409 });
@@ -787,8 +885,7 @@ describe('message queue runtime', () => {
     expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(1);
 
     release();
-    await settle();
-    expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(0);
+    await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(0));
   });
 
   it('take hands back the full payload and leaves the rest queued', async () => {
@@ -845,11 +942,11 @@ describe('message queue runtime', () => {
     await runtime.enqueue(SESSION, DIRECTORY, item());
     openCode.state.active = {};
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-
-    expect(openCode.state.sent).toHaveLength(1);
-    expect(runtime.snapshot().sessions).toEqual([]);
-    expect(broadcasts.at(-1).properties.session).toEqual({ sessionId: SESSION, directory: DIRECTORY, items: [], sendingId: null });
+    await vi.waitFor(() => {
+      expect(openCode.state.sent).toHaveLength(1);
+      expect(runtime.snapshot().sessions).toEqual([]);
+      expect(broadcasts.at(-1).properties.session).toEqual({ sessionId: SESSION, directory: DIRECTORY, items: [], sendingId: null });
+    });
   });
 
   it('reorders only with a complete permutation', async () => {
@@ -872,20 +969,23 @@ describe('message queue runtime', () => {
   });
 
   it('dispatches a queued slash command through the command endpoint', async () => {
-    const { runtime, openCode, emit } = createRuntime();
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
     runtime.start();
     openCode.state.commands = [{ name: 'review' }];
     await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/review src', text: '/review src', sendConfig: { providerID: 'p', modelID: 'm', agent: 'build', variant: 'max' } }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent).toHaveLength(1);
-    expect(openCode.state.sent[0].path).toBe(`/api/session/${SESSION}/command`);
-    // v2's command route takes `text`, and the selection lives on the session.
-    expect(openCode.state.sent[0].body).toEqual({ name: 'review', text: 'src' });
+    await vi.waitFor(() => {
+      expect(openCode.state.sent).toHaveLength(1);
+      expect(openCode.state.sent[0].path).toBe(`/api/session/${SESSION}/command`);
+      // v2's command route takes `text`, and the selection lives on the session.
+      expect(openCode.state.sent[0].body).toEqual({ name: 'review', text: 'src' });
+    });
+    await replayAfterSend();
+    expect(sendPosts(openCode)).toEqual([{ path: `/api/session/${SESSION}/command`, body: { name: 'review', text: 'src' } }]);
   });
 
   it('delivers captured context as synthetic messages, instructions first', async () => {
-    const { runtime, openCode, emit } = createRuntime();
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
     runtime.start();
     const metadata = { openchamberContext: { kind: 'github-pr', number: 7, title: 'PR', url: 'https://x/pr/7' } };
     await runtime.enqueue(SESSION, DIRECTORY, item({
@@ -898,7 +998,9 @@ describe('message queue runtime', () => {
       ],
     }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(5));
+    await replayAfterSend();
+    expect(sendPosts(openCode)).toHaveLength(5);
 
     // v2 has no inline synthetic parts: everything attached to the message is
     // admitted as its own synthetic message, before the prompt.
@@ -922,14 +1024,204 @@ describe('message queue runtime', () => {
     });
   });
 
+  it('attaches mentioned skills OpenCode knows and names the rest', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    // OpenCode keeps a `disable-model-invocation` skill out of the model's list, so only the attachment reaches it.
+    openCode.state.skills = [{ id: 'setup-skills', name: 'Setup Skills' }, { id: 'review', name: 'review' }];
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $Setup Skills $review $gone', skills: ['Setup Skills', 'review', 'gone', 'review'] }));
+    expect(runtime.sessionSnapshot(SESSION).items[0].skills).toEqual(['Setup Skills', 'review', 'gone']);
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent.at(-1)?.path).toBe(`/api/session/${SESSION}/prompt`));
+    await replayAfterSend();
+
+    expect(sendPosts(openCode)).toEqual([
+      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('skills in their message: $gone.'), resume: false } },
+      { path: `/api/session/${SESSION}/prompt`, body: { text: 'go $Setup Skills $review $gone', skills: [{ id: 'setup-skills' }, { id: 'review' }] } },
+    ]);
+    // OpenCode reads the location from `location[directory]`, not from `directory`.
+    const catalog = openCode.fetchImpl.mock.calls.find(([url]) => new URL(url).pathname === '/api/skill');
+    expect(new URL(catalog[0]).searchParams.get('location[directory]')).toBe(DIRECTORY);
+  });
+
+  it('admits the skill instruction once when a retry follows a failed prompt', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime({ retryDelayMs: () => 0 });
+    openCode.state.failNext = /\/prompt$/;
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $gone', skills: ['gone'] }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent.at(-1)?.path).toBe(`/api/session/${SESSION}/prompt`));
+    await replayAfterSend();
+
+    expect(openCode.state.sent.map((entry) => entry.path)).toEqual([
+      `/api/session/${SESSION}/synthetic`,
+      `/api/session/${SESSION}/prompt`,
+    ]);
+    const instructionIds = sendPosts(openCode).filter((post) => post.path.endsWith('/synthetic')).map((post) => post.body.id);
+    expect(instructionIds).toHaveLength(2);
+    expect(instructionIds[0]).toMatch(/^msg_/);
+    expect(instructionIds[1]).toBe(instructionIds[0]);
+  });
+
+  it('names a skill the prompt rejects instead of retrying it forever', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    openCode.state.skills = [{ id: 'removed', name: 'removed' }];
+    openCode.state.knownSkillIds = [];
+    // The replacement prompt would commit a staged revert and drop an instruction admitted past it.
+    openCode.state.revert = { messageID: 'msg_reverted' };
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $removed', skills: ['removed'] }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent.at(-1)?.path).toBe(`/api/session/${SESSION}/prompt`));
+    await replayAfterSend();
+
+    expect(openCode.state.sent).toEqual([
+      { path: `/api/session/${SESSION}/revert/commit` },
+      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('$removed.'), resume: false } },
+      { path: `/api/session/${SESSION}/prompt`, body: { text: 'go $removed' } },
+    ]);
+  });
+
+  it('names the skills of a queued command, which takes no attachments', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    openCode.state.commands = [{ name: 'review' }];
+    openCode.state.skills = [{ id: 'style', name: 'style' }];
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: '/review $style', skills: ['style'] }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent.at(-1)?.path).toBe(`/api/session/${SESSION}/command`));
+    await replayAfterSend();
+
+    expect(openCode.state.sent).toEqual([
+      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('$style.'), resume: false } },
+      { path: `/api/session/${SESSION}/command`, body: { name: 'review', text: '$style' } },
+    ]);
+  });
+
+  it('leaves a staged revert to OpenCode when only attached skills go out and the prompt fails', async () => {
+    const { runtime, openCode, emit } = createRuntime({ retryDelayMs: () => 60_000 });
+    openCode.state.skills = [{ id: 'setup', name: 'setup' }];
+    openCode.state.revert = { messageID: 'msg_boundary' };
+    openCode.state.failNext = /\/prompt$/;
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $setup', skills: ['setup'] }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(sendPosts(openCode)).toHaveLength(1));
+    await settle();
+
+    expect(openCode.state.sent).toEqual([]);
+    expect(openCode.state.revert).toEqual({ messageID: 'msg_boundary' });
+    expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(1);
+  });
+
+  it.each([
+    ['an unlisted skill', [], null],
+    ['a skill the prompt rejects', [{ id: 'removed', name: 'removed' }], []],
+  ])('keeps a staged revert when the instruction id for %s cannot be saved', async (_case, skills, knownSkillIds) => {
+    const { runtime, openCode, emit, dataDir } = createRuntime({ retryDelayMs: () => 60_000 });
+    openCode.state.skills = skills;
+    openCode.state.knownSkillIds = knownSkillIds;
+    openCode.state.revert = { messageID: 'msg_boundary' };
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $removed', skills: ['removed'] }));
+    await runtime.flush();
+    fs.chmodSync(dataDir, 0o555);
+    try {
+      emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+      await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION).sendingId).toBeNull());
+      await settle();
+    } finally {
+      fs.chmodSync(dataDir, 0o755);
+    }
+
+    expect(openCode.state.sent).toEqual([]);
+    expect(openCode.state.revert).toEqual({ messageID: 'msg_boundary' });
+    expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(1);
+  });
+
+  it('names a skill that stops resolving between attempts in an instruction of its own', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime({ retryDelayMs: () => 0 });
+    openCode.state.skills = [{ id: 'kept', name: 'kept' }];
+    openCode.state.failNext = /\/prompt$/;
+    openCode.state.onPost = (pathname) => {
+      if (pathname.endsWith('/prompt')) openCode.state.skills = [];
+    };
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $gone $kept', skills: ['gone', 'kept'] }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent.at(-1)?.path).toBe(`/api/session/${SESSION}/prompt`));
+    await replayAfterSend();
+
+    expect(openCode.state.sent).toEqual([
+      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('message: $gone.'), resume: false } },
+      { path: `/api/session/${SESSION}/synthetic`, body: { id: expect.stringMatching(/^msg_/), text: expect.stringContaining('message: $kept.'), resume: false } },
+      { path: `/api/session/${SESSION}/prompt`, body: { text: 'go $gone $kept' } },
+    ]);
+  });
+
+  it('admits the instruction for a rejected skill once across retries, also beside an unresolved one', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime({ retryDelayMs: () => 0 });
+    openCode.state.skills = [{ id: 'removed', name: 'removed' }];
+    openCode.state.knownSkillIds = [];
+    let failed = false;
+    openCode.state.onPost = (pathname, body) => {
+      if (failed || !pathname.endsWith('/synthetic') || !body.text.includes('$removed')) return;
+      failed = true;
+      openCode.state.failNext = /\/prompt$/;
+    };
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'go $gone $removed', skills: ['gone', 'removed'] }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent.at(-1)?.path).toBe(`/api/session/${SESSION}/prompt`));
+    await replayAfterSend();
+
+    const rejectedPosts = sendPosts(openCode).filter((post) => post.path.endsWith('/synthetic') && post.body.text.includes('$removed'));
+    expect(rejectedPosts).toHaveLength(2);
+    expect(rejectedPosts[0].body.id).toMatch(/^msg_/);
+    expect(rejectedPosts[1].body.id).toBe(rejectedPosts[0].body.id);
+    expect(openCode.state.sent.filter((entry) => entry.path.endsWith('/synthetic')).map((entry) => entry.body.text)).toEqual([
+      expect.stringContaining('message: $gone.'),
+      expect.stringContaining('message: $removed.'),
+    ]);
+  });
+
+  it('waits for the location to activate before it reads a slash command, also without skills', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    openCode.state.commandsAfterActivation = [{ name: 'review' }];
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/review src', text: '/review src' }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(1));
+    await replayAfterSend();
+
+    expect(sendPosts(openCode)).toEqual([{ path: `/api/session/${SESSION}/command`, body: { name: 'review', text: 'src' } }]);
+  });
+
+  it('delivers a path note and hands its original back only to take', async () => {
+    const { runtime, openCode, emit } = createRuntime();
+    runtime.start();
+    const original = { mimeType: 'application/pdf', dataUrl: 'data:application/pdf;base64,JVBERg==', saveOnSend: true };
+    const note = { id: 'a', filename: 'manual.pdf', mimeType: 'text/plain', size: 4, source: 'local', dataUrl: 'data:text/plain,saved', original };
+    const kept = await runtime.enqueue(SESSION, DIRECTORY, item({ content: 'keep', attachments: [note] }));
+    expect(runtime.sessionSnapshot(SESSION).items[0].attachments[0]).not.toHaveProperty('original');
+    expect((await runtime.take(SESSION, kept.itemId)).item.attachments[0].original).toEqual(original);
+
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: 'send', text: 'send', attachments: [note] }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(1));
+    expect(openCode.state.sent[0].body.files).toEqual([{ uri: 'data:text/plain,saved', name: 'manual.pdf' }]);
+  });
+
   // OpenCode's commit deletes everything admitted past the revert's boundary (#6244).
   it('commits a staged revert before admitting captured context', async () => {
-    const { runtime, openCode, emit } = createRuntime();
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
     runtime.start();
     openCode.state.revert = { messageID: 'msg_boundary' };
     await runtime.enqueue(SESSION, DIRECTORY, item({ context: [{ kind: 'synthetic', text: 'attached' }] }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(3));
+    await replayAfterSend();
+    expect(sendPosts(openCode)).toHaveLength(2);
 
     expect(openCode.state.sent.map((entry) => entry.path)).toEqual([
       `/api/session/${SESSION}/revert/commit`,
@@ -1005,6 +1297,7 @@ describe('message queue runtime', () => {
     });
 
     it('sends nothing while the ids cannot be saved, since a crash would mint them again', async () => {
+      vi.useFakeTimers();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const { runtime, openCode, emit } = createRuntime({ retryDelayMs: () => 60_000 });
       runtime.start();
@@ -1015,7 +1308,7 @@ describe('message queue runtime', () => {
       const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('disk full'));
       idle(emit);
       await vi.waitFor(() => expect(rename).toHaveBeenCalled());
-      await settle();
+      await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION).sendingId).toBeNull());
       expect(openCode.state.sent).toEqual([]);
       expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(1);
       rename.mockRestore();
@@ -1030,7 +1323,7 @@ describe('message queue runtime', () => {
       openCode.state.failNext = /\/prompt$/;
       await runtime.enqueue(SESSION, DIRECTORY, item({ context: [{ kind: 'synthetic', text: 'attached' }], syntheticIds: ['msg_fromclient'] }));
       idle(emit);
-      await settle();
+      await vi.waitFor(() => expect(synthetics(openCode)).toHaveLength(1));
 
       expect(synthetics(openCode)[0].body.id).not.toBe('msg_fromclient');
       expect(JSON.stringify(broadcasts)).not.toContain('syntheticIds');
@@ -1050,12 +1343,13 @@ describe('message queue runtime', () => {
       attachments: [{ id: 'a', filename: 'f.txt', mimeType: 'text/plain', size: 1, source: 'local', dataUrl: 'data:text/plain,hi' }],
     }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent[0].path).toBe(`/api/session/${SESSION}/command`);
-    expect(openCode.state.sent[0].body).toEqual({
-      name: 'review',
-      text: '',
-      files: [{ uri: 'data:text/plain,hi', name: 'f.txt' }],
+    await vi.waitFor(() => {
+      expect(openCode.state.sent[0].path).toBe(`/api/session/${SESSION}/command`);
+      expect(openCode.state.sent[0].body).toEqual({
+        name: 'review',
+        text: '',
+        files: [{ uri: 'data:text/plain,hi', name: 'f.txt' }],
+      });
     });
   });
 
@@ -1069,10 +1363,11 @@ describe('message queue runtime', () => {
       }],
     }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent.at(-1).body).toEqual({
-      text: 'follow up',
-      files: [{ uri: 'data:text/plain,hi', name: '/Users/me/Documents/report.txt' }],
+    await vi.waitFor(() => {
+      expect(openCode.state.sent.at(-1).body).toEqual({
+        text: 'follow up',
+        files: [{ uri: 'data:text/plain,hi', name: '/Users/me/Documents/report.txt' }],
+      });
     });
   });
 
@@ -1090,14 +1385,14 @@ describe('message queue runtime', () => {
       context: [{ kind: 'context', text: 'quoted', metadata }],
     }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-
-    expect(openCode.state.sent.map((entry) => entry.path)).toEqual([
-      `/api/session/${SESSION}/synthetic`,
-      `/api/session/${SESSION}/command`,
-    ]);
-    expect(openCode.state.sent[0].body).toEqual({ id: expect.stringMatching(/^msg_/), text: 'quoted', resume: false, metadata });
-    expect(openCode.state.sent[1].body).toEqual({ name: 'review', text: 'src "error handling"' });
+    await vi.waitFor(() => {
+      expect(openCode.state.sent.map((entry) => entry.path)).toEqual([
+        `/api/session/${SESSION}/synthetic`,
+        `/api/session/${SESSION}/command`,
+      ]);
+      expect(openCode.state.sent[0].body).toEqual({ id: expect.stringMatching(/^msg_/), text: 'quoted', resume: false, metadata });
+      expect(openCode.state.sent[1].body).toEqual({ name: 'review', text: 'src "error handling"' });
+    });
   });
 
   it('writes the project knowledge into the session before a queued command', async () => {
@@ -1112,12 +1407,12 @@ describe('message queue runtime', () => {
     openCode.state.commands = [{ name: 'review' }];
     await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/review', text: '/review' }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-
-    expect(openCode.state.sent).toEqual([
-      { path: 'knowledge', body: { sessionId: SESSION, directory: DIRECTORY } },
-      expect.objectContaining({ path: `/api/session/${SESSION}/command` }),
-    ]);
+    await vi.waitFor(() => {
+      expect(openCode.state.sent).toEqual([
+        { path: 'knowledge', body: { sessionId: SESSION, directory: DIRECTORY } },
+        expect.objectContaining({ path: `/api/session/${SESSION}/command` }),
+      ]);
+    });
   });
 
   it('admits nothing when the command lookup fails, so a retry cannot duplicate the context', async () => {
@@ -1161,12 +1456,13 @@ describe('message queue runtime', () => {
     runtime.start();
     await runtime.enqueue(SESSION, DIRECTORY, item({ context: [{ kind: 'context', text: 'quoted', metadata: {} }] }));
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
-    await settle();
-    expect(openCode.state.sent.map((entry) => entry.path)).toEqual([
-      'knowledge',
-      `/api/session/${SESSION}/synthetic`,
-      `/api/session/${SESSION}/prompt`,
-    ]);
-    expect(openCode.state.sent[0].body).toEqual({ sessionId: SESSION, directory: DIRECTORY });
+    await vi.waitFor(() => {
+      expect(openCode.state.sent.map((entry) => entry.path)).toEqual([
+        'knowledge',
+        `/api/session/${SESSION}/synthetic`,
+        `/api/session/${SESSION}/prompt`,
+      ]);
+      expect(openCode.state.sent[0].body).toEqual({ sessionId: SESSION, directory: DIRECTORY });
+    });
   });
 });

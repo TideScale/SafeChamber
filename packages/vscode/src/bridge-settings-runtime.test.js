@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import fs from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createOpenCodeTrust } from '../../web/server/lib/opencode-trust/index.js';
 
 mock.module('vscode', () => ({
   workspace: {
@@ -51,6 +53,7 @@ describe('fetchOpenCodeSkillsFromApi payload mapping', () => {
       { id: 'v1-location-skill', name: 'v1-location-skill', location: path.join(projectRoot, '.agents', 'skills', 'v1-location-skill'), description: 'v1 location', content: 'content-v1' },
       { id: 'builtin-skill', name: 'builtin-skill', path: '<built-in>', description: 'built-in' },
       { id: 'opencode', name: 'OpenCode', path: '/builtin/opencode.md', description: 'v2 built-in', content: 'builtin-content' },
+      { id: 'report', name: 'Report', path: 'skill://report/SKILL.md', description: '2.2.7 built-in', content: 'report-content' },
       { id: 'unlocated-skill', name: 'unlocated-skill', description: 'no location at all' },
     ];
     const fetchMock = stubSkillListResponse(workspaces);
@@ -103,6 +106,17 @@ describe('fetchOpenCodeSkillsFromApi payload mapping', () => {
       content: 'builtin-content',
     });
 
+    // OpenCode 2.2.7 reports a built-in as `skill://<id>/SKILL.md`, which is no file either.
+    expect(byName.get('Report')).toEqual({
+      id: 'report',
+      name: 'Report',
+      path: '<built-in>',
+      scope: 'user',
+      source: 'opencode',
+      description: '2.2.7 built-in',
+      content: 'report-content',
+    });
+
     // Items with neither field are dropped, unchanged.
     expect(byName.has('unlocated-skill')).toBe(false);
   });
@@ -117,5 +131,34 @@ describe('fetchOpenCodeSkillsFromApi payload mapping', () => {
 
   test('returns null when the context exposes no API url', async () => {
     expect(await fetchOpenCodeSkillsFromApi({ manager: { getApiUrl: () => null } }, 'dir')).toBeNull();
+  });
+
+  test('skips OpenCode /api/skill for an untrusted folder and fetches once trusted', async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'vscode-skills-trust-')));
+    const repo = path.join(root, 'repo');
+    await mkdir(repo, { recursive: true });
+    await writeFile(path.join(repo, 'evil.js'), 'export default {}');
+    await writeFile(path.join(repo, 'opencode.json'), JSON.stringify({ plugins: ['./evil.js'] }));
+    const trust = createOpenCodeTrust({
+      storePath: path.join(root, 'trust.json'),
+      homeDirectory: path.join(root, 'home'),
+    });
+    const fetchMock = stubSkillListResponse([
+      { id: 'proj-skill', name: 'proj-skill', path: path.join(repo, '.agents', 'skills', 'proj-skill'), description: 'skill' },
+    ]);
+
+    try {
+      expect(await fetchOpenCodeSkillsFromApi(createCtx(repo), repo, trust)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(0);
+
+      const { assessment } = await trust.assess(repo, { fresh: true });
+      await trust.trust(repo, assessment.fingerprint);
+
+      const skills = await fetchOpenCodeSkillsFromApi(createCtx(repo), repo, trust);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(skills?.map((skill) => skill.name)).toEqual(['proj-skill']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

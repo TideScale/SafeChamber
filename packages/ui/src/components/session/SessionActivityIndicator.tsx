@@ -7,13 +7,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { cn } from '@/lib/utils';
 
-/**
- * What a session row or aggregate is showing: its own turn running
- * (busy/retry), a pause kept open by a workflow run, a background subagent, a
- * background command or image, an agent waiting on its pull request, or a
- * finished turn the user has not seen.
- */
-type SessionActivityIndicatorState = 'running' | 'workflow' | 'subagent' | 'shell' | 'image' | 'pullRequest' | 'unread';
+type SessionActivityIndicatorState = 'running' | 'workflow' | 'subagent' | 'shell' | 'image' | 'pullRequest' | 'extensionWait' | 'failed' | 'unread';
 
 const PRESENTATION = {
   running: { icon: 'circle', colorClass: 'text-status-info', labelKey: 'sessions.sidebar.session.status.active' },
@@ -22,34 +16,22 @@ const PRESENTATION = {
   shell: { icon: 'terminal', colorClass: 'text-status-info', labelKey: 'sessions.sidebar.session.status.backgroundCommand' },
   image: { icon: 'image', colorClass: 'text-status-info', labelKey: 'sessions.sidebar.session.status.backgroundImage' },
   pullRequest: { icon: 'circle', colorClass: 'text-status-info', labelKey: 'sessions.sidebar.session.status.waitingOnPullRequest' },
+  extensionWait: { icon: 'timer', colorClass: 'text-status-info', labelKey: 'sessions.sidebar.session.status.waitingOnExtension' },
+  failed: { icon: 'error-warning', colorClass: 'text-status-error', labelKey: 'sessions.sidebar.session.status.failed' },
   unread: { icon: 'checkbox-circle', colorClass: 'text-status-success', labelKey: 'sessions.sidebar.session.status.unread' },
 } as const satisfies Record<SessionActivityIndicatorState, { icon: IconName; colorClass: string; labelKey: string }>;
 
-/**
- * Live-activity marker for one session row or aggregate. Each state has a
- * static icon, so a row says why it is busy without motion; motion lives in
- * the 1 Hz elapsed counter (see faa9c243). Waiting on a pull request shares
- * the running circle: a linked pull request already puts that icon on the row,
- * and the tooltip names the wait. The opt-in
- * `animatedActivityIndicators` preference replaces every running kind with the
- * shared `Spinner` (four steps a second); the unread icon stays.
- */
 export const SessionActivityIndicator: React.FC<{
   state: SessionActivityIndicatorState;
   className?: string;
-  /** Extra classes for the running kinds only (e.g. the switcher's pulse). */
   runningClassName?: string;
-  /**
-   * Name the state in a tooltip above the mark instead of the native title,
-   * as the sidebar's row marks do.
-   */
   tooltip?: boolean;
 }> = ({ state, className, runningClassName, tooltip = false }) => {
   const { t } = useI18n();
   const animated = useSessionDisplayStore((s) => s.animatedActivityIndicators);
   const presentation = PRESENTATION[state];
   const label = t(presentation.labelKey);
-  const running = state !== 'unread';
+  const running = state !== 'unread' && state !== 'failed';
 
   const mark = (
     <span

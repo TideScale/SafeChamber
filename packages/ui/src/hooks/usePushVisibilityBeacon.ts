@@ -20,8 +20,6 @@ const sendVisibility = (visible: boolean) => {
     return;
   }
 
-  // platform lets the server distinguish mobile (push recipients) from interactive surfaces
-  // (desktop/web/vscode) so it can suppress phone push only while an interactive client is visible.
   void apis.push.setVisibility({ visible, platform: getClientPlatform() });
 };
 
@@ -32,27 +30,35 @@ export const usePushVisibilityBeacon = (options?: { enabled?: boolean }) => {
       return;
     }
 
-    // Native (Capacitor): drive visibility AUTHORITATIVELY from App.appStateChange. The
-    // web signals (document.visibilityState / hasFocus) are unreliable in a WKWebView —
-    // hasFocus() often returns false while the app is active — which made the app report
-    // "hidden" while foregrounded and leaked push notifications. The server's focus gate
-    // suppresses push whenever a UI client is visible, so getting this right is what
-    // guarantees "no push while the app is active".
+    let interval: number | null = null;
+    const renewVisible = isCapacitorApp()
+      ? () => sendVisibility(true)
+      : () => { if (resolveVisibilityState() === 'visible') sendVisibility(true); };
+    const setBeating = (beating: boolean) => {
+      if (beating && interval === null) interval = window.setInterval(renewVisible, HEARTBEAT_MS);
+      if (!beating && interval !== null) {
+        window.clearInterval(interval);
+        interval = null;
+      }
+    };
+
     if (isCapacitorApp()) {
-      let active = true;
       let disposed = false;
       let removeListener: (() => void) | null = null;
-      const reportActive = () => sendVisibility(active);
+      const reportActive = (active: boolean) => {
+        setBeating(active);
+        sendVisibility(active);
+      };
 
+      setBeating(true);
       void import('@capacitor/app')
         .then(async ({ App }) => {
           if (disposed) return;
           const state = await App.getState().catch(() => null);
-          if (state) active = state.isActive === true;
-          reportActive();
+          if (disposed) return;
+          reportActive(state ? state.isActive === true : true);
           const handle = await App.addListener('appStateChange', ({ isActive }) => {
-            active = isActive === true;
-            reportActive();
+            reportActive(isActive === true);
           });
           if (disposed) {
             void handle.remove();
@@ -62,40 +68,29 @@ export const usePushVisibilityBeacon = (options?: { enabled?: boolean }) => {
         })
         .catch(() => undefined);
 
-      // Heartbeat so the server's visibility TTL never expires while the app is active.
-      const interval = window.setInterval(() => {
-        if (active) sendVisibility(true);
-      }, HEARTBEAT_MS);
-
       return () => {
         disposed = true;
-        window.clearInterval(interval);
+        setBeating(false);
         removeListener?.();
       };
     }
 
-    // Web / desktop: document-based visibility.
     if (typeof document === 'undefined') {
       return;
     }
 
     const report = () => {
-      sendVisibility(resolveVisibilityState() === 'visible');
-    };
-
-    const reportVisibleOnly = () => {
-      if (resolveVisibilityState() === 'visible') {
-        sendVisibility(true);
-      }
+      const visible = resolveVisibilityState() === 'visible';
+      setBeating(visible);
+      sendVisibility(visible);
     };
 
     const reportPageHidden = () => {
+      setBeating(false);
       sendVisibility(false);
     };
 
     report();
-
-    const interval = window.setInterval(reportVisibleOnly, HEARTBEAT_MS);
 
     document.addEventListener('visibilitychange', report);
     window.addEventListener('pagehide', reportPageHidden);
@@ -104,7 +99,7 @@ export const usePushVisibilityBeacon = (options?: { enabled?: boolean }) => {
     window.addEventListener('blur', report);
 
     return () => {
-      window.clearInterval(interval);
+      setBeating(false);
       document.removeEventListener('visibilitychange', report);
       window.removeEventListener('pagehide', reportPageHidden);
       window.removeEventListener('pageshow', report);

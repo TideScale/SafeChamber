@@ -60,6 +60,36 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         NotificationCenter.default.post(name: .capacitorDidFailToRegisterForRemoteNotifications, object: error)
     }
 
+    // A background push from the server that removes notifications whose cause was handled
+    // elsewhere (PushClearing), and sets the icon badge to the count that remains. iOS wakes
+    // the app for it unless the user swiped the app away; those notifications then go with
+    // the next visible push.
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        let entries = PushClearing.entries(in: userInfo)
+        guard !entries.isEmpty else {
+            completionHandler(.noData)
+            return
+        }
+        let badge = userInfo["badge"] as? Int
+        PushClearing.removeDelivered(entries) {
+            DispatchQueue.main.async {
+                // While the app is in front its badge stays cleared (sceneDidBecomeActive).
+                if let badge, application.applicationState != .active {
+                    if #available(iOS 17.0, *) {
+                        UNUserNotificationCenter.current().setBadgeCount(badge)
+                    } else {
+                        UIApplication.shared.applicationIconBadgeNumber = badge
+                    }
+                }
+                completionHandler(.newData)
+            }
+        }
+    }
+
 }
 
 /// APNs environment of this build: "development" for Xcode/dev-signed installs,
@@ -136,6 +166,22 @@ class BridgeViewController: CAPBridgeViewController {
         // App-local plugin: iOS Shortcuts / Siri new-session requests (ShortcutRequests.swift).
         bridge?.registerPluginInstance(ShortcutRequestsPlugin())
         bridge?.registerPluginInstance(RuntimeWebSocketPlugin())
+        bridge?.registerPluginInstance(MobileDevTunnelPlugin())
+        bridge?.registerPluginInstance(KeepAwakePlugin())
+        bridge?.registerPluginInstance(SharedFilesPlugin())
+        bridge?.registerPluginInstance(PushBannersPlugin())
+        restrictBridgeToMainFrame()
+    }
+
+    /// Capacitor answers its `bridge` message handler from every frame, and
+    /// WebKit exposes the handler to cross-origin frames too. Extension panels
+    /// and the dev-server preview are such frames, running pages the app does
+    /// not control, so only the app's own document may call native plugins.
+    private func restrictBridgeToMainFrame() {
+        guard let handler = (bridge as? CapacitorBridge)?.webViewDelegationHandler else { return }
+        let controller = handler.contentController
+        controller.removeScriptMessageHandler(forName: "bridge")
+        controller.add(MainFrameBridgeHandler(target: handler), name: "bridge")
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -213,6 +259,10 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let urlContext = connectionOptions.urlContexts.first {
             _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: urlContext.url, options: [:])
         }
+        // A quick action that launched the app arrives here rather than in performActionFor.
+        if let shortcutItem = connectionOptions.shortcutItem {
+            _ = openShortcut(shortcutItem)
+        }
         if let userActivity = connectionOptions.userActivities.first {
             _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, continue: userActivity) { _ in }
         }
@@ -246,6 +296,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         writeWidgetSnapshot()
     }
 
+    private static let dictateShortcutType = "com.openchamber.app.shortcut.dictate"
     private static let widgetAppGroup = "group.com.openchamber.app"
     private static let widgetSnapshotKey = "widgetSnapshot"
 
@@ -301,5 +352,45 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
         _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, continue: userActivity) { _ in }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(openShortcut(shortcutItem))
+    }
+
+    /// The quick actions are declared in Info.plist. A navigation action carries the deep link it
+    /// opens in its user info, so the routes stay in the web layer's vocabulary (`deepLinks.ts`).
+    /// Dictate starts the microphone, which no link may do since any app or web page can open
+    /// one, so it goes to the page through the shortcut inbox (ShortcutRequests.swift) instead;
+    /// only the system delivers a quick action.
+    @discardableResult
+    private func openShortcut(_ item: UIApplicationShortcutItem) -> Bool {
+        if item.type == SceneDelegate.dictateShortcutType {
+            ShortcutRequestInbox.deliverDictation()
+            return true
+        }
+        guard let text = item.userInfo?["url"] as? String, let url = URL(string: text) else {
+            return false
+        }
+        _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: url, options: [:])
+        return true
+    }
+}
+
+/// Forwards bridge messages of the main frame to Capacitor and drops the rest.
+private final class MainFrameBridgeHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: WKScriptMessageHandler?
+
+    init(target: WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }
+        target?.userContentController(userContentController, didReceive: message)
     }
 }

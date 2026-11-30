@@ -50,6 +50,10 @@ Démarre OpenChamber en mode headless lorsqu’il vaut `true` ou `1`. Les routes
 
 Origines autorisées à afficher OpenChamber dans un cadre sur leur propre page, séparées par des espaces, par exemple `https://dash.example.com`. `*` autorise n’importe quel site. Par défaut, seuls OpenChamber et ses apps desktop et mobile peuvent l’intégrer, ce qui empêche d’autres sites de superposer ses boutons.
 
+### `OPENCHAMBER_TRUSTED_PROXIES`
+
+Adresses des reverse proxies qui tournent sur une autre machine ou dans un autre conteneur, séparées par des virgules, par exemple `192.168.1.10` ou `172.18.0.0/16`. OpenChamber limite les tentatives de connexion échouées par client et ne lit l'adresse du client dans `X-Forwarded-For` que si la requête vient de cette machine ou d'une adresse de cette liste. Un proxy absent de la liste compte comme un seul client : les échecs d'une personne peuvent alors empêcher tous ceux qui passent par lui de se connecter pendant un moment.
+
 ### `OPENCHAMBER_DATA_DIR`
 
 Remplace le dossier de données OpenChamber. La valeur par défaut est `~/.config/openchamber`.
@@ -77,6 +81,12 @@ Remplace l’endpoint API de vérification des mises à jour. La plupart des uti
 ### `OPENCHAMBER_PACKAGE_MANAGER`
 
 Force le gestionnaire de paquets utilisé par les opérations de mise à jour lorsque l’auto-détection se trompe.
+
+## Rapports d'utilisation
+
+### `DO_NOT_TRACK`
+
+Désactive le rapport d'utilisation anonyme quand elle a une valeur autre que `0` ou `false`, par exemple `DO_NOT_TRACK=1`. Les vérifications de mise à jour continuent pour que les correctifs de sécurité vous parviennent, mais n'envoient plus l'identifiant d'installation anonyme. **Envoyer des rapports d'utilisation anonymes** apparaît désactivé dans les paramètres, avec la raison.
 
 ## Proxy
 

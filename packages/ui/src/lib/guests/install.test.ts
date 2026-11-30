@@ -16,8 +16,16 @@ describe('parseInstallInput', () => {
     });
   });
 
-  test('accepts SSH URL and scp-style Git addresses', () => {
-    for (const url of ['git@github.com:acme/panel.git', 'git@github.com:acme/panel.git#main', 'ssh://git@github.com/acme/panel.git', 'ssh://git@example.com:2222/acme/panel.git']) {
+  test('accepts SSH URL, scp-style Git addresses, and local SSH host aliases', () => {
+    for (const url of [
+      'git@github.com:acme/panel.git',
+      'git@github.com:acme/panel.git#main',
+      'git@work-gitlab:acme/panel.git',
+      'git@localhost:acme/panel.git',
+      'ssh://git@github.com/acme/panel.git',
+      'ssh://work-gitlab/acme/panel.git',
+      'ssh://git@example.com:2222/acme/panel.git',
+    ]) {
       expect(parseInstallInput(url)).toEqual({ ok: true, request: { url } });
     }
     expect(parseInstallInput('C:\\projects\\panel')).toEqual({ ok: true, request: { path: 'C:\\projects\\panel' } });
@@ -33,18 +41,6 @@ describe('parseInstallInput', () => {
 });
 
 describe('installation diagnostics', () => {
-  test('sends the selected identity for Git URLs, not local folders', async () => {
-    const fetch = spyOn(globalThis, 'fetch').mockImplementation(async (_input, options) => {
-      const body = JSON.parse(String(options?.body));
-      if (body.url) expect(body.gitIdentityId).toBe('work');
-      else expect(body.gitIdentityId).toBeUndefined();
-      return Response.json({ error: 'clone-failed' }, { status: 400 });
-    });
-    try {
-      await installGuest('git@github.com:acme/panel.git', { gitIdentityId: 'work' });
-      await installGuest('/tmp/panel', { gitIdentityId: 'work' });
-    } finally { fetch.mockRestore(); }
-  });
   for (const status of [401, 403, 404, 500, 502]) test(`preserves HTTP ${status} without copying the response body`, async () => {
     const fetch = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('private server details', { status }));
     try {

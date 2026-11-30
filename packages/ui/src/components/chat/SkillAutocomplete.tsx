@@ -11,12 +11,14 @@ import { AutocompleteLoadingRow, AutocompleteRowDetail, type AutocompleteScope }
 import { useAutocompleteSelectionScroll } from './composer/ui/useAutocompleteSelectionScroll';
 import { rankSkillAutocompleteItems } from './skillAutocompleteItems';
 import { useHeightMorph } from '@/lib/motion/useSizeMorph';
+import { mcpSkillServer } from '@/components/sections/skills/skillLocations';
 
 interface SkillInfo {
   name: string;
   scope: string;
   source?: string;
   description?: string;
+  path?: string;
 }
 
 const EMPTY_SKILLS: SkillInfo[] = [];
@@ -32,9 +34,9 @@ interface SkillAutocompleteProps {
   style?: React.CSSProperties;
 }
 
-/** Our authoring skill is delivered as a skill on disk, but it comes with the app. */
 const skillRowScope = (skill: SkillInfo): AutocompleteScope => {
   if (skill.name === 'openchamber-extensions') return 'openchamber';
+  if (mcpSkillServer(skill)) return 'opencode';
   return skill.scope === 'project' ? 'project' : 'user';
 };
 
@@ -46,25 +48,19 @@ export const SkillAutocomplete = React.forwardRef<SkillAutocompleteHandle, Skill
 }, ref) => {
   const { t } = useI18n();
   const containerRef = React.useRef<HTMLDivElement | null>(null);
-  // Narrowing as the user types, the box eases into its new height; its
-  // bottom edge stays on the composer (`bottom-full`), so it moves upward.
   useHeightMorph(containerRef);
   const isMobile = useUIStore((state) => state.isMobile);
-  // A caret placement brings its own max-height.
   const mobileMaxHeight = useMobileAutocompleteMaxHeight(containerRef, style?.maxHeight === undefined, 240);
   const [selectedIndex, setSelectedIndex] = React.useState(0);
   const selectedIndexRef = React.useRef(0);
   const itemRefs = React.useRef<(HTMLDivElement | null)[]>([]);
   const { listRef, onKeyboardNavigate } = useAutocompleteSelectionScroll(selectedIndex, itemRefs);
-  // Skills of the directory the composer sends to (session directory, or the
-  // Chats root for a chat draft), not of the project the app was on last.
   const effectiveDirectory = useEffectiveDirectory();
   const target = useComposerConfigDirectory(effectiveDirectory);
   const directory = target.status === 'resolved' ? target.directory : null;
   const skills = useSkillsStore((s) => target.status === 'pending'
     ? EMPTY_SKILLS
     : selectAvailableSkillsForDirectory(s, target.directory));
-  // An empty list before the first read is not "no skills".
   const skillsLoading = useSkillsStore((s) => target.status === 'pending'
     || (Boolean(directory) && !selectSkillsLoadedForDirectory(s, target.directory)));
   const loadSkills = useSkillsStore((s) => s.loadSkills);
@@ -73,8 +69,6 @@ export const SkillAutocomplete = React.forwardRef<SkillAutocompleteHandle, Skill
     if (directory) void loadSkills(directory);
   }, [directory, loadSkills]);
 
-  // Ranked in the render that shows them: an effect painted the last query's
-  // rows first, so the box moved twice per keystroke.
   const filteredSkills = React.useMemo(() => rankSkillAutocompleteItems(skills, searchQuery), [skills, searchQuery]);
 
   React.useEffect(() => {
@@ -152,7 +146,7 @@ export const SkillAutocomplete = React.forwardRef<SkillAutocompleteHandle, Skill
         }}
       >
         <span className="max-w-[60%] shrink-0 truncate font-semibold">{skill.name}</span>
-        <AutocompleteRowDetail scope={skillRowScope(skill)} description={skill.description} />
+        <AutocompleteRowDetail scope={skillRowScope(skill)} extension={mcpSkillServer(skill) ?? undefined} description={skill.description} />
       </div>
     );
   };

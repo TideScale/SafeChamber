@@ -15,8 +15,9 @@ import { copyTextToClipboard } from '@/lib/clipboard';
 import { useUIStore } from '@/stores/useUIStore';
 import { HoverTooltip } from '@/components/ui/row-tooltip';
 import { useI18n } from '@/lib/i18n';
-import { useMarkdownPresentation, type MarkdownPresentation } from './MarkdownPresentationContext';
+import { MarkdownSvgFailureContext, useMarkdownPresentation, type MarkdownPresentation } from './MarkdownPresentationContext';
 import { activateMarkdownFile, useOpenMarkdownFile } from './markdownFileReferences';
+import { stripAnsi } from './highlightsEngine';
 import type { MarkdownCodePlugin } from './streamdownCode';
 import { MarkdownDiff } from './MarkdownDiff';
 import { MarkdownSuggestionContext, isSuggestionLanguage, suggestionPatch } from './markdownSuggestion';
@@ -24,13 +25,13 @@ import { useChatSurfaceMode } from '../useChatSurfaceMode';
 import { isRunnableLanguage } from '@/lib/opencode/reply-command';
 import { onDemand } from '../uiBlocks/useUiBlockComponent';
 import type { RenderedCommand } from './ReplyCommand';
+import { CODE_LINE_CLASS, codeBlockHtml, codeLineHtml, codeLineInnerHtml } from './codeBlockHtml';
+import { useSettledCodeLines } from '@/hooks/useSettledCodeLines';
 
-// Complete prefix rows keep their identity in the worker client, so appending
-// code only renders changed rows. React owns every node; no HTML patching.
 const CodeLine = React.memo(function CodeLine({ tokens }: { tokens: HighlightToken[] }) {
   const empty = tokens.length === 0 || (tokens.length === 1 && tokens[0].content === '');
   return (
-    <span className="block before:content-[counter(line)] before:[counter-increment:line]">
+    <span className={CODE_LINE_CLASS}>
       {empty ? '\n' : tokens.map((token, index) => {
         const style: React.CSSProperties = {
           ...token.htmlStyle,
@@ -43,6 +44,14 @@ const CodeLine = React.memo(function CodeLine({ tokens }: { tokens: HighlightTok
   );
 });
 
+const settledLineMarkup = { line: codeLineHtml, lineContent: codeLineInnerHtml };
+
+function SettledCode({ lines }: { lines: HighlightToken[][] }) {
+  const ref = React.useRef<HTMLElement>(null);
+  const first = useSettledCodeLines(ref, lines, settledLineMarkup);
+  return <code ref={ref} className="[counter-increment:line_0] [counter-reset:line]" dangerouslySetInnerHTML={codeBlockHtml(first)} />;
+}
+
 const MarkdownCodeBody = React.memo(function MarkdownCodeBody({ source, language, incomplete, plugin }: {
   source: string;
   language: string;
@@ -50,19 +59,17 @@ const MarkdownCodeBody = React.memo(function MarkdownCodeBody({ source, language
   plugin: MarkdownCodePlugin;
 }) {
   const input = React.useMemo(() => ({
-    code: source,
-    language,
+    ...shownCode(source, language),
     isIncomplete: incomplete,
     themes: plugin.getThemes(),
   }), [source, language, incomplete, plugin]);
   const initial = React.useMemo(() => plugin.cached(input), [plugin, input]);
+  const [mountedSettled] = React.useState(!incomplete);
   type Display = { input: typeof input; result: HighlightResult };
   const [resolved, setResolved] = React.useState<(Display & { lineage: symbol }) | null>(null);
   const committed = React.useRef<{
     input: typeof input; plugin: MarkdownCodePlugin; lineage: symbol; display: Display; exact: boolean;
   } | null>(null);
-  // An edit or context change starts a new lineage, even if later input returns
-  // to an older source. Results from the abandoned lineage must not reappear.
   const lineage = React.useMemo(() => {
     const previous = committed.current;
     return previous?.plugin === plugin && previous.input.language === input.language
@@ -72,7 +79,6 @@ const MarkdownCodeBody = React.memo(function MarkdownCodeBody({ source, language
   const display = React.useMemo<Display>(() => {
     const current = resolved?.lineage === lineage ? resolved : null;
     if (current?.input === input) return current;
-    // Exact hits include policy-driven plain results (copy/export and line budgets).
     if (initial) return { input, result: initial };
     const previous = committed.current;
     const retained = previous?.lineage === lineage ? previous.display : null;
@@ -105,15 +111,25 @@ const MarkdownCodeBody = React.memo(function MarkdownCodeBody({ source, language
   return (
     <div data-streamdown="code-block-body" data-language={language}>
       <pre>
-        <code className="[counter-increment:line_0] [counter-reset:line]">
-          {display.result.tokens.map((tokens, index) => (
-            <CodeLine key={index} tokens={tokens} />
-          ))}
-        </code>
+        {mountedSettled ? (
+          <SettledCode lines={display.result.tokens} />
+        ) : (
+          <code className="[counter-increment:line_0] [counter-reset:line]">
+            {display.result.tokens.map((tokens, index) => (
+              <CodeLine key={index} tokens={tokens} />
+            ))}
+          </code>
+        )}
       </pre>
     </div>
   );
 });
+
+const shownCode = (source: string, language: string): { code: string; language: string } => (
+  language.toLowerCase() === 'ansi' ? { code: stripAnsi(source), language: 'text' } : { code: source, language }
+);
+
+const activeSvg = /<script|\son[a-z]+\s*=/i;
 
 type CodeProps = React.ComponentProps<'code'> & ExtraProps;
 
@@ -122,7 +138,6 @@ const sourceOf = (node: CodeProps['node']): string => (
   node?.children.map((child) => child.type === 'text' ? child.value : '').join('') ?? ''
 ).replace(/\n$/, '');
 
-// Loaded with the first command block; it keeps the session sync out of the Markdown renderer.
 const useReplyCommandCode = onDemand(() => import('./ReplyCommand').then((module) => module.ReplyCommandCode));
 
 function RunnableCode({ reply, ...props }: CodeProps & { reply: NonNullable<MarkdownPresentation['settledReply']> }) {
@@ -130,7 +145,7 @@ function RunnableCode({ reply, ...props }: CodeProps & { reply: NonNullable<Mark
   const ReplyCommandCode = useReplyCommandCode();
   if (!ReplyCommandCode) return <MarkdownCodeBlock {...props} command={null} />;
   return (
-    <ReplyCommandCode reply={reply} directory={directory} source={sourceOf(props.node)}>
+    <ReplyCommandCode reply={reply} directory={directory} language={languageOf(props.className)} source={sourceOf(props.node)}>
       {(command) => <MarkdownCodeBlock {...props} command={command} />}
     </ReplyCommandCode>
   );
@@ -139,8 +154,6 @@ function RunnableCode({ reply, ...props }: CodeProps & { reply: NonNullable<Mark
 export function MarkdownCode(props: CodeProps) {
   const { settledReply } = useMarkdownPresentation();
   const surface = useChatSurfaceMode();
-  // Only a finished reply on a surface with controls: a command still arriving
-  // could run cut short.
   const runnable = settledReply !== null && surface !== 'peek'
     && isRunnableLanguage(languageOf(props.className)) && sourceOf(props.node).trim().length > 0;
   return runnable ? <RunnableCode {...props} reply={settledReply} /> : <MarkdownCodeBlock {...props} command={null} />;
@@ -153,6 +166,7 @@ function MarkdownCodeBlock({ children, className, node, command, ...props }: Cod
   const incomplete = useIsCodeFenceIncomplete();
   const openFile = useOpenMarkdownFile();
   const [copied, setCopied] = React.useState(false);
+  const [failedSvg, setFailedSvg] = React.useState<string | null>(null);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   React.useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
@@ -165,11 +179,25 @@ function MarkdownCodeBlock({ children, className, node, command, ...props }: Cod
   const code = node?.children.map((child) => child.type === 'text' ? child.value : '').join('') ?? '';
   const copySource = sourceOf(node);
   const { purpose, onExportCode } = presentation;
+  const customRenderer = language === 'mermaid' || (language === 'openui-lang' && presentation.uiBlocks);
   React.useLayoutEffect(() => {
-    if (purpose && language !== 'mermaid') onExportCode?.(code, language);
-  }, [purpose, onExportCode, code, language]);
+    if (purpose && !customRenderer) {
+      const shown = shownCode(code, language);
+      onExportCode?.(shown.code, shown.language);
+    }
+  }, [purpose, customRenderer, onExportCode, code, language]);
 
-  if (language === 'mermaid' || (language === 'openui-lang' && presentation.uiBlocks)) {
+  if (language === 'svg' && presentation.svgFences && !activeSvg.test(code) && failedSvg !== code) {
+    return (
+      <MarkdownSvgFailureContext.Provider value={() => setFailedSvg(code)}>
+        <defaultComponents.code {...props} node={node} className={className}>
+          {children}
+        </defaultComponents.code>
+      </MarkdownSvgFailureContext.Provider>
+    );
+  }
+
+  if (customRenderer) {
     return (
       <defaultComponents.code {...props} node={node} className={className}>
         {children}

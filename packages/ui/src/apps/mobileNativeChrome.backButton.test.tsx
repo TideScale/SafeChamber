@@ -46,7 +46,7 @@ mock.module('@/components/sections/agents/AgentsSidebar', () => ({
 const dom = new Window({ url: 'http://localhost/mobile.html' });
 Object.assign(globalThis, {
   window: dom,
-  document: dom.document,
+  document: dom.document, CustomEvent: dom.CustomEvent,
   navigator: dom.navigator,
   HTMLElement: dom.HTMLElement,
   Element: dom.Element,
@@ -73,7 +73,16 @@ const { useGlobalSessionsStore } = await import('@/stores/useGlobalSessionsStore
 const { useSessionUIStore } = await import('@/sync/session-ui-store');
 const { useUIStore } = await import('@/stores/useUIStore');
 const { SettingsView } = await import('@/components/views/SettingsView');
-const { useMobileWebBackButton } = await import('./mobileNativeChrome');
+const { handleAndroidParentBack, useMobileWebBackButton } = await import('./mobileNativeChrome');
+
+test('Android Back does not navigate a chat covered by the run overview', () => {
+  const returnToParent = mock(() => {});
+  expect(handleAndroidParentBack(true, returnToParent)).toBe(false);
+  expect(returnToParent).not.toHaveBeenCalled();
+  expect(handleAndroidParentBack(false, returnToParent)).toBe(true);
+  expect(returnToParent).toHaveBeenCalledTimes(1);
+  expect(handleAndroidParentBack(false, null)).toBe(false);
+});
 
 type EntryState = { route?: AppRouteState; __openchamberBackGuard?: boolean } | null;
 type Entry = { state: EntryState; url: string };

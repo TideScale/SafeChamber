@@ -4,11 +4,14 @@ import { SessionEditorPanelProvider } from './SessionEditorPanelProvider';
 import { createOpenCodeManager, type OpenCodeManager } from './opencode';
 import { readMachineSetting } from './machine-settings';
 import { configureOpenCodeCredentials, openCodeCredentialSource } from './opencodeAuth';
+import { formatOpenCodeStatusProbes, runOpenCodeStatusProbes } from './opencodeStatusProbes';
+import { guardProjectStartCommandSource, openCodeTrust } from './opencodeTrust';
 import { configureProjectStartCommandSource, openCodeProjectStartCommandSource } from '../../web/server/lib/opencode/project-start-command.js';
 import { startGlobalEventWatcher, stopGlobalEventWatcher, setChatViewProvider } from './sessionActivityWatcher';
 import { pathsEqualWithNormalizedDriveLetter } from './pathUtils';
 import { resolveWorkspaceFolders } from './workspaceResolver';
 import { InlineCommentThreads, SIDEBAR_SURFACE_ID } from './InlineCommentThreads';
+import { registerAddLineCommentCommand } from './lineCommentCommand';
 import { applyConnectAttemptTimeout } from './networkDefaults';
 import { disposeOutputChannel, getOutputChannel } from './outputChannel';
 import { stopGitProcesses } from './bridge-git-process-runtime';
@@ -18,7 +21,6 @@ import { vscodeSettingsNavigationSchema, type VSCodeSettingsNavigation } from '.
 
 let chatViewProvider: ChatViewProvider | undefined;
 
-/** The webview's `{ drafts: [{ id, text }] }` snapshot, or null when it is not one. */
 function readDraftSnapshot(snapshot: unknown): Array<{ id: string; text: string }> | null {
   if (typeof snapshot !== 'object' || snapshot === null || !('drafts' in snapshot) || !Array.isArray(snapshot.drafts)) return null;
   const drafts: Array<{ id: string; text: string }> = [];
@@ -70,13 +72,11 @@ export async function activate(context: vscode.ExtensionContext) {
     const commands = await vscode.commands.getCommands(true);
 
     const preferred = [
-      // Newer VS Code naming
       'workbench.action.moveViewToSecondarySideBar',
       'workbench.action.moveViewToSecondarySidebar',
       'workbench.action.moveFocusedViewToSecondarySideBar',
       'workbench.action.moveFocusedViewToSecondarySidebar',
 
-      // Some builds use "Auxiliary Bar" naming
       'workbench.action.moveViewToAuxiliaryBar',
       'workbench.action.moveFocusedViewToAuxiliaryBar',
     ];
@@ -90,7 +90,6 @@ export async function activate(context: vscode.ExtensionContext) {
       const looksLikeMoveView = id.includes('workbench.action') && id.includes('move') && id.includes('view');
       if (!looksLikeMoveView) return false;
 
-      // Support both "secondary sidebar" and "auxiliary bar" naming.
       return (id.includes('secondary') && id.includes('side') && id.includes('bar')) || (id.includes('auxiliary') && id.includes('bar'));
     });
 
@@ -123,7 +122,6 @@ export async function activate(context: vscode.ExtensionContext) {
     if (moveToRightSidebarScheduled) return;
     moveToRightSidebarScheduled = true;
 
-    // Defer until after activation to avoid stealing focus during startup.
     setTimeout(() => {
       void (async () => {
         try {
@@ -136,30 +134,24 @@ export async function activate(context: vscode.ExtensionContext) {
   };
 
 
-  // Migration: clear legacy auto-set API URLs (ports 47680-47689 were auto-assigned by older extension versions)
   const config = vscode.workspace.getConfiguration('openchamber');
   const legacyApiUrl = readMachineSetting('apiUrl');
   if (/^https?:\/\/localhost:4768\d\/?$/.test(legacyApiUrl.trim())) {
     await config.update('apiUrl', '', vscode.ConfigurationTarget.Global);
   }
 
-  // Create OpenCode manager first
   openCodeManager = createOpenCodeManager(context);
-  // Quota lookups read provider credentials from the running OpenCode.
   configureOpenCodeCredentials(openCodeCredentialSource(openCodeManager));
-  // A new worktree runs the start command OpenCode keeps on the project record.
   const manager = openCodeManager;
-  configureProjectStartCommandSource(openCodeProjectStartCommandSource({
+  configureProjectStartCommandSource(guardProjectStartCommandSource(openCodeProjectStartCommandSource({
     buildOpenCodeUrl: () => {
       const apiUrl = manager.getApiUrl();
       if (!apiUrl) throw new Error('OpenCode API URL is not available');
       return apiUrl;
     },
     getOpenCodeAuthHeaders: () => manager.getOpenCodeAuthHeaders(),
-  }));
+  }), openCodeTrust));
 
-  // Create chat view provider with manager reference
-  // The webview will show a loading state until OpenCode is ready
   chatViewProvider = new ChatViewProvider(context, context.extensionUri, openCodeManager);
 
   context.subscriptions.push(
@@ -170,10 +162,8 @@ export async function activate(context: vscode.ExtensionContext) {
     )
   );
 
-  // Register sidebar/focus commands AFTER the webview view provider is registered
   context.subscriptions.push(
     vscode.commands.registerCommand('openchamber.openSidebar', async () => {
-      // Best-effort: open the container (if available), then focus the chat view.
       try {
         await vscode.commands.executeCommand('workbench.view.extension.openchamber');
       } catch (e) {
@@ -282,20 +272,20 @@ export async function activate(context: vscode.ExtensionContext) {
     })
   );
 
+  const openSessionInChat = async (sessionId: string) => {
+    if (await revealChatViewForPayload()) chatViewProvider?.openSession(sessionId);
+  };
   const showSessionNotification = createSessionNotifier({
     isChatAttended: () => vscode.window.state.focused
       && Boolean(chatViewProvider?.isVisible() || sessionEditorProvider?.hasVisiblePanel()),
     show: (message, ...actions) => vscode.window.showInformationMessage(message, ...actions),
-    openSession: async (sessionId) => {
-      if (await revealChatViewForPayload()) {
-        chatViewProvider?.openSession(sessionId);
-      }
-    },
+    openSession: openSessionInChat,
     openSessionLabel: t('Open Session'),
   });
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('openchamber.internal.showNotification', showSessionNotification)
+    vscode.commands.registerCommand('openchamber.internal.showNotification', showSessionNotification),
+    vscode.commands.registerCommand('openchamber.internal.openSession', (sessionId: unknown) => typeof sessionId === 'string' && sessionId ? openSessionInChat(sessionId) : undefined),
   );
 
   context.subscriptions.push(
@@ -306,8 +296,6 @@ export async function activate(context: vscode.ExtensionContext) {
   );
 
   context.subscriptions.push(
-    // The command id predates multi-run (it opened the removed Agent Manager
-    // panel); it stays so existing keybindings keep working.
     vscode.commands.registerCommand('openchamber.openAgentManager', async () => {
       const workspace = await selectNewSessionWorkspace();
       if (!workspace) {
@@ -376,10 +364,6 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.commands.registerCommand('openchamber.restartApi', async () => {
       try {
-        // Prefer the full in-app reload flow (overlay + managed restart via the
-        // bridge + config/data refresh) driven by the webview — same as after an
-        // OpenCode update. Fall back to a bare manager restart when no webview is
-        // open to drive it.
         if (chatViewProvider?.reloadOpenCode()) {
           return;
         }
@@ -407,10 +391,7 @@ export async function activate(context: vscode.ExtensionContext) {
         return;
       }
 
-      // Get file info for context
-      // false matches the relativePath broadcast for the active editor, so this attachment dedupes against the pin-selection suggestion.
       const filePath = vscode.workspace.asRelativePath(editor.document.uri, false);
-      // Get line numbers (1-based for display)
       const startLine = selection.start.line + 1;
       const endLine = selection.end.line + 1;
       const lineRange = startLine === endLine ? `${startLine}` : `${startLine}-${endLine}`;
@@ -518,13 +499,11 @@ export async function activate(context: vscode.ExtensionContext) {
       let prompt: string;
 
       if (selectedText) {
-        // Selection exists - explain the selected code
         const startLine = selection.start.line + 1;
         const endLine = selection.end.line + 1;
         const lineRange = startLine === endLine ? `${startLine}` : `${startLine}-${endLine}`;
         prompt = `${t('Explain the following Code / Text:')}\n\n${filePath}:${lineRange}\n\`\`\`${languageId}\n${selectedText}\n\`\`\``;
       } else {
-        // No selection - explain the entire file
         prompt = `${t('Explain the following Code / Text:')}\n\n${filePath}`;
       }
 
@@ -570,15 +549,8 @@ export async function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  // Comments are written where the code is: the thread opens on the selected
-  // lines and stays there until the message is sent. The composer chips remain
-  // the authoritative list, so the threads follow what the webview reports.
   const inlineCommentThreads = new InlineCommentThreads({
     submitDraft: async (payload) => {
-      // Same routing as Add to Context: a session tab the user is working in
-      // takes the comment; otherwise it goes to the sidebar, revealing it when
-      // needed. Opening a fresh tab for a comment left the user's sidebar chat
-      // ignored and a new tab in the way.
       const panelId = sessionEditorProvider?.addLineCommentToActivePanel(payload);
       if (panelId) {
         return panelId;
@@ -594,9 +566,6 @@ export async function activate(context: vscode.ExtensionContext) {
       return SIDEBAR_SURFACE_ID;
     },
     removeDraft: (draftId) => {
-      // Every surface is told, because each webview holds its own draft store
-      // and only the one actually holding the draft can drop it. Removal is
-      // idempotent everywhere else.
       sessionEditorProvider?.removeLineComment(draftId);
       chatViewProvider?.removeLineComment(draftId);
     },
@@ -614,25 +583,8 @@ export async function activate(context: vscode.ExtensionContext) {
   });
   context.subscriptions.push(inlineCommentThreads);
 
-  context.subscriptions.push(
-    vscode.commands.registerCommand('openchamber.addLineComment', () => {
-      const editor = vscode.window.activeTextEditor;
-      if (!editor) {
-        vscode.window.showWarningMessage(t('OpenChamber [Add Comment]: No active editor'));
-        return;
-      }
-      // Same rule the gutter `+` follows, so the two entry points cannot
-      // disagree about where a comment is allowed.
-      if (!inlineCommentThreads.canCommentOn(editor.document.uri)) {
-        vscode.window.showWarningMessage(t('OpenChamber [Add Comment]: File is outside the workspace'));
-        return;
-      }
-      inlineCommentThreads.openThread(editor.document.uri, editor.selection);
-    })
-  );
+  context.subscriptions.push(registerAddLineCommentCommand(inlineCommentThreads));
 
-  // Invoked by the thread's own Comment button, and by the gutter `+` flow,
-  // which both arrive as a CommentReply carrying the typed text.
   context.subscriptions.push(
     vscode.commands.registerCommand('openchamber.submitLineComment', async (reply: vscode.CommentReply) => {
       await inlineCommentThreads.submitReply(reply);
@@ -645,15 +597,8 @@ export async function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  // The webview reports its whole draft list whenever it changes; the threads
-  // follow it. Not contributed in package.json: internal wiring, not a command
-  // a user should find in the palette.
   context.subscriptions.push(
     vscode.commands.registerCommand('openchamber.internal.inlineCommentsSync', (message: { snapshot: unknown; surfaceId: string }) => {
-      // The snapshot crossed the webview boundary as JSON; the surface id was
-      // stamped by the provider that received it, so an untagged snapshot
-      // cannot be attributed and is ignored rather than applied to threads it
-      // may know nothing about.
       const drafts = readDraftSnapshot(message.snapshot);
       if (!drafts || !message.surfaceId) return;
       inlineCommentThreads.reconcile(message.surfaceId, drafts);
@@ -677,8 +622,8 @@ export async function activate(context: vscode.ExtensionContext) {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('openchamber.showSettings', (input?: VSCodeSettingsNavigation) => {
-      const navigation = input === undefined ? undefined : vscodeSettingsNavigationSchema.parse(input);
+    vscode.commands.registerCommand('openchamber.showSettings', (input?: VSCodeSettingsNavigation | null) => {
+      const navigation = input === undefined || input === null ? undefined : vscodeSettingsNavigationSchema.parse(input);
       sessionEditorProvider?.showSettings(navigation);
     })
   );
@@ -710,92 +655,12 @@ export async function activate(context: vscode.ExtensionContext) {
         }
       }
 
-      const safeFetch = async (input: string, timeoutMs = 6000) => {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), timeoutMs);
-        const startedAt = Date.now();
-        const openCodeAuthHeaders = openCodeManager?.getOpenCodeAuthHeaders() || {};
-        try {
-          const resp = await fetch(input, {
-            method: 'GET',
-            headers: { Accept: 'application/json', ...openCodeAuthHeaders },
-            signal: controller.signal,
-          });
-          const elapsedMs = Date.now() - startedAt;
-          const contentType = resp.headers.get('content-type') || '';
-          const isJson = contentType.toLowerCase().includes('json') && !contentType.toLowerCase().includes('text/html');
-
-          let summary = '';
-          if (isJson) {
-            const json = await resp.json().catch(() => null);
-            if (Array.isArray(json)) {
-              summary = `json[array] len=${json.length}`;
-            } else if (json && typeof json === 'object') {
-              const keys = Object.keys(json).slice(0, 8);
-              summary = `json[object] keys=${keys.join(',')}${Object.keys(json).length > keys.length ? ',…' : ''}`;
-            } else {
-              summary = `json[${typeof json}]`;
-            }
-          } else {
-            summary = contentType ? `content-type=${contentType}` : 'no content-type';
-          }
-
-          return { ok: resp.ok && isJson, status: resp.status, elapsedMs, summary };
-        } catch (error) {
-          const elapsedMs = Date.now() - startedAt;
-          const isAbort =
-            controller.signal.aborted ||
-            (error instanceof Error && (error.name === 'AbortError' || error.message.toLowerCase().includes('aborted')));
-          const message = isAbort
-            ? `timeout after ${timeoutMs}ms`
-            : error instanceof Error
-              ? error.message
-              : String(error);
-          return { ok: false, status: 0, elapsedMs, summary: `error=${message}` };
-        } finally {
-          clearTimeout(timeout);
-        }
-      };
-
-      const buildProbeUrl = (pathname: string, includeDirectory = true) => {
-        if (!resolvedApiUrl) return null;
-        const base = `${resolvedApiUrl.replace(/\/+$/, '')}/`;
-        const url = new URL(pathname.replace(/^\/+/, ''), base);
-        if (includeDirectory && workingDirectory) {
-          url.searchParams.set('directory', workingDirectory);
-        }
-        return url.toString();
-      };
-
-      const probeTargets: Array<{ label: string; path: string; includeDirectory?: boolean; timeoutMs?: number }> = [
-        { label: 'health', path: '/api/info', includeDirectory: false },
-        { label: 'config', path: '/api/config', includeDirectory: true },
-        { label: 'providers', path: '/api/provider', includeDirectory: true },
-        // Can be slower on large configs; keep the probe from producing false negatives.
-        { label: 'agents', path: '/api/agent', includeDirectory: true, timeoutMs: 12000 },
-        { label: 'commands', path: '/api/command', includeDirectory: true, timeoutMs: 10000 },
-        // OpenCode 2.0.8 removed `project.current`; the location probe below
-        // answers which project a directory belongs to, and `/api/project`
-        // lists the known ones.
-        { label: 'project', path: '/api/project', includeDirectory: false },
-        { label: 'location', path: '/api/location', includeDirectory: true },
-        // Session listing is what powers the sidebar. This helps diagnose "no sessions shown" bugs.
-        { label: 'sessions', path: '/api/session', includeDirectory: true, timeoutMs: 12000 },
-        { label: 'sessionStatus', path: '/api/session/active', includeDirectory: false },
-      ];
-
-      const probes = resolvedApiUrl
-        ? await Promise.all(
-            probeTargets.map(async (entry) => {
-              const url = buildProbeUrl(entry.path, entry.includeDirectory !== false);
-              if (!url) {
-                return { label: entry.label, url: '(none)', result: null as null };
-              }
-              const result = await safeFetch(url, typeof entry.timeoutMs === 'number' ? entry.timeoutMs : undefined);
-              return { label: entry.label, url, result };
-            })
-          )
-        : [];
+      const probes = await runOpenCodeStatusProbes({
+        resolvedApiUrl,
+        workingDirectory: primaryWorkspace ? workingDirectory : '',
+        authHeaders: openCodeManager?.getOpenCodeAuthHeaders() || {},
+        trust: openCodeTrust,
+      });
 
       const storedSettings = context.globalState.get<Record<string, unknown>>(SETTINGS_KEY) || {};
       const settingsKeys = Object.keys(storedSettings).filter((key) => key !== 'lastDirectory');
@@ -855,17 +720,7 @@ export async function activate(context: vscode.ExtensionContext) {
         debug?.lastError ? `Last error: ${debug.lastError}` : `Last error: (none)`,
         `Settings keys (stored): ${settingsKeys.length ? settingsKeys.join(', ') : '(none)'}`,
         probes.length ? '' : '',
-        ...(probes.length
-          ? [
-              'OpenCode API probes:',
-              ...probes.map((probe) => {
-                if (!probe.result) return `- ${probe.label}: (no url)`;
-                const { ok, status, elapsedMs, summary } = probe.result;
-                const suffix = ok ? '' : ` url=${probe.url}`;
-                return `- ${probe.label}: ${ok ? 'ok' : 'fail'} status=${status} time=${elapsedMs}ms ${summary}${suffix}`;
-              }),
-            ]
-          : []),
+        ...formatOpenCodeStatusProbes(probes),
         '',
       ];
 
@@ -881,9 +736,6 @@ export async function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  // Theme changes can update the `workbench.colorTheme` setting slightly after the
-  // `activeColorTheme` event. Listen for config changes too so we can re-resolve
-  // the contributed theme JSON and update Shiki themes in the webview.
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (
@@ -897,14 +749,11 @@ export async function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  // Subscribe to status changes - this broadcasts to webview
   context.subscriptions.push(
     openCodeManager.onStatusChange((status, error) => {
       chatViewProvider?.updateConnectionStatus(status, error);
       sessionEditorProvider?.updateConnectionStatus(status, error);
 
-      // Start/stop global event watcher based on connection status
-      // Mirrors web server and desktop behavior
       if (status === 'connected' && chatViewProvider && openCodeManager) {
         setChatViewProvider(chatViewProvider);
         void startGlobalEventWatcher(openCodeManager, chatViewProvider);
@@ -916,8 +765,6 @@ export async function activate(context: vscode.ExtensionContext) {
 
   registerGenerateCommitMessageCommand(context, openCodeManager);
 
-  // Start OpenCode API without blocking activation.
-  // Blocking here delays webview resolution and causes a blank panel until startup completes.
   void openCodeManager.start();
 }
 

@@ -65,6 +65,35 @@ describe('createSessionOwnershipIndex', () => {
     ]));
   });
 
+  test('uses verified active associated directory after configured owners and before project ID fallback', () => {
+    const owners = new Map([['nested', {
+      directory: '/linked/repository', projectId: 'app', projectRoot: '/projects/app',
+    }]]);
+    const sessions = [
+      ownershipSession('nested', { projectID: 'global', directory: '/linked/repository' }),
+      ownershipSession('wrong-directory', { projectID: 'global', directory: '/linked/other' }),
+      ownershipSession('configured', { directory: '/worktrees/app-feature/src' }),
+    ];
+    const ownership = createSessionOwnershipIndex(
+      sessions,
+      [{ id: 'app', normalizedPath: '/projects/app' }],
+      new Map([['/projects/app', [{ path: '/worktrees/app-feature' }]]]),
+      false,
+      [],
+      [],
+      [],
+      owners,
+    );
+
+    expect(ownership.bySessionId.get('nested')).toEqual({
+      projectId: 'app', projectRoot: '/projects/app', scopeDirectory: '/projects/app', kind: 'project',
+    });
+    expect(ownership.bySessionId.has('wrong-directory')).toBe(false);
+    expect(ownership.bySessionId.get('configured')?.kind).toBe('worktree');
+    expect(createSessionOwnershipIndex(sessions, [{ id: 'app', normalizedPath: '/projects/app' }], new Map(), true, [], [], [], owners)
+      .bySessionId.has('nested')).toBe(false);
+  });
+
   test('gives an exact project precedence over a colliding worktree', () => {
     const ownership = createSessionOwnershipIndex(
       [{ id: 'nested', directory: '/projects/app/packages/admin/src' } as Session],
@@ -156,6 +185,23 @@ describe('createSessionOwnershipIndex', () => {
     );
 
     expect(ownership.bySessionId.get('restored')?.projectId).toBe('configured-app');
+  });
+
+  test('indexes an archived child from a deleted managed worktree when search passes it as a session', () => {
+    const child = { ...ownershipSession('archived-child', {
+      projectID: 'opencode-app', directory: '/deleted/worktrees/feature',
+    }), parentID: 'parent', time: { created: 1, updated: 1, archived: 1 } };
+
+    const ownership = createSessionOwnershipIndex(
+      [child],
+      [{ id: 'configured-app', normalizedPath: '/projects/app' }],
+      new Map(),
+      false,
+      [],
+      [{ id: 'opencode-app', worktree: '/projects/app' }],
+    );
+
+    expect(ownership.bySessionId.get('archived-child')?.projectId).toBe('configured-app');
   });
 
   test('prefers authoritative project metadata over conflicting embedded metadata', () => {
@@ -302,4 +348,3 @@ describe('createSessionOwnershipIndex', () => {
     expect(ownership.archivedSessionsByProject.get('workspace')?.map((session) => session.id)).toEqual(['archived-parent']);
   });
 });
-

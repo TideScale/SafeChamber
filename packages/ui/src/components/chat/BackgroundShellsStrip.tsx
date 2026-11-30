@@ -16,6 +16,7 @@ import {
   useBackgroundShellsStore,
   type TrackedShell,
 } from '@/sync/background-shells';
+import { isForegroundShellStopping, useForegroundShellStopping, useForegroundShellStoppingIds } from './message/parts/foregroundShellStop';
 import { backgroundImagesOfSessions, useBackgroundImagesStore } from '@/sync/background-images';
 import type { RunningImageJob } from '@/lib/opencode/background-image';
 
@@ -26,12 +27,6 @@ interface BackgroundShellsStripProps {
 
 const COMMAND_TOOLTIP_DELAY_MS = 500;
 
-/**
- * Which sessions with background work belong to this session's tree. The tree
- * is resolved only for sessions that run something, and the result is
- * compared as a string, so the session list changing during a stream
- * re-renders nothing here.
- */
 const useTreeIds = (sessionId: string, workingSessionIds: ReadonlySet<string>): ReadonlySet<string> => {
   const treeKey = useGlobalSessionsStore(React.useCallback((state) => (
     workingSessionIds.size === 0
@@ -41,7 +36,6 @@ const useTreeIds = (sessionId: string, workingSessionIds: ReadonlySet<string>): 
   return React.useMemo(() => new Set(treeKey ? treeKey.split('\n') : []), [treeKey]);
 };
 
-/** Commands of this session and of its subagents. */
 const useSessionTreeShells = (sessionId: string): TrackedShell[] => {
   const treeIds = useTreeIds(sessionId, useBackgroundShellsStore((state) => state.sessionIds));
   return useBackgroundShellsStore(useShallow(React.useCallback((state) => (
@@ -49,7 +43,6 @@ const useSessionTreeShells = (sessionId: string): TrackedShell[] => {
   ), [treeIds])));
 };
 
-/** Images this session and its subagents are generating. */
 const useSessionTreeImages = (sessionId: string): RunningImageJob[] => {
   const treeIds = useTreeIds(sessionId, useBackgroundImagesStore((state) => state.sessionIds));
   return useBackgroundImagesStore(useShallow(React.useCallback((state) => (
@@ -57,7 +50,6 @@ const useSessionTreeImages = (sessionId: string): RunningImageJob[] => {
   ), [treeIds])));
 };
 
-/** Its own leaf, so the once-a-second tick re-renders this text alone. */
 const ShellElapsed: React.FC<{ startedAt: number }> = ({ startedAt }) => {
   const { t } = useI18n();
   const now = useDurationTickerNow(true);
@@ -71,19 +63,12 @@ const ShellElapsed: React.FC<{ startedAt: number }> = ({ startedAt }) => {
 
 const STOP_BUTTON_CLASS = 'shrink-0 text-status-error/80 hover:bg-transparent hover:text-status-error';
 
-/**
- * Stops commands through the same flow as a command's row in the chat: the
- * agent is told first, then the commands are removed. Commands of one session
- * go in one call, so stopping several tells that agent once and its
- * completions arrive together. A row stays disabled until OpenCode reports
- * its command ended and it leaves the list.
- */
 const useStopShells = (rootSessionId: string, rootDirectory: string | undefined) => {
   const { t } = useI18n();
   const [stoppingIds, setStoppingIds] = React.useState<ReadonlySet<string>>(() => new Set());
 
   const stop = React.useCallback((shells: readonly TrackedShell[]) => {
-    const pending = shells.filter((shell) => !stoppingIds.has(shell.id));
+    const pending = shells.filter((shell) => !stoppingIds.has(shell.id) && !isForegroundShellStopping(shell.id));
     if (pending.length === 0) return;
     setStoppingIds((current) => new Set([...current, ...pending.map((shell) => shell.id)]));
     const bySession = new Map<string, [TrackedShell, ...TrackedShell[]]>();
@@ -102,8 +87,6 @@ const useStopShells = (rootSessionId: string, rootDirectory: string | undefined)
         sessionDirectory,
         shells: [toStop(first), ...rest.map(toStop)],
       }).catch(() => {
-        // A command whose kill went through leaves the list on its own; the
-        // rest become stoppable again.
         setStoppingIds((current) => {
           const next = new Set(current);
           for (const shell of [first, ...rest]) next.delete(shell.id);
@@ -124,6 +107,7 @@ const ShellRow: React.FC<{
   onStop: (shell: TrackedShell) => void;
 }> = ({ shell, fromSubagent, stopping, onStop }) => {
   const { t } = useI18n();
+  const stoppingFromRow = useForegroundShellStopping(shell.id);
 
   return (
     <div className="flex oc-composer-row items-center gap-2 ps-3 pe-1.5">
@@ -134,8 +118,6 @@ const ShellRow: React.FC<{
             {shell.command}
           </span>
         </TooltipTrigger>
-        {/* The row shows one truncated line; the tooltip keeps the command's
-            own line breaks and indentation and wraps only overlong lines. */}
         <TooltipContent side="top" sideOffset={6} className="max-w-[min(36rem,90vw)] [text-wrap:wrap]">
           <ScrollableOverlay as="pre" outerClassName="max-h-[50vh]" className="whitespace-pre-wrap break-words font-mono typography-code" disableHorizontal>
             {shell.command}
@@ -153,7 +135,7 @@ const ShellRow: React.FC<{
               type="button"
               variant="ghost"
               size="sm"
-              disabled={stopping}
+              disabled={stopping || stoppingFromRow}
               onClick={() => onStop(shell)}
               onMouseDown={(event) => event.preventDefault()}
               aria-label={t('chat.backgroundShells.stopAria', { command: shell.command })}
@@ -169,13 +151,8 @@ const ShellRow: React.FC<{
   );
 };
 
-/** The name an image gets, without its folder; the path has no extension yet. */
 const imageName = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
-/**
- * An image being generated. OpenCode has no route that cancels an image job,
- * so the row has no Stop.
- */
 const ImageRow: React.FC<{ job: RunningImageJob; fromSubagent: boolean }> = ({ job, fromSubagent }) => {
   const { t } = useI18n();
 
@@ -202,13 +179,6 @@ const ImageRow: React.FC<{ job: RunningImageJob; fromSubagent: boolean }> = ({ j
   );
 };
 
-/**
- * Commands the agent left running in the background (dev servers, watchers,
- * test pages) and images it is generating, as a top row of the composer next
- * to the "looks done" hint. One item is its own row; several collapse into a
- * count that expands in place, so the composer grows by one row unless the
- * user asks for the list.
- */
 export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React.memo(({ sessionId, directory }) => {
   const { t } = useI18n();
   const shells = useSessionTreeShells(sessionId ?? '');
@@ -217,6 +187,7 @@ export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React
   const listId = React.useId();
   const { stoppingIds, stop } = useStopShells(sessionId ?? '', directory);
   const stopOne = React.useCallback((shell: TrackedShell) => stop([shell]), [stop]);
+  const foregroundStoppingIds = useForegroundShellStoppingIds();
 
   const count = shells.length + images.length;
   if (!sessionId || count === 0) return null;
@@ -243,8 +214,6 @@ export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React
     );
   }
 
-  // The header toggles the list, as the queue header does, and stops every
-  // command in it at once.
   return (
     <div role="group" className="border-b border-edge" aria-label={ariaLabel}>
       <div className="flex oc-composer-row items-center gap-2 ps-3 pe-1.5">
@@ -271,7 +240,6 @@ export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React
           </TooltipTrigger>
           <TooltipContent side="top" sideOffset={6}>{t(expanded ? 'contextTooltips.chat.shellsHide' : 'contextTooltips.chat.shellsShow')}</TooltipContent>
         </Tooltip>
-        {/* Stops the commands only: an image job cannot be cancelled. */}
         {shells.length > 0 ? (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -280,7 +248,7 @@ export const BackgroundShellsStrip: React.FC<BackgroundShellsStripProps> = React
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={shells.every((shell) => stoppingIds.has(shell.id))}
+                  disabled={shells.every((shell) => stoppingIds.has(shell.id) || foregroundStoppingIds.has(shell.id))}
                   onClick={() => stop(shells)}
                   onMouseDown={(event) => event.preventDefault()}
                   className={STOP_BUTTON_CLASS}

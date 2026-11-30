@@ -10,14 +10,10 @@ import { useI18n } from '@/lib/i18n';
 import { describeChange } from './changeStatus';
 import { changedPathName } from './changesTree';
 import { ChangedPathLabel } from './ChangedPathLabel';
+import { DiffCount } from '@/components/ui/diff-count';
 
-/** Line counts of a changed file; the side with nothing to say stays out on a narrow row. */
 export const ChangeStats: React.FC<{ insertions: number; deletions: number; hideZero?: boolean }> = ({ insertions, deletions, hideZero = false }) => (
-  <span className="shrink-0 typography-micro tabular-nums">
-    {hideZero && insertions === 0 ? null : <span style={{ color: 'var(--status-success)' }}>+{insertions}</span>}
-    {hideZero ? (insertions > 0 && deletions > 0 ? ' ' : null) : <span className="text-muted-foreground mx-0.5">/</span>}
-    {hideZero && deletions === 0 ? null : <span style={{ color: 'var(--status-error)' }}>-{deletions}</span>}
-  </span>
+  <DiffCount added={insertions} removed={deletions} hideZero={hideZero} className="typography-micro" />
 );
 
 interface ChangeRowProps {
@@ -31,11 +27,10 @@ interface ChangeRowProps {
   stats?: { insertions: number; deletions: number };
   rowPaddingClassName?: string;
   indentPx?: number;
-  /** Place the stage/unstage action at the row start (flat view) instead of the end (tree view). */
   actionAtStart?: boolean;
-  /** Tree view: the directory rows above already say where the file lives. */
   nameOnly?: boolean;
   showRevert?: boolean;
+  isSelected?: boolean;
 }
 
 export const ChangeRow = React.memo<ChangeRowProps>(function ChangeRow({
@@ -52,6 +47,7 @@ export const ChangeRow = React.memo<ChangeRowProps>(function ChangeRow({
   actionAtStart = false,
   nameOnly = false,
   showRevert = true,
+  isSelected = false,
 }) {
   const descriptor = useMemo(() => describeChange(file), [file]);
   const { t } = useI18n();
@@ -113,7 +109,6 @@ export const ChangeRow = React.memo<ChangeRowProps>(function ChangeRow({
           onClick={handleRevertClick}
           disabled={isReverting}
           className={cn(
-            // On a phone a long press on the row reverts; the button stays for screen readers.
             isMobile ? 'sr-only' : 'flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
           )}
           aria-label={t('gitView.changes.revertFileAria', { path: file.path })}
@@ -135,8 +130,10 @@ export const ChangeRow = React.memo<ChangeRowProps>(function ChangeRow({
         'group flex items-center gap-2 cursor-pointer',
         rowPaddingClassName ?? 'px-3',
         isMobile ? 'min-h-11 select-none rounded-md active:bg-interactive-hover' : 'py-1.5',
+        isSelected && 'rounded-md bg-[var(--interactive-selection)]/45',
       )}
       role="button"
+      aria-current={isSelected ? 'true' : undefined}
       tabIndex={0}
       onClick={onViewDiff}
       onKeyDown={handleKeyDown}
@@ -153,30 +150,31 @@ export const ChangeRow = React.memo<ChangeRowProps>(function ChangeRow({
           {descriptor.code}
         </span>
         <FileTypeIcon filePath={file.path} className="h-3.5 w-3.5 shrink-0" />
-        {(() => {
-          const lastSlash = file.path.lastIndexOf('/');
-          if (lastSlash === -1 || nameOnly) {
-            return (
-              <span
-                className="oc-ui-start-align flex-1 min-w-0 truncate typography-ui-label text-foreground"
-                style={{ direction: 'rtl', unicodeBidi: 'plaintext' }}
-                title={file.path}
-              >
-                {changedPathName(file.path)}
-              </span>
-            );
-          }
-          return <ChangedPathLabel path={file.path} nameFirst={isMobile} className="flex-1 typography-ui-label" />;
-        })()}
+        {nameOnly ? (
+          <span
+            className="oc-ui-start-align flex-1 min-w-0 truncate typography-ui-label"
+            style={{ direction: 'rtl', unicodeBidi: 'plaintext' }}
+            title={file.previousPath ? `${file.previousPath} → ${file.path}` : file.path}
+          >
+            {file.previousPath ? (
+              <span className="text-muted-foreground">{changedPathName(file.previousPath)}{' → '}</span>
+            ) : null}
+            <span className="text-foreground">{changedPathName(file.path)}</span>
+          </span>
+        ) : (
+          <ChangedPathLabel
+            path={file.path}
+            from={file.previousPath}
+            nameFirst={isMobile}
+            className="flex-1 typography-ui-label"
+          />
+        )}
         {actionAtStart ? (
           <>
             {statsLabel}
             {revertButton}
           </>
         ) : (
-          // Tree view: on hover the actions take the place of the stats, so
-          // nothing in the row moves. Narrow (touch) layouts have no hover and
-          // show both side by side.
           <span className="flex shrink-0 items-center justify-items-end gap-2 md:grid">
             <span
               className={cn(

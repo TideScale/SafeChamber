@@ -1,10 +1,15 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { beforeEach, describe, expect, test } from 'bun:test';
 import type { McpDraft } from './useMcpConfigStore';
+import { directoryEnvironment } from './test-support/directoryEnvironment';
+
+const environment = directoryEnvironment({ home: '/workspace', fakeTimers: false });
 
 /** The parts of the MCP write body these tests make claims about. */
 type CapturedMcpBody = {
   protocol?: string | null;
   codemode?: boolean | null;
+  pool?: boolean | null;
+  cwd?: string | null;
   oauth?: {
     client_id?: string;
     callback_port?: number;
@@ -26,27 +31,14 @@ const runtimeFetchMock = async (url: string, init?: RequestInit) => {
   return new Response(JSON.stringify({}), { headers: { 'Content-Type': 'application/json' } });
 };
 
-mock.module('@/lib/runtime-fetch', () => ({ runtimeFetch: runtimeFetchMock }));
-
-mock.module('@/lib/opencode/client', () => ({
-  opencodeClient: { getDirectory: () => '/workspace/project' },
-}));
-
-mock.module('@/stores/useProjectsStore', () => ({
-  useProjectsStore: {
-    getState: () => ({ getActiveProject: () => ({ path: '/workspace/project' }) }),
-  },
-}));
-
-mock.module('@/lib/configUpdate', () => ({
-  startConfigUpdate: mock(() => undefined),
-  finishConfigUpdate: mock(() => undefined),
-  updateConfigUpdateMessage: mock(() => undefined),
-}));
-
-mock.module('@/stores/useAgentsStore', () => ({
-  refreshAfterOpenCodeRestart: mock(async () => undefined),
-}));
+environment.respond(async (url, init) => {
+  if (url.pathname.startsWith('/api/config/mcp')) return runtimeFetchMock(`${url.pathname}${url.search}`, init);
+  if (url.pathname === '/api/fs/home') return Response.json({ home: '/workspace', chatsRoot: '/workspace/chats' });
+  if (url.pathname === '/api/location' || url.pathname === '/api/session') return Response.json({}, { status: 401 });
+  throw new Error(`Unexpected request: ${url}`);
+});
+const { useProjectsStore } = await import('./useProjectsStore');
+useProjectsStore.setState({ projects: [{ id: 'project', path: '/workspace/project' }], activeProjectId: 'project' });
 
 const { useMcpConfigStore } = await import('./useMcpConfigStore');
 
@@ -66,7 +58,7 @@ const remoteDraft = (overrides: Partial<McpDraft> = {}): McpDraft => ({
   oauthRedirectUri: '',
   oauthCallbackPort: '',
   oauthAuthServerMetadataUrl: '',
-  protocol: 'legacy',
+  protocol: 'auto',
   timeoutStartup: '',
   timeoutCatalog: '',
   timeoutExecution: '',
@@ -83,8 +75,8 @@ describe('useMcpConfigStore MCP body', () => {
     listResponse = [];
   });
 
-  test('saving legacy writes a removal so the config file stays clean', async () => {
-    await useMcpConfigStore.getState().updateMcp('example', remoteDraft({ protocol: 'legacy' }));
+  test('saving auto writes a removal so OpenCode uses its default negotiation', async () => {
+    await useMcpConfigStore.getState().updateMcp('example', remoteDraft({ protocol: 'auto' }));
     expect(lastBody().protocol).toBeNull();
   });
 
@@ -100,8 +92,8 @@ describe('useMcpConfigStore MCP body', () => {
   });
 
   test('saving a non-default protocol writes the value', async () => {
-    await useMcpConfigStore.getState().updateMcp('example', remoteDraft({ protocol: 'auto' }));
-    expect(lastBody().protocol).toBe('auto');
+    await useMcpConfigStore.getState().updateMcp('example', remoteDraft({ protocol: 'legacy' }));
+    expect(lastBody().protocol).toBe('legacy');
 
     await useMcpConfigStore.getState().updateMcp('example', remoteDraft({ protocol: '2026-07-28' }));
     expect(lastBody().protocol).toBe('2026-07-28');
@@ -112,9 +104,20 @@ describe('useMcpConfigStore MCP body', () => {
       type: 'local',
       url: '',
       command: ['npx', 'some-mcp'],
-      protocol: 'auto',
+      protocol: 'legacy',
+      pool: 'off',
+      cwd: ' ../tools ',
     }));
-    expect(lastBody().protocol).toBe('auto');
+    expect(lastBody().protocol).toBe('legacy');
+    expect(lastBody().pool).toBe(false);
+    expect(lastBody().cwd).toBe('../tools');
+  });
+
+  test('sharing preserves explicit choices and clears an override for default', async () => {
+    for (const [pool, expected] of [['on', true], ['off', false], ['default', null]] as const) {
+      await useMcpConfigStore.getState().updateMcp('example', remoteDraft({ pool }));
+      expect(lastBody().pool).toBe(expected);
+    }
   });
 
   test('the metadata URL is written into the oauth block', async () => {

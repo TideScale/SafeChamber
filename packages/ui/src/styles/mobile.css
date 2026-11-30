@@ -146,6 +146,13 @@
     -webkit-overflow-scrolling: touch;
   }
 
+  /* An expanded chat table reaches past the message text; the rule above
+     would clip it back (see index.css). */
+  :root.mobile-pointer:not(.desktop-runtime) .message-content-text:has(.markdown-content [data-streamdown="table-wrapper"][data-table-expanded="true"]) {
+    overflow-x: visible !important;
+    overflow-y: clip !important;
+  }
+
   :root.mobile-pointer:not(.desktop-runtime) [data-page-scroll-lock="true"] {
     overflow: hidden !important;
     overscroll-behavior: none;
@@ -956,7 +963,7 @@
    follow the 340ms wrapper morph in ChatInput. */
 /* The glass layer is the background, so it is exempt from the fade. */
 .oc-composer-morph-content-fade > :not([data-dictation-glass]) {
-  animation: oc-composer-morph-fade 0.18s ease-out 0.26s both;
+  animation: oc-composer-morph-fade 0.18s ease-out 0.26s backwards;
 }
 
 /* On a phone every dialog is a bottom sheet, like MobileOverlayPanel: dozens of

@@ -2,13 +2,14 @@ import { ensureChatsRootDirectory } from '@/lib/chatDirectories';
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as gitHttp from '@/lib/gitApiHttp';
 import { opencodeClient } from '@/lib/opencode/client';
+import { isWaitingSteer } from '@/lib/opencode/model';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useSessionWorktreeStore } from './session-worktree-store';
 import { expandSlashCommandGoalObjective, materializeOpenDraftSession, resolveSendSelection, routeMessage, useSessionUIStore } from './session-ui-store';
 import { ChildStoreManager } from './child-store';
-import { setSyncRefs } from './sync-refs';
-import { setActionRefs, setOptimisticRefs } from './session-actions';
+import { getAllSyncSessions, setSyncRefs } from './sync-refs';
+import { revertToMessage, setActionRefs, setOptimisticRefs } from './session-actions';
 import { useSkillsStore } from '@/stores/useSkillsStore';
 import { useSpaceArchivesStore } from '@/lib/spaces/space-archives';
 import { useCommandsStore } from '@/stores/useCommandsStore';
@@ -36,6 +37,20 @@ import { subscribeSpaceSessionProject } from './space-session-project';
  * These tests focus on the contract layer: that setAttachment/getAttachment work
  * correctly and that the contract helpers produce correct results.
  */
+
+// A send compares its selection with the server's session record. Unless a
+// test says otherwise, the server holds what the sync store holds.
+let serverSessionRead;
+beforeEach(() => {
+  serverSessionRead = spyOn(opencodeClient, 'getSession').mockImplementation(async (id) => (
+    getAllSyncSessions().find((session) => session.id === id) ?? { id }
+  ));
+});
+afterEach(() => serverSessionRead.mockRestore());
+
+// The client decides the model and agent writes inside its send order; a stub
+// does the same and keeps the result on the call it records.
+const withResolvedSelection = async (params) => Object.assign(params, await params.resolveSelection?.());
 
 describe('session-worktree-store worktree routing', () => {
   beforeEach(() => {
@@ -317,6 +332,40 @@ describe('routeMessage directory scoping', () => {
 
     expect(requests).toEqual([['committed', 'session-a', '/session/project'], ['shell', 'session-a'], ['shell', 'session-a']]);
   });
+
+  test('admits later input after committing a revert while the shell is still running', async () => {
+    const childStores = new ChildStoreManager();
+    const store = childStores.ensureChild('/session/project', { bootstrap: false });
+    setActionRefs(childStores, () => '/session/project');
+    store.setState({ session: [{ id: 'session-long-shell', revert: { messageID: 'msg_reverted' } }] });
+    let releaseShell = () => {};
+    const shellGate = new Promise((resolve) => { releaseShell = resolve; });
+    const admitted = [];
+    const commit = spyOn(opencodeClient, 'commitRevert').mockImplementation(async () => {
+      store.setState({ session: [{ id: 'session-long-shell' }] });
+    });
+    const shell = spyOn(opencodeClient, 'shellSession').mockImplementation(async (params) => {
+      admitted.push(params.command);
+      if (params.command === 'long-running') await shellGate;
+      return 'msg';
+    });
+    const runShell = (content) => routeMessage({ sessionId: 'session-long-shell', directory: '/session/project', content, providerID: 'provider-a', modelID: 'model-a', inputMode: 'shell' });
+    try {
+      const first = runShell('long-running');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const second = runShell('next');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const admittedBeforeExit = [...admitted];
+      releaseShell();
+      await Promise.all([first, second]);
+      expect(admittedBeforeExit).toEqual(['long-running', 'next']);
+    } finally {
+      releaseShell();
+      commit.mockRestore();
+      shell.mockRestore();
+      setActionRefs(new ChildStoreManager(), () => '');
+    }
+  });
 });
 
 describe('resolveSendSelection thinking level', () => {
@@ -393,7 +442,7 @@ describe('routeMessage agent the folder lacks (#5522)', () => {
     const originalSendCommand = opencodeClient.sendCommand;
     opencodeClient.listCommands = async () => [{ name: 'agent-check-test' }];
     opencodeClient.sendCommand = async (params) => {
-      calls.push(params);
+      calls.push(await withResolvedSelection(params));
     };
     try {
       await routeMessage({
@@ -527,6 +576,31 @@ describe('sendMessage captured target', () => {
     expect(calls[0].directory).toBe('/captured/project');
   });
 
+  // The send path defers a waiting question only after a plain prompt reached its session (#5391).
+  test('reports the route the send took and the session it went to', async () => {
+    const target = { runtimeKey: getRuntimeKey(), sessionId: 'session-captured', directory: '/captured/project' };
+    const send = async (content, inputMode = 'normal') => {
+      let sent;
+      await useSessionUIStore.getState().sendMessage(
+        content, 'provider-a', 'model-a', undefined, undefined, undefined, undefined, undefined, inputMode, { target, onSent: (route) => { sent = route; } },
+      );
+      return sent;
+    };
+    const listCommands = spyOn(opencodeClient, 'listCommands').mockImplementation(async () => [{ name: 'goal-route-test' }]);
+    const sendCommand = spyOn(opencodeClient, 'sendCommand').mockImplementation(async () => {});
+    const shellSession = spyOn(opencodeClient, 'shellSession').mockImplementation(async () => 'msg');
+    try {
+      expect(await send('hello')).toEqual({ route: 'prompt', sessionId: 'session-captured' });
+      expect(await send('/goal-route-test pause')).toEqual({ route: 'command', sessionId: 'session-captured' });
+      expect(await send('pwd', 'shell')).toEqual({ route: 'shell', sessionId: 'session-captured' });
+      expect([calls.length, sendCommand.mock.calls.length, shellSession.mock.calls.length]).toEqual([1, 1, 1]);
+    } finally {
+      listCommands.mockRestore();
+      sendCommand.mockRestore();
+      shellSession.mockRestore();
+    }
+  });
+
   test('does not send a captured target through a different runtime', async () => {
     let error = null;
     try {
@@ -650,6 +724,31 @@ describe('sendMessage captured target', () => {
     { target: { runtimeKey: getRuntimeKey(), sessionId: 'session-captured', directory: '/captured/project' } },
   );
 
+  test('[issue-7456] a send that keeps the session model switches nothing and follows nothing', async () => {
+    const selection = useSelectionStore.getState();
+    selection.clearSessionSelections('session-captured');
+    // Another client already moved the session to model-b.
+    opencodeClient.getSession = async () => ({ agent: 'build', model: { providerID: 'provider-a', id: 'model-b' } });
+    opencodeClient.sendMessage = async (params) => {
+      calls.push(await withResolvedSelection(params));
+      return 'msg';
+    };
+    const sendFromComposer = (keepSessionModel) => useSessionUIStore.getState().sendMessage(
+      'message', 'provider-a', 'model-a', 'build', undefined, undefined, undefined, undefined, 'normal',
+      { target: { runtimeKey: getRuntimeKey(), sessionId: 'session-captured', directory: '/captured/project' }, keepSessionModel },
+    );
+
+    await sendFromComposer(true);
+    expect(calls.at(-1).model).toBeUndefined();
+    // The session's model stays the one this composer follows, so a later pick is not mistaken for a stale one.
+    expect(useSelectionStore.getState().sessionFollowedModels.get('session-captured')).toBeUndefined();
+
+    selection.pickSessionModel('session-captured', 'provider-a', 'model-a');
+    await sendFromComposer(false);
+    expect(calls.at(-1).model).toEqual({ providerID: 'provider-a', id: 'model-a' });
+    expect(selection.getSessionModelPick('session-captured')).toBeNull();
+  });
+
   test('the send that switches the session to a picked agent settles the pick; a failed one gives it back', async () => {
     const selection = useSelectionStore.getState();
     selection.clearSessionSelections('session-captured');
@@ -695,11 +794,13 @@ describe('sendMessage captured target', () => {
     let finish;
     let started;
     const leaving = new Promise((resolve) => { started = resolve; });
-    opencodeClient.sendMessage = (params) => new Promise((resolve) => {
-      calls.push(params);
-      finish = resolve;
-      started();
-    });
+    opencodeClient.sendMessage = async (params) => {
+      calls.push(await withResolvedSelection(params));
+      return new Promise((resolve) => {
+        finish = resolve;
+        started();
+      });
+    };
     const sending = sendWithAgent('plan');
     await leaving;
     expect(selection.getSessionAgentPick('session-captured')).toBeNull();
@@ -1027,6 +1128,27 @@ describe('openNewSessionDraft project binding', () => {
       expect(useConfigStore.getState().currentModelId).toBe('chosen');
     } finally {
       finishActivation();
+      useConfigStore.setState(original);
+    }
+  });
+
+  test('paints the Chats default on a chat draft before discovery, and the project default on a project draft', () => {
+    const original = useConfigStore.getState();
+    useConfigStore.setState({
+      activateDirectory: () => new Promise(() => {}),
+      providers: [], agents: [], settingsDefaultsLoaded: false, isConnected: false,
+      settingsDefaultModel: 'global/model', settingsDefaultAgent: 'build',
+      chatsDefaultModel: 'chat/model', chatsDefaultVariant: 'high', chatsDefaultAgent: 'plan',
+    });
+    useProjectsStore.setState({ projects: [{ ...projectA, defaultModel: 'project/model' }, projectB] });
+    try {
+      useSessionUIStore.getState().openNewSessionDraft({ target: 'chat' });
+      expect(useConfigStore.getState()).toMatchObject({ currentProviderId: 'chat', currentModelId: 'model', currentVariant: 'high', currentAgentName: 'plan' });
+      useSessionUIStore.getState().openNewSessionDraft({ selectedProjectId: projectA.id });
+      expect(useConfigStore.getState().currentProviderId).toBe('project');
+      useSessionUIStore.getState().openNewSessionDraft({ target: 'chat' });
+      expect(useConfigStore.getState()).toMatchObject({ currentProviderId: 'chat', currentModelId: 'model' });
+    } finally {
       useConfigStore.setState(original);
     }
   });
@@ -2017,6 +2139,31 @@ describe('routeMessage skill invocation', () => {
     expect(sendMessageCalls).toHaveLength(0);
   });
 
+  test('a send captured on another runtime instance writes no file and sends nothing', async () => {
+    const originalWrite = opencodeClient.writeOpenCodeTempFiles;
+    const writes = [];
+    opencodeClient.writeOpenCodeTempFiles = async (directory, files, options) => {
+      if (options?.isCurrentRuntime && !options.isCurrentRuntime()) throw new Error('The file was not saved because the runtime changed.');
+      writes.push(files);
+      return files.map(({ filename }) => ({ filename, path: `/tmp/${filename}` }));
+    };
+    try {
+      await expect(routeMessage({
+        isCurrentRuntime: () => false,
+        sessionId: 'session-skill',
+        directory: '/skills/project',
+        content: 'see the archive',
+        providerID: 'provider-a',
+        modelID: 'model-a',
+        files: [{ type: 'file', mime: 'application/zip', url: `data:application/zip;base64,${btoa('PK')}`, filename: 'bundle.zip' }],
+      })).rejects.toThrow('runtime changed');
+      expect(writes).toHaveLength(0);
+      expect(sendMessageCalls).toHaveLength(0);
+    } finally {
+      opencodeClient.writeOpenCodeTempFiles = originalWrite;
+    }
+  });
+
   test('attaches a user-installed skill without caller-provided mentions', async () => {
     useSkillsStore.setState({
       skillsByDirectory: { '/skills/project': [{ name: 'grill-with-docs', path: '/skills/grill-with-docs/SKILL.md', scope: 'user', source: 'opencode' }] },
@@ -2091,6 +2238,22 @@ describe('routeMessage skill invocation', () => {
     expect(sendMessageCalls[0].skills.instructionFor(['audit'])).toBe('use: audit');
     expect(sendMessageCalls[0].messageId).toBeTruthy();
     expect(submissions).toBe(1);
+  });
+
+  test('only a steered prompt starts as a waiting steer; an ordinary send keeps its plain bubble', async () => {
+    const added = [];
+    setOptimisticRefs((input) => { added.push(input.message); }, () => {});
+
+    // Composer Send.
+    await routeMessage({ sessionId: 'session-plain', directory: '/skills/project', content: 'plain', providerID: 'provider-a', modelID: 'model-a' });
+    // Steer, and Send now from the queue: both hand the prompt over with delivery 'steer'.
+    await routeMessage({ sessionId: 'session-steer', directory: '/skills/project', content: 'steered', providerID: 'provider-a', modelID: 'model-a', delivery: 'steer' });
+
+    expect(added.map((message) => message.role)).toEqual(['user', 'user']);
+    expect(isWaitingSteer(added[0])).toBe(false);
+    expect('pending' in added[0]).toBe(false);
+    expect(isWaitingSteer(added[1])).toBe(true);
+    expect(sendMessageCalls.map((call) => call.delivery)).toEqual([undefined, 'steer']);
   });
 
   test('prefers a cached command over a same-name skill', async () => {
@@ -2194,6 +2357,42 @@ describe('routeMessage skill invocation', () => {
 
       await sendCommandCalls[0].commitRevert();
       expect(commitRevertCalls).toEqual([['session-command', '/skills/project']]);
+    });
+
+    test('waits for a pending revert before sending a slash command with context', async () => {
+      const childStores = new ChildStoreManager();
+      const store = childStores.ensureChild('/skills/project', { bootstrap: false });
+      store.setState({
+        session: [{ id: 'session-command', directory: '/skills/project' }],
+        message: { 'session-command': [{ id: 'msg_boundary', sessionID: 'session-command', role: 'user', time: { created: 1 } }] },
+      });
+      setActionRefs(childStores, () => '/skills/project');
+      setSyncRefs({}, childStores, '/skills/project');
+      let releaseStage = () => {};
+      const stageGate = new Promise((resolve) => { releaseStage = resolve; });
+      let started = () => {};
+      const stageStarted = new Promise((resolve) => { started = resolve; });
+      const stage = spyOn(opencodeClient, 'stageRevert').mockImplementation(async () => {
+        started();
+        await stageGate;
+      });
+      try {
+        const reverting = revertToMessage('session-command', 'msg_boundary');
+        await stageStarted;
+        const sending = sendCommandWithContext();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const sentBeforeStage = sendCommandCalls.length;
+        releaseStage();
+        await Promise.all([reverting, sending]);
+        expect(sentBeforeStage).toBe(0);
+        expect(sendCommandCalls).toHaveLength(1);
+        await sendCommandCalls[0].commitRevert();
+        expect(commitRevertCalls).toEqual([['session-command', '/skills/project']]);
+      } finally {
+        releaseStage();
+        stage.mockRestore();
+        setActionRefs(new ChildStoreManager(), () => '');
+      }
     });
 
     test('reads the marker where the session lives when the send names another directory', async () => {

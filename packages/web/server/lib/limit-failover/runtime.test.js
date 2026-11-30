@@ -62,10 +62,27 @@ describe('limit failure classification', () => {
     expect(classifyLimitFailure(quotaReport(), NOW)).toEqual({ resetAt: NOW + DEFAULT_EXHAUSTION_MS });
   });
 
-  it('counts OpenCode free-tier exhaustion and Console spend limits as quota errors', () => {
-    for (const type of ['provider.free-limit', 'provider.budget-limit', 'provider.model-budget-limit']) {
+  it('counts OpenCode free-tier exhaustion, Console spend limits and the Go limit as quota errors', () => {
+    for (const type of ['provider.free-limit', 'provider.budget-limit', 'provider.model-budget-limit', 'provider.go-limit']) {
       const report = quotaReport({ providerID: 'opencode', error: { type, message: '', body: null } });
       expect(classifyLimitFailure(report, NOW)).toEqual({ resetAt: NOW + DEFAULT_EXHAUSTION_MS });
+    }
+  });
+
+  it('counts the ChatGPT plan limits OpenCode types apart since 2.2.2, even when they arrive as a rate limit', () => {
+    const limit = (code) => ({ code, message: 'Limit', resets_in_seconds: 5 * 3600 });
+    for (const [type, body] of [
+      ['provider.chatgpt-limit', { error: limit('subscription_sharing_usage_limit_exceeded') }],
+      ['provider.chatgpt-workspace-limit', { error: limit('subscription_sharing_workplace_individual_usage_limit_exceeded') }],
+      // A streamed failure: OpenCode passes the whole `response.failed` frame as the body.
+      ['provider.chatgpt-limit', { type: 'response.failed', response: { status: 'failed', error: limit('subscription_sharing_usage_limit_exceeded') } }],
+    ]) {
+      const report = quotaReport({
+        providerID: 'openai',
+        error: { type, message: '', body: JSON.stringify(body) },
+        proposed: { retry: true, delay: 2_000 },
+      });
+      expect(classifyLimitFailure(report, NOW)).toEqual({ resetAt: NOW + 5 * 3_600_000 });
     }
   });
 
@@ -128,6 +145,18 @@ describe('limit failover decisions', () => {
   it('leaves a provider the user did not opt in alone', async () => {
     const { runtime } = createRuntime({ settings: { accountSwitchProviders: ['openai'] } });
     await expect(runtime.decide(quotaReport())).resolves.toEqual({ action: 'none' });
+  });
+
+  it('ignores invalid stored selections and non-array account settings', async () => {
+    const { runtime } = createRuntime({
+      settings: { accountSwitchProviders: 'anthropic', fallbackModel: 123, fallbackVariant: {} },
+    });
+    await expect(runtime.decide(quotaReport())).resolves.toEqual({ action: 'none' });
+    const fallback = createRuntime({
+      settings: { fallbackModel: 'openai/gpt-5.6', fallbackVariant: 123 },
+    });
+    await expect(fallback.runtime.decide(quotaReport()))
+      .resolves.toMatchObject({ action: 'switch-model', model: { providerID: 'openai', id: 'gpt-5.6' } });
   });
 
   it('ignores a short throttle', async () => {
@@ -408,6 +437,8 @@ describe('limit failover plugin', () => {
       expect(JSON.parse(fetchMock.mock.calls[0][1].body).error.type).toBe('provider.free-limit');
       await hooks.retry(retryEvent('provider.model-budget-limit'));
       expect(JSON.parse(fetchMock.mock.calls[1][1].body).error.type).toBe('provider.model-budget-limit');
+      await hooks.retry(retryEvent('provider.chatgpt-limit'));
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body).error.type).toBe('provider.chatgpt-limit');
 
       const none = retryEvent();
       await hooks.retry(none);
