@@ -1,6 +1,9 @@
 services:
   openchamber:
-    image: ghcr.io/openchamber/openchamber:latest
+    image: juancsucoder/safechamber:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
     # To build from this checkout instead of pulling the release image,
     # uncomment build and run: docker compose up -d --build
     # build:
