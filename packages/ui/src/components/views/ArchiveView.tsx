@@ -6,10 +6,11 @@ import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from '@/components/ui';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu';
-import { copyTextToClipboard } from '@/lib/clipboard';
+import { copySessionId, copySessionLink } from '@/lib/sessionClipboard';
 import { cn, formatDirectoryName } from '@/lib/utils';
 import { useI18n } from '@/lib/i18n';
-import { opencodeClient } from '@/lib/opencode/client';
+import { useFolderPresenceStore } from '@/lib/locations/folderPresence';
+import { useGoneFolderProbe } from '@/components/session/sidebar/list/goneFolderArchive';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { useUIStore } from '@/stores/useUIStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
@@ -20,11 +21,11 @@ import { useShallow } from 'zustand/react/shallow';
 import { SessionSearchInput } from '@/components/session/SessionSearchInput';
 import { requestReasoningReveal } from '@/components/chat/search/reasoningReveal';
 import { refreshSpaceArchives, useSpaceArchivesStore } from '@/lib/spaces/space-archives';
-import { selectArchivedSessions, selectActiveArchiveSessions, selectArchiveParentTitles } from './archive/sessionSelectors';
+import { useListedArchivedSessions, selectActiveArchiveSessions, selectArchiveParentTitles } from './archive/sessionSelectors';
 import { createSessionOwnershipIndex } from '@/components/session/sidebar/sessions/sessionOwnership';
 import { formatProjectLabel } from '@/components/session/sidebar/utils';
 import { resolveSidebarSessionLocations, type SidebarSessionLocation } from '@/components/session/sidebar/recent/sessionLocation';
-import { useProjectsStore } from '@/stores/useProjectsStore';
+import { archivedSessionRoots, useArchiveProjects } from './archive/useArchiveProjects';
 import { useGitAllBranches } from '@/stores/useGitStore';
 import { useGlobalSyncStore } from '@/sync/global-sync-store';
 import { useSidebarSpaces } from '@/lib/spaces/spaces-store';
@@ -33,7 +34,7 @@ import { ArchivedWorktreeRow } from './archive/ArchivedWorktreeRow';
 import { useWorktreeArchiveActions } from './archive/useWorktreeArchiveActions';
 import { isSessionDirectoryAdmitted } from '@/sync/session-admission-rule';
 import { openSessionLink } from '@/lib/router/openSessionFromRoute';
-import { useConversationSearch, type ConversationResult } from '@/hooks/useConversationSearch';
+import { useArchiveConversationSearch, type ConversationResult } from './archive/useArchiveConversationSearch';
 import { useMessageSearch } from '@/hooks/useMessageSearch';
 import { ConversationResultRow } from '@/components/search/ConversationResultRow';
 import { conversationContextFromLocation, type ConversationResultContext, type ConversationResultProject } from '@/components/search/conversationResultContext';
@@ -141,11 +142,11 @@ export function ArchiveSessionsView({ layout, onLeave }: {
   const setCurrentSession = useSessionUIStore((state) => state.setCurrentSession);
   const unarchiveSession = useSessionUIStore((state) => state.unarchiveSession);
   const homeDirectory = useDirectoryStore((state) => state.homeDirectory);
-  const projects = useProjectsStore((state) => state.projects);
+  const projects = useArchiveProjects();
   const worktreesByProject = useSessionUIStore((state) => state.availableWorktreesByProject);
   const gitBranches = useGitAllBranches(true);
   const spaceList = useSidebarSpaces();
-  const listedSessions = useGlobalSessionsStore(useShallow(selectArchivedSessions));
+  const listedSessions = useListedArchivedSessions();
   const activeSessions = useGlobalSessionsStore(useShallow(selectActiveArchiveSessions));
   const parentTitlePairs = useGlobalSessionsStore(useShallow(selectArchiveParentTitles));
   const sessionsStatus = useGlobalSessionsStore((state) => state.status);
@@ -177,14 +178,15 @@ export function ArchiveSessionsView({ layout, onLeave }: {
     const normalizedPath = normalizePath(project.path);
     return normalizedPath ? [{ id: project.id, normalizedPath }] : [];
   }), [projects]);
+  const goneDirectories = useFolderPresenceStore((state) => state.missing);
   const ownership = React.useMemo(() => createSessionOwnershipIndex(
     ownershipCandidates,
     ownershipProjects,
     worktreesByProject,
     false,
     [],
-    openCodeProjects,
-  ), [openCodeProjects, ownershipCandidates, ownershipProjects, worktreesByProject]);
+    openCodeProjects, [], undefined, [], undefined, goneDirectories,
+  ), [goneDirectories, openCodeProjects, ownershipCandidates, ownershipProjects, worktreesByProject]);
   const searchOwnership = React.useMemo(() => (hasSearchQuery ? createSessionOwnershipIndex(
     ownershipCandidates,
     ownershipProjects,
@@ -224,21 +226,7 @@ export function ArchiveSessionsView({ layout, onLeave }: {
   }) : NO_SEARCH_LOCATIONS), [gitBranches, homeDirectory, locationProjects, ownershipCandidates, searchOwnership, spaceLabelById, worktreesByProject]);
   const locationProjectById = React.useMemo(() => new Map(locationProjects.map((project) => [project.id, project])), [locationProjects]);
 
-  const unadmittedOwnedDirectories = React.useMemo(() => [...new Set(ownershipCandidates.flatMap((session) => {
-    const directory = resolveGlobalSessionDirectory(session);
-    return directory && ownership.bySessionId.has(session.id) && !isSessionDirectoryAdmitted(directory, projects, worktreesByProject) ? [directory] : [];
-  }))].sort().join('\n'), [ownership, ownershipCandidates, projects, worktreesByProject]);
-  const [goneDirectories, setGoneDirectories] = React.useState<ReadonlySet<string>>(() => new Set());
-  React.useEffect(() => {
-    if (!unadmittedOwnedDirectories) return undefined;
-    let current = true;
-    void Promise.all(unadmittedOwnedDirectories.split('\n').map(async (directory) => (
-      await opencodeClient.getDirectoryAvailability(directory) === 'missing' ? [directory] : []
-    ))).then((gone) => {
-      if (current) setGoneDirectories(new Set(gone.flat()));
-    });
-    return () => { current = false; };
-  }, [unadmittedOwnedDirectories]);
+  useGoneFolderProbe(ownershipCandidates);
 
   const sortedSessions = React.useMemo(
     () => listedSessions.filter((session) => {
@@ -246,7 +234,7 @@ export function ArchiveSessionsView({ layout, onLeave }: {
       return isSessionDirectoryAdmitted(directory, projects, worktreesByProject)
         || Boolean(directory && spaceArchives?.has(directory))
         || Boolean(directory && goneDirectories.has(directory) && ownership.bySessionId.has(session.id));
-    }).sort((a, b) => (b.time?.archived ?? 0) - (a.time?.archived ?? 0)),
+    }).sort((a, b) => (b.time?.archived ?? b.time?.updated ?? 0) - (a.time?.archived ?? a.time?.updated ?? 0)),
     [goneDirectories, listedSessions, ownership, projects, spaceArchives, worktreesByProject],
   );
 
@@ -288,22 +276,21 @@ export function ArchiveSessionsView({ layout, onLeave }: {
         projectId: project?.id,
       }));
     };
+    const archiveRoots = archivedSessionRoots(archivesByProject);
     for (const session of sortedSessions) {
       const directory = normalizePath(resolveGlobalSessionDirectory(session)) ?? '';
       if (directory && spaceArchives?.has(directory)) {
         bucketFor(directory, () => ({ key: directory, kind: 'space', label: labelOf(directory), directory })).sessions.push(session);
         continue;
       }
-      const projectRoot = normalizePath(ownership.bySessionId.get(session.id)?.projectRoot ?? null);
+      const projectRoot = archiveRoots.get(session.id) ?? normalizePath(ownership.bySessionId.get(session.id)?.projectRoot ?? null);
       if (projectRoot) {
         projectBucket(projectRoot).sessions.push(session);
         continue;
       }
       bucketFor(OTHER_BUCKET_KEY, () => ({ key: OTHER_BUCKET_KEY, kind: 'other', label: t('sessions.archivePage.other'), directory: '' })).sessions.push(session);
     }
-    for (const [root, entry] of archivesByProject) {
-      if (entry.archives.length > 0) projectBucket(root);
-    }
+    for (const [root, entry] of archivesByProject) if (entry.archives.length > 0) projectBucket(root);
     const order = { project: 0, space: 1, other: 2 } as const;
     return [...byKey.values()].sort((a, b) => order[a.kind] - order[b.kind] || a.label.localeCompare(b.label));
   }, [archivesByProject, labelOf, ownership, projects, sortedSessions, spaceArchives, t]);
@@ -388,7 +375,7 @@ export function ArchiveSessionsView({ layout, onLeave }: {
     const directory = normalizePath(resolveGlobalSessionDirectory(session));
     return { sessionId: session.id, title: session.title || t('sessions.sidebar.session.untitled'), projectLabel: projectLabelFor(session, directory), worktreeLabel: worktreeLabelFor(session), directory, archived: true, updatedAt: session.time?.archived ?? session.time?.updated };
   }), [projectLabelFor, searchedSessions, t, worktreeLabelFor]);
-  const conversationSearch = useConversationSearch({
+  const conversationSearch = useArchiveConversationSearch(searchedSessions, {
     enabled: hasSearchQuery, text: normalizedQuery, lifecycle: 'archived', searchIn: searchDirectories.length === 0 ? 'titles' : searchIn, author, metadataItems, directories: searchDirectories,
     isAdmitted: (directory) => Boolean(directory && searchDirectories.includes(directory)) && (isSessionDirectoryAdmitted(directory, projects, worktreesByProject) || Boolean(directory && spaceArchives?.has(directory)) || Boolean(directory && goneDirectories.has(directory))),
     branchOnly: true, pageSize: PAGE_SIZE,
@@ -471,18 +458,6 @@ export function ArchiveSessionsView({ layout, onLeave }: {
     });
   }, [t, unarchiveSession]);
 
-  const copySessionId = React.useCallback((sessionId: string) => {
-    void copyTextToClipboard(sessionId)
-      .then((result) => {
-        if (result.ok) {
-          toast.success(t('sessions.sidebar.session.copyId.success'));
-          return;
-        }
-        toast.error(t('sessions.sidebar.session.copyId.error'));
-      })
-      .catch(() => toast.error(t('sessions.sidebar.session.copyId.error')));
-  }, [t]);
-
   const countText = (count: number) => (count === 1
     ? t('sessions.archivePage.countSingle', { count })
     : t('sessions.archivePage.countPlural', { count }));
@@ -523,7 +498,7 @@ export function ArchiveSessionsView({ layout, onLeave }: {
       query={normalizedQuery}
       context={archiveSearchResultContext({ result, mobile })}
       mobile={mobile}
-      restorable={Boolean(session) && !(spaceArchives?.has(result.directory ?? '') ?? false)}
+      restorable={Boolean(session?.time?.archived) && !(spaceArchives?.has(result.directory ?? '') ?? false)}
       onOpen={() => { void openSessionLink(result.sessionId, null); onLeave(); }}
       onOpenExcerpt={(messageId) => { void openSessionLink(result.sessionId, messageId); onLeave(); }}
       onRestore={() => { if (session) restoreSession(session); }}
@@ -554,7 +529,7 @@ export function ArchiveSessionsView({ layout, onLeave }: {
     const renderMobileSessionRow = (session: Session, index: number, rows: Session[], inTile: boolean) => {
       const sessionDirectory = normalizePath(resolveGlobalSessionDirectory(session)) ?? '';
       const title = session.title || t('sessions.sidebar.session.untitled');
-      const restorable = !(spaceArchives?.has(sessionDirectory) ?? false);
+      const restorable = Boolean(session.time?.archived) && !(spaceArchives?.has(sessionDirectory) ?? false);
       const parentTitle = parentTitleAbove(rows, index);
       const showGroup = selectedBucket === null;
       const indent = inTile ? (session.parentID ? 'ps-[2.875rem]' : 'ps-[2.125rem]') : (session.parentID ? 'ps-7' : 'ps-4');
@@ -718,7 +693,7 @@ export function ArchiveSessionsView({ layout, onLeave }: {
 
   const renderSessionRow = (session: Session, index: number, rows: Session[], indent = false) => {
               const sessionDirectory = normalizePath(resolveGlobalSessionDirectory(session)) ?? '';
-              const restorable = !(spaceArchives?.has(sessionDirectory) ?? false);
+              const restorable = Boolean(session.time?.archived) && !(spaceArchives?.has(sessionDirectory) ?? false);
               const parentTitle = parentTitleAbove(rows, index);
               return (
                 <React.Fragment key={session.id}>
@@ -773,9 +748,13 @@ export function ArchiveSessionsView({ layout, onLeave }: {
                       </button>
                     </ContextMenuTrigger>
                     <ContextMenuContent className="min-w-[180px]">
-                      <ContextMenuItem className="[&>svg]:me-1" onClick={() => copySessionId(session.id)}>
+                      <ContextMenuItem className="[&>svg]:me-1" onClick={() => { void copySessionId(session.id, t); }}>
                         <Icon name="file-copy" className="me-1 h-4 w-4" />
                         {t('sessions.sidebar.session.menu.copyId')}
+                      </ContextMenuItem>
+                      <ContextMenuItem className="[&>svg]:me-1" onClick={() => { void copySessionLink(session.id, t); }}>
+                        <Icon name="link" className="me-1 h-4 w-4" />
+                        {t('sessions.sidebar.session.menu.copySessionLink')}
                       </ContextMenuItem>
                       {restorable ? (
                         <ContextMenuItem className="[&>svg]:me-1" onClick={() => restoreSession(session)}>

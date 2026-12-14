@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import path from 'path';
 
 import { registerSessionFoldersRoutes } from './routes.js';
+import { createSessionFoldersStore } from './store.js';
 
 const createRouteRegistry = () => {
   const routes = new Map();
@@ -62,6 +63,37 @@ const folderPayload = (updatedAt) => ({
 const folder = (id, name, sessionIds) => ({ id, name, sessionIds, createdAt: 1 });
 
 describe('session folders routes', () => {
+  it('imports exact folder ids, times and session origins after preceding route writes', async () => {
+    let text;
+    const store = createSessionFoldersStore({
+      path, openchamberDataDir: '/data', now: () => 10,
+      fsPromises: {
+        mkdir: async () => {}, unlink: async () => {}, rename: async () => {},
+        readFile: async () => text ?? missingFile(), writeFile: async (_file, next) => { text = next; },
+      },
+    });
+    const onChanged = vi.fn();
+    const stop = store.subscribe(onChanged);
+    const created = store.applyChanges([{ type: 'create', scopeKey: '/repo', folder: { id: 'local', name: 'Local', parentId: null, createdAt: 4 } }]);
+    try {
+      await store.importSnapshot((current) => {
+        expect(current.foldersMap['/repo']).toMatchObject([{ id: 'local' }]);
+        const remote = { id: 'remote', name: 'Imported', parentId: null, createdAt: 2, sessionIds: ['session'], sessionSources: { session: 'device' } };
+        return { snapshot: { ...current, foldersMap: { ...current.foldersMap, '/other': [remote] } }, value: null };
+      });
+      await created;
+      const stored = await store.readSnapshot();
+      expect(stored).toMatchObject({
+        updatedAt: 11,
+        foldersMap: {
+          '/repo': [{ id: 'local', createdAt: 4 }],
+          '/other': [{ id: 'remote', createdAt: 2, sessionSources: { session: 'device' } }],
+        },
+      });
+      expect(onChanged.mock.calls).toEqual([['user'], [undefined]]);
+    } finally { stop(); }
+  });
+
   it('uses unique temp files for concurrent saves', async () => {
     const { app, getRoute } = createRouteRegistry();
     const tempPaths = [];
@@ -70,7 +102,6 @@ describe('session folders routes', () => {
       mkdir: vi.fn(async () => {}),
       writeFile: vi.fn(async (tempPath) => {
         tempPaths.push(tempPath);
-        await new Promise((resolve) => setTimeout(resolve, 0));
       }),
       rename: vi.fn(async () => {}),
     };
@@ -642,7 +673,7 @@ describe('session folders routes', () => {
       const now = Date.now();
       const routes = createPersistingRoutes({
         ...folderPayload(20),
-        foldersMap: { '/repo': [folder('keep', 'Keep', [])] },
+        foldersMap: { '/repo': [folder('keep', 'Keep', ['s9'])] },
         deletedFolderIds: { gone: now - 1_000 },
       });
 
@@ -653,6 +684,61 @@ describe('session folders routes', () => {
 
       expect(response.body.foldersMap).toEqual({});
       expect(Object.keys(response.body.deletedFolderIds).sort()).toEqual(['gone', 'keep']);
+      expect(Object.keys(response.body.removedMemberIds['/repo'])).toEqual(['s9']);
+    });
+
+    describe('a member another device took out of a folder', () => {
+      const worktree = 'worktree:/repo-wt';
+      const stored = () => ({
+        ...folderPayload(20),
+        foldersMap: { '/repo': [folder('later', 'Later', ['moved', 'kept', worktree, 'deleted'])] },
+      });
+      const takeOut = [
+        { type: 'unassign', scopeKey: '/repo', sessionIds: ['moved', worktree], from: { moved: 'later', [worktree]: 'later' } },
+        { type: 'forget-sessions', sessionIds: ['deleted'] },
+      ];
+      const staleDevice = imported({ '/repo': [folder('own', 'later', ['moved', worktree, 'deleted', 'mine'])] });
+      const members = (response) => response.body.foldersMap['/repo'][0].sessionIds;
+
+      it('stays out when a device that never shared its folders imports them', async () => {
+        const routes = createPersistingRoutes(stored());
+        await routes.patch(takeOut);
+
+        const response = await routes.patch(staleDevice);
+
+        expect(members(response)).toEqual(['kept', 'mine']);
+      });
+
+      it('stays out after an older client writes its whole copy', async () => {
+        const routes = createPersistingRoutes(stored());
+        await routes.patch(takeOut);
+        await routes.post({ ...folderPayload(30), foldersMap: { '/other': [folder('o', 'O', [])] } });
+
+        const response = await routes.patch(staleDevice);
+
+        expect(members(response)).toEqual(['kept', 'mine']);
+      });
+
+      it('is no longer remembered once it is filed again', async () => {
+        const routes = createPersistingRoutes(stored());
+        await routes.patch(takeOut);
+
+        const response = await routes.patch([{ type: 'assign', scopeKey: '/repo', folderId: 'later', sessionIds: ['moved', worktree] }]);
+
+        expect(members(response)).toEqual(['kept', 'moved', worktree]);
+        expect(response.body.removedMemberIds).toEqual({ '/repo': { deleted: expect.any(Number) } });
+      });
+
+      it('can come back from an import once it was taken out over thirty days ago', async () => {
+        const routes = createPersistingRoutes(stored(), { now: () => Date.now() - 31 * 24 * 60 * 60 * 1000 });
+        await routes.patch(takeOut);
+        const later = createPersistingRoutes(JSON.parse(routes.state.persisted));
+
+        const response = await later.patch(staleDevice);
+
+        expect(members(response)).toEqual(['kept', 'moved', worktree, 'deleted', 'mine']);
+        expect(response.body.removedMemberIds).toEqual({});
+      });
     });
   });
 

@@ -13,12 +13,14 @@ This module owns shared Markdown parsing, sanitization, presentation, code highl
 - File links that reach system reveal use the Files tree's runtime restrictions. Browsers and VS Code have no matching system-file-manager action.
 - Scheme parsing avoids constructing a URL for ordinary highlighted identifiers and paths. Malformed href escapes retain their literal spelling.
 - Unsafe or unsupported links remain inert after policy filtering. VS Code does not resolve web-session links against its separate session backend.
+- An address written without a protocol becomes a link (`remarkBareLinks`) only in prose: a lowercase host under `com`, `org`, `net`, `io`, `dev`, `ai` or `ua` opens over https, and `localhost` or `127.0.0.1` with a port over http. A path, query or fragment in any script links whole; an address that runs into a character no address carries (`|`, `^`, `{`, `\`, a symbol) stays text, because a link to its prefix would go elsewhere. Such a link asks no third party for a favicon, since the agent never named it as a link. Code, math, existing links, raw `<a>` and `<code>` content, emails and paths stay text, as does a host with a capital letter. A copy returns the address as it was written, and an authored link whose label only resembles its address still copies as a link. Such a link is drawn left to right, so its slashes and port keep their order inside right-to-left text.
+- A session link (`openchamber://session/…`) or a bare session id in prose becomes a link to that session (`remarkSessionLinks`). A bare id counts only as `ses_` plus at least 20 letters or digits, standing alone: one that runs into a word, follows a `/`, `=` or `.`, or carries a file extension stays text, as do ids in code and existing links.
 - App-owned tracker, repository and commit routes take priority over extension claims. Click-time registry reads preserve that priority without subscribing every rendered link to registry changes.
 - Extension identifiers have no browser destination and copy as plain text. If the extension disappears they become text again; an unavailable phone panel or project leaves an ordinary URL usable and gives an identifier an explanatory toast. Installing a linked extension folder still requires capability approval. Reference parsing leaves authored inline anchors and code alone because inserting links there can nest anchors.
 - Author-provided HTML cannot supply application navigation metadata or arbitrary utility classes. Only approved language classes survive on code; surviving inputs are disabled checkboxes. Validated generated links can restore their application URL after hardening changes custom schemes.
 - Media `src` values remain HTTP(S) or relative addresses. Local files use validated source metadata, and only the upload route produced by `projectUploads.ts` receives client credentials on the relay.
 - Direction annotation runs after sanitization removes authored `dir`. Each prose block uses its own words, excluding code and independently resolved nested containers; adjacent raw HTML blocks contribute word boundaries. Uniform lists inherit their items' direction for markers and gutters, while mixed lists retain the surrounding direction.
-- Math recognition preserves CommonMark code and link destinations. Bracket math occupies its own container-relative line so escaped bracket prose stays prose. Single-dollar candidates stop at actual link boundaries before parsing consumes link punctuation; interval brackets and comparisons remain valid math, and URL labels remain readable URLs.
+- Math recognition preserves CommonMark code and link destinations. Bracket math occupies its own container-relative line so escaped bracket prose stays prose. Single-dollar candidates stop at actual link boundaries before parsing consumes link punctuation; interval brackets and comparisons remain valid math, and URL labels remain readable URLs. Currency-prefixed dollar signs (`HK$158`, `7,8 HK$`, `US$ 680`) neither open nor close inline math.
 - Disclosure scanning identifies boundaries and reparses the summary and body with the same CommonMark parser, including nested disclosures and container-relative quote markers. Heading tags inside summaries become heading nodes without their attributes so titles render with raw HTML enabled or disabled.
 - Static rendering drops only invisible top-level blocks and preserves inline joiners. Offline export shares the on-screen parser, policy and components, and awaits diagram loading before synchronous rendering.
 - Highlights import failure leaves code plain for that runtime because the import compiles WebAssembly requiring SIMD. ANSI display strips escapes and uses plain-text lexing because ANSI tokens merge text and invalidate source offsets; copying retains the original fence source.
@@ -55,6 +57,10 @@ This module owns shared Markdown parsing, sanitization, presentation, code highl
 
 ## Decisions
 
+### Why bare links cover 7 domain endings and lowercase hosts only
+
+Linking every registered ending turns file names into links to strangers' sites: `README.md`, `main.rs`, `deploy.sh`, `app.py`, `backup.zip` and `demo.mov` are all valid domains, and so are `user.name`, `user.email` and `test.run`. The list holds the endings agents wrote real sites under in 5,663 messages of recorded sessions (`com` 22 times, `dev` 7, `ai`, `io` and `net` once each) plus `org`, and `ua` at the maintainer's request; `app` stays out because of `OpenChamber.app`. A host with a capital letter is a name in a sentence: 116 of the 151 host-shaped words under the first 6 endings were "GitHub.com" or "GitLab.com", some as "GitLab.com/self-hosted". With both rules and those 6 endings the same messages give 41 links for 3% more parse time, 38 of them real addresses and 3 the phrase "non-github.com hosts", which links because a hyphenated host is a valid one. A loopback host needs its port, since "localhost" alone is a word.
+
 ### Why a remounted block reuses its parsed tree
 
 Streamdown parsed and transformed every block again whenever the block rendered, and the transcript remounts a row each time it scrolls back into view. Our patch (`bun-patches/streamdown@2.7.1.patch`, `ocParsed` in the block renderer) keeps the tree `runSync` returns per processor and source text, at most 400 blocks or 200,000 tree nodes per processor, oldest first out. A block over 32,000 characters or 50,000 nodes is parsed every time and never admitted, so one long file preview cannot flush the chat's entries, and the budget counts nodes because math expands a few characters into many. Streamdown already shares one processor between renderers whose plugins have the same names and serializable options, so the same source through the same processor gives the same tree; the plugins here read nothing but the source and their options. The tree is never handed out for mutation: when a block asks for URL transforms or element filtering, which rewrite the tree in place, it is parsed afresh. React elements are still built per render, because the components object is new per renderer. Scrolling back and forth through a long chat, parsing fell from 1.1 to 1.9 ms/s to under 0.1. Carry the patch over when bumping streamdown.
@@ -72,12 +78,14 @@ Settlement preserves the streaming part's mounted blocks and their media. Alread
 completed history uses whole-document static rendering; windowed documents use
 block splitting unless footnotes or link definitions require the whole source.
 
-### Why block arrival reads a stable ref and not changing context
+### Why streamed blocks appear without a fade
 
-Arrival metadata is captured when each block mounts, so updating the stream does
-not rerender every existing block. Initial blocks never reveal as new content;
-later commits retain their reveal decision across settlement, with bounded
-staggering when several blocks arrive together.
+A block committed mid-stream used to fade in over 320 ms, staggered by 55 ms
+when several arrived together. Each fade restyled its block on the main thread
+(355 animation style recalculations in a 26 s M5 stream trace) and kept
+Layerize busier, and dropping it cost 4.6 to 6.3% less renderer CPU on the
+stream in paired runs. A block now appears in place at once, in the native
+transcript and in the React renderer alike.
 
 ### Why static Markdown bypasses the block splitter
 
@@ -116,7 +124,7 @@ A full 340 KB document costs 470 ms to open in the recorded measurement. Windowi
 
 Mermaid clicks report through `onShowPopup`, which chat messages pass down from their message-level `ToolOutputDialog`. The Files Markdown preview, plan view, reference preview and skills page host no dialog, so they pass `hostsDiagramPreview` and `SimpleMarkdownRenderer` hosts the viewer for them. An implicit fallback for every caller was rejected: form Markdown, the reasoning and subagent output inside the tool-output dialog, the viewer's own diagram and the standalone `.mmd` preview would each open a modal of their own, so a click there stays inert. A caller's own `onShowPopup` always wins and the hosted viewer never mounts.
 
-The viewer module loads through `useOnDemandComponent`, not `React.lazy`: a rejected `lazy` import reaches the document's error boundary and replaces the Markdown, while here a failed load drops the preview, releases `isImagePreviewOpen` and the next click loads again. The viewer is the topmost dismissible layer (`usePreviewDismissLayer`): it sits above mobile sheets, registers with `mobileBackLayers` so the phone's Back closes it before the sheet or file under it, and takes Escape on the window in the capture phase so a Base UI dialog or sheet beneath it does not close on the same key. `useMarkdownRendererToolPopup` releases the global flag when the renderer unmounts with the viewer open, because nothing else resets it.
+The viewer module loads through `useOnDemandComponent`, not `React.lazy`: a rejected `lazy` import reaches the document's error boundary and replaces the Markdown, while here a failed load drops the preview, never sets `isImagePreviewOpen` and the next click loads again. The viewer is the topmost dismissible layer (`usePreviewDismissLayer`): it sits above mobile sheets, registers with `mobileBackLayers` so the phone's Back closes it before the sheet or file under it, and takes Escape on the window in the capture phase so a Base UI dialog or sheet beneath it does not close on the same key. The global `isImagePreviewOpen` flag follows the viewer itself: `useToolDialogEntry` sets it when the dialog opens and clears it when the dialog closes, unmounts or is hidden with its session, so no caller writes it.
 
 # Markdown file references
 
@@ -133,6 +141,7 @@ The shared renderer classifies and confirms local references before opening them
 - Ordinary local hrefs bypass prose-only filename filters. External schemes and protocol-relative URLs are rejected before decoding.
 - An identifier an extension claims (`remarkGuestLinks`) is a link with no href and `data-oc-guest-link`, which only that parser sets (`rehypeMarkdownPolicy` drops it from authored HTML). `MarkdownLink` draws it before any file, anchor or browser branch, so it never reaches file-reference classification; a claimed https link is checked against the app's own link readers at click (`guestLinkClick.ts`). The contract is in `packages/sdk/DOCUMENTATION.md`, *Links in messages*.
 - Encoded edge spaces remain part of the filename during resolution, existence checks, and file-tab navigation.
+- In the desktop shell, a link to `/api/fs/raw?download=true` on the window's own protocol and host saves the file through the runtime files API's `downloadFile`, the Files view's save path, so it uses the active runtime and its credentials. A link whose text names an existing project file still opens that file first, as on the web. Other runtimes leave the link to the browser, which follows it to the server's attachment answer.
 - A drag that starts on an inline-code or fenced-code file reference selects text as it does in surrounding prose, and the click at the end of that drag opens nothing (`activateMarkdownFile`), also when the pointer moved more than a few pixels at any point of the press but the browser selected nothing. Only a click a pointer produced ends a press (`detail > 0`), so `element.click()` and keyboard activation still open the file after a press released elsewhere. A file reference has no chip padding, so its edge starts a selection like the text around it. A plain click focuses the reference before opening it, as before, so Enter or Space works on it next. The code reference gives up its tab stop for the press (`releaseFileReferenceTabStop`), because Chromium moves focus to a tab stop on mousedown and a drag from a focused element never becomes a selection. A file reference drawn as a link keeps the browser's link behavior: a drag from it starts a link drag.
 
 ## Decisions
@@ -156,6 +165,10 @@ A link target can contain repeated spaces, angle brackets, or encoded `://` in i
 ### Why decoded href paths preserve whitespace
 
 Text references are trimmed as prose, but an href's encoded edge spaces identify a different file. Href resolution opts out of trimming, and stat checks and absolute file-tab targets retain those spaces.
+
+### Why the desktop saves a download link in the renderer and not in Electron main
+
+A desktop window sends a `target="_blank"` link to main's popup handler, which used to refuse it, and in packaged builds the relative link points at `openchamber-ui://app`, where no API answers. Main could download it, but main only knows the address and token the window was created with: a host switch inside the window does not tell it, so the file would come from the previous server, and a relay window has no address at all. Main also cannot tell the app's own click from a sandboxed HTML preview that opens the same URL. The renderer's `downloadFile` follows the active runtime, attaches its credentials, works over relay, and a preview frame cannot call it.
 
 ### Why a code file reference drops its tab stop while the pointer is down
 

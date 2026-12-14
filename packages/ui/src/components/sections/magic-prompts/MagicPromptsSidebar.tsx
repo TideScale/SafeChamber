@@ -1,10 +1,10 @@
 import React from 'react';
+import { SettingsProjectSelector } from '@/components/sections/shared/SettingsProjectSelector';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { useMagicPromptsStore } from '@/stores/useMagicPromptsStore';
 import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/i18n';
 import { SETTINGS_SECTION_TITLE_CLASS } from '@/components/sections/shared/SettingsSection';
-import { SettingsProjectSelector } from '@/components/sections/shared/SettingsProjectSelector';
 
 interface MagicPromptsSidebarProps {
   onItemSelect?: () => void;

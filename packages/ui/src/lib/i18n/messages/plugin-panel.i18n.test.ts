@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { pluginPanelI18n } from './plugin-panel.i18n';
 
-const locales = ['en', 'de', 'fr', 'nl', 'es', 'ja', 'pt-BR', 'uk', 'ko', 'pl', 'zh-CN', 'zh-TW', 'tr'] as const;
+const locales = ['en', 'de', 'fr', 'nl', 'es', 'ja', 'pt-BR', 'uk', 'ko', 'pl', 'zh-CN', 'zh-TW', 'tr', 'it', 'gl'] as const;
 
 const requiredKeys = [
   'chat.chatInput.toast.guestHasNoPanel',
@@ -31,6 +31,8 @@ const requiredKeys = [
   'chat.workStatus.linkedIssues.openGuest',
   'session.newWorktree.actions.startFromGuest',
   'contextPanel.plugin.actionDialog.description',
+  'contextPanel.plugin.toolDialog.description',
+  'chat.toolPart.cardOpenFailed',
   'contextRail.surface.plugin.badgeAriaSingle',
   'contextRail.surface.plugin.badgeAriaPlural',
   'contextRail.surface.plugin.badgeTooltipSingle',

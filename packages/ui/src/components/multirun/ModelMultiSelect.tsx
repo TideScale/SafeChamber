@@ -11,7 +11,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import { useModelLists } from '@/hooks/useModelLists';
 import { isRightToLeft, useI18n } from '@/lib/i18n';
 import { ModelPickerList, type ModelPickerEntry, type ModelPickerProvider } from '@/components/model-picker/ModelPickerList';
-import { useSpaceCatalogDirectory } from '@/lib/spaces/useSpaceCatalogDirectory';
+import { useRemoteCatalogDirectory } from '@/lib/locations/useRemoteCatalogDirectory';
 import { useSpaceModelPicker } from '@/lib/spaces/useSpaceModelPicker';
 import type { SpaceTarget } from '@/lib/spaces/space-model-offer';
 import { listModelVariantIds, type ModelVariantSource } from '@/lib/modelVariants';
@@ -97,13 +97,15 @@ export const ModelMultiSelect: React.FC<ModelMultiSelectProps> = ({
   spaceTarget = null,
 }) => {
   const { t } = useI18n();
-  const catalogDirectory = useSpaceCatalogDirectory(spaceTarget?.directory);
+  const catalogDirectory = useRemoteCatalogDirectory(spaceTarget?.directory);
   const providers: ModelPickerProvider[] = useConfigStore((state) => selectProvidersForDirectory(state, catalogDirectory));
   const toggleFavoriteModel = useUIStore((state) => state.toggleFavoriteModel);
   const isFavoriteModel = useUIStore((state) => state.isFavoriteModel);
   const { favoriteModelsList, recentModelsList } = useModelLists(catalogDirectory);
+  const isMobile = useUIStore((state) => state.isMobile);
   const hiddenModels = useUIStore((state) => state.hiddenModels);
   const providerOrder = useUIStore((state) => state.providerOrder);
+  const setProviderOrder = useUIStore((state) => state.setProviderOrder);
   const [isOpen, setIsOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState('');
   const space = useSpaceModelPicker(spaceTarget, providers, setIsOpen);
@@ -293,7 +295,9 @@ export const ModelMultiSelect: React.FC<ModelMultiSelectProps> = ({
                 disabled={!canAddModel}
                 maxHeightClassName="flex-1"
                 maxHeightStyle={{ maxHeight: availableHeight ? `${availableHeight}px` : '300px' }}
-                stickyHeaders
+                sectionRail={!isMobile}
+                stickyHeaders={isMobile}
+                onReorderProvider={!isMobile ? setProviderOrder : undefined}
                 tooltipsEnabled={isOpen}
                 isFavorite={(entry) => isFavoriteModel(entry.providerID, entry.modelID)}
                 onToggleFavorite={(entry) => toggleFavoriteModel(entry.providerID, entry.modelID)}

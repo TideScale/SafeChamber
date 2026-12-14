@@ -11,7 +11,10 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { isDesktopShell, restartDesktopApp } from '@/lib/desktop';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type I18nKey } from '@/lib/i18n';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog';
+import { parsePairingConnectionPayload } from '@/lib/connectionPayload';
+import { confirmConnectLinkHeaders, invalidConnectLinkKey } from '@/lib/connectLinkHeadersConfirm';
 
 type ConnectionState = 'idle' | 'testing' | 'success' | 'error';
 
@@ -28,7 +31,7 @@ export interface RemoteConnectionFormProps {
 
 type ProbeStatus = HostProbeResult['status'] | null;
 
-function getProbeStatusMessageKey(status: ProbeStatus): string | null {
+function getProbeStatusMessageKey(status: ProbeStatus): I18nKey | null {
   switch (status) {
     case 'ok':
       return null;
@@ -62,6 +65,7 @@ export function RemoteConnectionForm({
   showInstancePicker = false,
 }: RemoteConnectionFormProps) {
   const { t } = useI18n();
+  const headersConfirm = useConfirmDialog();
   const [url, setUrl] = useState(initialUrl);
   const [label, setLabel] = useState(initialLabel);
   const [state, setState] = useState<ConnectionState>('idle');
@@ -179,8 +183,15 @@ export function RemoteConnectionForm({
   }, []);
 
   const handleImport = useCallback(async () => {
-    setState('testing');
     setError('');
+    const payload = parsePairingConnectionPayload(connectLink);
+    if (!payload) {
+      setError(t(invalidConnectLinkKey(connectLink)));
+      setState('error');
+      return;
+    }
+    if (!await confirmConnectLinkHeaders(payload, headersConfirm.confirm, t)) return;
+    setState('testing');
     try {
       const config = await desktopHostsGet();
       const imported = await importDesktopHostPairing(connectLink, config.hosts);
@@ -198,7 +209,7 @@ export function RemoteConnectionForm({
       );
       setState('error');
     }
-  }, [connectLink, t]);
+  }, [connectLink, headersConfirm.confirm, t]);
 
   const isTesting = state === 'testing';
   const canTest = normalizedUrl !== null && !isTesting;
@@ -274,6 +285,7 @@ export function RemoteConnectionForm({
           <Button onClick={() => void handleImport()} disabled={isTesting || !connectLink.trim()}>
             {t('settings.remoteInstances.direct.import.action')}
           </Button>
+          {headersConfirm.dialog}
         </div>
       </div>
     );
@@ -363,7 +375,7 @@ export function RemoteConnectionForm({
               color: 'var(--status-warning)',
             }}
           >
-            {probeMessageKey ? t(probeMessageKey as Parameters<typeof t>[0]) : null}
+            {probeMessageKey ? t(probeMessageKey) : null}
           </div>
         )}
 
@@ -377,7 +389,7 @@ export function RemoteConnectionForm({
           >
             <div>
               <div className="font-semibold mb-1">{t('onboarding.remoteConnection.status.connectionFailed')}</div>
-              <div className="opacity-90">{probeMessageKey ? t(probeMessageKey as Parameters<typeof t>[0]) : null}</div>
+              <div className="opacity-90">{probeMessageKey ? t(probeMessageKey) : null}</div>
             </div>
             <div className="text-xs opacity-80">
               {probeResult.status === 'unreachable'

@@ -2,10 +2,14 @@ import { asNonEmptyString } from '../shared/guards.js';
 import { OpenChamberControlError } from './error.js';
 import { isLead, isListedAsChild, listedSession } from './listed-session.js';
 import { isOperatorChildSession, sessionParentId } from '../session-lineage.js';
+import { reportForSessionList, sessionReportMetadataSchema } from '../dispatch-results/report.js';
+import { createSessionReport } from './session-report.js';
 import type { SessionInfo, SessionListInput } from '@opencode/client';
 import type { ControlClient } from './opencode-client.js';
 import type { ControlInput, PublicSessionStatus } from './contracts.js';
 import type { ListedSession, ListedSessionRecord } from './listed-session.js';
+import type { SessionReportDependencies } from './session-report.js';
+import type { WatchedItem } from '../dispatch-results/bound-wait.js';
 import type { createWorkMembership } from '../session-work/membership.js';
 import type { createOpenChamberSessionService } from '../openchamber-sessions/routes.js';
 
@@ -24,7 +28,7 @@ export const positiveInteger = <Fallback extends number | null>(value: ControlIn
 interface SessionListingDependencies {
   assertSingleScope: (input: ControlInput) => void;
   resolveReadDirectory: (input: ControlInput, contextDirectory: ControlInput['directory']) => Promise<string | null | undefined>;
-  readSessionWorkSettings: () => Promise<{ enabled: boolean; pinnedInWork: boolean }>;
+  readSessionWorkSettings: () => Promise<{ enabled: boolean; pinnedInWork: boolean; doneHint: boolean }>;
   getClient: (directory?: string | null) => Promise<ControlClient>;
   activeSessions: (client: ControlClient) => Promise<Statuses>;
   asPublicStatus: (statuses: Statuses, sessionID: string | undefined) => Promise<PublicSessionStatus>;
@@ -33,6 +37,8 @@ interface SessionListingDependencies {
   workMembership: ReturnType<typeof createWorkMembership>;
   assertSessionExists: (client: ControlClient, sessionID: string) => Promise<ListedSessionRecord>;
   sessionService: Pick<ReturnType<typeof createOpenChamberSessionService>, 'archive'>;
+  updateSessionMetadata: SessionReportDependencies['updateSessionMetadata'];
+  boundWaits: { readWork: NonNullable<SessionReportDependencies['readWork']>; boundWait: (sessionId: string) => WatchedItem[] | null } | null;
 }
 
 export const createSessionListing = ({
@@ -47,8 +53,19 @@ export const createSessionListing = ({
   workMembership,
   assertSessionExists,
   sessionService,
+  updateSessionMetadata,
+  boundWaits,
 }: SessionListingDependencies) => {
   const FILTERED_PAGE_SIZE = 200;
+  const { report } = createSessionReport({
+    updateSessionMetadata,
+    readSession: async (sessionID) => assertSessionExists(await getClient(), sessionID),
+    readWork: boundWaits?.readWork,
+    readLastIdleId: async (sessionID) => {
+      const page = await (await getClient()).message.list({ sessionID, limit: 100, order: 'desc' });
+      return (Array.isArray(page?.data) ? page.data : []).find((record) => record?.type === 'idle')?.id ?? null;
+    },
+  });
 
   const listSessions = async (input: ControlInput, contextDirectory: ControlInput['directory'], contextSessionId: string | undefined) => {
     assertSingleScope(input);
@@ -64,7 +81,7 @@ export const createSessionListing = ({
     const everywhere = filtered && !scoped;
     const directory = everywhere ? null : await resolveReadDirectory(input, contextDirectory);
     const limit = positiveInteger(input.limit, filtered ? null : 10, 'limit');
-    const { enabled: workEnabled, pinnedInWork } = await readSessionWorkSettings();
+    const { enabled: workEnabled, pinnedInWork, doneHint } = await readSessionWorkSettings();
     if (inWork && !workEnabled) throw new OpenChamberControlError('In work is turned off in Settings', 409);
 
     const client = await getClient(directory ?? '');
@@ -105,9 +122,10 @@ export const createSessionListing = ({
           const title = (asNonEmptyString(record?.title) ?? '').toLowerCase();
           if (!terms.every((term) => title.includes(term))) continue;
         }
-        const session = listedSession(record, workEnabled ? { membership: workMembership, pinnedInWork } : null);
+        const session = listedSession(record, workEnabled ? { membership: workMembership, pinnedInWork, doneHint } : null);
         if (inWork && !session.inWork) continue;
-        collected.push(session);
+        const childReport = mine ? sessionReportMetadataSchema.safeParse(record.metadata).data ?? null : null;
+        collected.push(childReport ? { ...session, report: reportForSessionList(childReport, id ? boundWaits?.boundWait(id) ?? null : null) } : session);
         if (full()) break;
       }
       if (full()) break;
@@ -140,5 +158,11 @@ export const createSessionListing = ({
     return { sessionId: sessionID, archived: true };
   };
 
-  return { listSessions, archiveOwnSession };
+  const execute = (action: string, input: ControlInput, contextDirectory: ControlInput['directory'], contextSessionId: string | undefined) => {
+    if (action === 'session.list') return listSessions(input, contextDirectory, contextSessionId);
+    if (action === 'session.archive') return archiveOwnSession(input, contextSessionId);
+    return report(input, asNonEmptyString(contextSessionId));
+  };
+
+  return { execute };
 };

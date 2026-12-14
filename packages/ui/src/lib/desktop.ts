@@ -6,6 +6,9 @@ import { getRuntimeApiBaseUrl, getRuntimeKey, isSshForwardedRuntime } from '@/li
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { isVSCodeBootstrapPresent } from '@/lib/vscodeBootstrap';
 import { isUpdateChannel, type UpdateChannel } from '@/lib/updateChannel';
+import { getElectronRuntime, isElectronShell } from '@/lib/desktopRuntime';
+
+export { isElectronShell } from '@/lib/desktopRuntime';
 
 export type UpdateInfo = {
   available: boolean;
@@ -57,24 +60,10 @@ type DesktopBridgeGlobal = {
   ) => Promise<() => void>;
 };
 
-type ElectronRuntimeGlobal = {
-  runtime?: string;
-  arch?: string;
-  trayEnabled?: boolean;
-  nativeFrame?: boolean;
-};
-
-const getElectronRuntime = (): ElectronRuntimeGlobal | null => {
-  if (typeof window === 'undefined') return null;
-  return (window as unknown as { __OPENCHAMBER_ELECTRON__?: ElectronRuntimeGlobal }).__OPENCHAMBER_ELECTRON__ ?? null;
-};
-
 export const getDesktopBridge = (): DesktopBridgeGlobal | null => {
   if (typeof window === 'undefined') return null;
   return (window as unknown as { __OPENCHAMBER_DESKTOP__?: DesktopBridgeGlobal }).__OPENCHAMBER_DESKTOP__ ?? null;
 };
-
-export const isElectronShell = (): boolean => getElectronRuntime()?.runtime === 'electron';
 
 const getElectronPlatform = (): string | null => {
   if (typeof window === 'undefined') return null;
@@ -143,7 +132,7 @@ export const createDesktopThemeFileAPI = (): RuntimeAPIs['themeFiles'] => {
     async pick() {
       const pick = getDesktopBridge()?.pickThemeFile;
       if (!pick) return { status: 'unsupported' };
-      const file = z.object({ name: z.string(), size: z.number().nonnegative(), text: z.string() }).nullable().parse(await pick());
+      const file = z.object({ name: z.string(), size: z.number().nonnegative(), text: z.string().optional(), bytes: z.instanceof(Uint8Array).optional() }).nullable().parse(await pick());
       return { status: 'picked', file };
     },
   };
@@ -555,15 +544,6 @@ const pendingSessionLinksSchema = z.array(z.object({
 
 type PendingDesktopSessionLink = { sessionId: string; messageId: string | null; runtimeKey: string | null; requireKnownSession: boolean };
 
-export const takePendingDesktopExtensionInstalls = async (): Promise<string[]> => {
-  if (!isDesktopShell()) return [];
-  try {
-    const parsed = z.array(z.string()).safeParse(await invokeDesktop('desktop_take_pending_extension_installs'));
-    return parsed.success ? parsed.data : [];
-  } catch {
-    return [];
-  }
-};
 
 export const takePendingDesktopSessionLinks = async (): Promise<PendingDesktopSessionLink[]> => {
   if (!isDesktopShell() || !isDesktopLocalOriginActive()) return [];

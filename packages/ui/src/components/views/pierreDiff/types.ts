@@ -25,10 +25,12 @@ export interface PierreDiffViewerProps {
   fileDiff?: FileDiffMetadata;
   language: string;
   fileName?: string;
+  commentLabel?: string;
   commentOrigin?: DiffCommentOrigin;
   renderSideBySide: boolean;
   wrapLines?: boolean;
   layout?: 'fill' | 'inline';
+  suspended?: boolean;
   enableComments?: boolean;
   hideWhitespace?: boolean;
   hunkActions?: DiffHunkActions;

@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { asNonEmptyString, isBoolean } from '../shared/guards.js';
+import { asNonEmptyString, isBoolean, isRecord, isString } from '../shared/guards.js';
 import {
   AGENT_TOOL_ACTION_TITLES,
   OPENCHAMBER_AGENT_TOOL_ACTION_DEFINITIONS,
@@ -23,9 +23,13 @@ import {
   OPENCHAMBER_WORKFLOW_ACTION_DEFINITIONS,
   OPENCHAMBER_WORKFLOW_ANSWER_ACTION_DEFINITIONS,
   WORKFLOW_ANSWER_TOOL,
+  OPENCHAMBER_REPORT_ACTION_DEFINITIONS,
+  REPORT_TOOL,
   CONTROL_ONLY_PARAMETER_PROPERTIES,
 } from '../openchamber-control/actions.js';
-import { MAX_AGENTS_PER_RUN, MAX_CONCURRENT_AGENTS } from '../workflows/runtime.js';
+import { WORKFLOW_PARAMETER_PROPERTIES } from './workflow-guide.js';
+import { FETCH_WHEN_SERVER_ANSWERS, REPORT_PARAMETER_PROPERTIES, REPORT_SUBAGENT_HOOK, REPORT_TOOL_DESCRIPTION, WORKFLOW_ANSWER_PARAMETER_PROPERTIES, WORKFLOW_ANSWER_TOOL_DESCRIPTION } from './gated-tools.js';
+import { SCHEDULE_ONLY_PARAMETER_NAMES, SCHEDULE_PARAMETER_NAMES, SCHEDULE_PARAMETER_OVERRIDES, SCHEDULE_FIELD_PROPERTIES } from './schedule-parameters.js';
 import {
   isAgentPrompt,
   RENDER_PAGE_CLOSED_IN_CHAT_NOTE,
@@ -34,15 +38,10 @@ import {
   RENDER_PAGE_MAX_HTML_LENGTH,
   RENDER_PAGE_MAX_TITLE_LENGTH,
 } from '../openchamber-control/render-page.js';
-import {
-  SHARE_MAX_LABEL_LENGTH,
-  SHARE_MAX_RECIPIENTS,
-  SHARE_MAX_SUMMARY_LENGTH,
-  SHARE_MIN_HOURS,
-} from '../share-pages/runtime.js';
+import { SHARE_TOOL_PARAMETER } from '../share-pages/share-input.js';
 import { SECRET_CONNECTION_LOST_NOTE, SECRET_REQUEST_CLOSED_IN_CHAT_NOTE } from '../openchamber-control/secret-request.js';
 import { secretRunCommand, secretRunCommandLine } from '../openchamber-control/secret-run.js';
-import { RENDER_PAGE_UI_DESCRIPTION } from './render-tool.js';
+import { RENDER_PAGE_UI_DESCRIPTION, SHARE_FIELDS, shareFoldBlock } from './render-tool.js';
 import {
   ANSWER_FETCH_TIMEOUT,
   ANSWER_METADATA,
@@ -55,30 +54,18 @@ import {
 import { keepResponseAlive } from './keep-alive.js';
 import { SECRET_PARAMETER_PROPERTIES, SECRET_TOOL_DESCRIPTION } from './secret-tool.js';
 import { ACTIONS_PARAMETER_PROPERTIES, ACTIONS_TOOL_DESCRIPTION } from './actions-tool.js';
+import { ACTION_PARAMETER_NAMES, agentOnlyUsageError, LINK_PARAMETER, SECRET_RUN_FIELDS, unknownParameterError } from './action-parameters.js';
+import type { ParameterSchema } from './action-parameters.js';
 import { createProjectActionsTool } from '../openchamber-control/project-actions.js';
 import type { ProjectActionsDependencies } from '../openchamber-control/project-actions.js';
 import { createCallbackAddress } from './callback-address.js';
-import { LEAD_COMPACTION_HOOK, refusalThrownInScript, undeclaredOnlyForLead } from '../session-lead/agent-tool-plugin.js';
+import { LEAD_COMPACTION_HOOK, refusalThrownInScript } from '../session-lead/agent-tool-plugin.js';
+import { leadFieldError } from '../session-lead/actions.js';
 import { KNOWLEDGE_TOOL_DESCRIPTION, PLAN_SAVE_NOTE_HELPER } from './knowledge-guidance.js';
 import { controlErrorFields } from '../openchamber-control/error.js';
 import type { ControlInput } from '../openchamber-control/contracts.js';
 import type { ControlOptions, createOpenChamberControlService } from '../openchamber-control/service.js';
 import type { Application, ExpressFactory, Request } from '../shared/http-contracts.js';
-
-interface ParameterSchema {
-  type: string | string[];
-  description?: string;
-  enum?: string[];
-  properties?: Record<string, ParameterSchema>;
-  items?: ParameterSchema;
-  required?: string[];
-  additionalProperties?: boolean;
-  minimum?: number;
-  maximum?: number;
-  minItems?: number;
-  maxItems?: number;
-  maxLength?: number;
-}
 
 interface ActionDefinition {
   action: string;
@@ -144,36 +131,23 @@ interface ToolEntryOptions {
   parameters: Record<string, ParameterSchema>;
   codeMode: boolean;
   answers?: { waitsWhen: string; closedInChatNote: string; connectionLostNote: string } | null;
-  secretRun?: boolean;
+  secretRun?: boolean; shareFields?: readonly string[] | null;
 }
 
 export interface ResultFields {
   ok: boolean;
   action: AgentToolInput['action'];
-  data?: Awaited<ReturnType<NonNullable<AgentToolDependencies['executeAction']>>> | {
-    partial: true;
-    partialAction: unknown;
-    sessionId: unknown;
-    directory: unknown;
-  };
-  error?: { message: string; kind: 'usage' | 'runtime' };
+  data?: Awaited<ReturnType<NonNullable<AgentToolDependencies['executeAction']>>>
+    | { partial: true; partialAction: unknown; sessionId: unknown; directory: unknown };
+  error?: { message: string; kind: 'usage' | 'runtime'; code?: string };
   exitCode?: number;
 }
 
 const PLUGIN_ID = 'openchamber-agent-tool';
-const ACTIONS = new Set(Object.keys(AGENT_TOOL_ACTION_TITLES));
 
 const WEB_PARAMETER_NAMES = ['url', 'ref', 'selector', 'text', 'value', 'submit', 'direction', 'viewport', 'label', 'tabId', 'to', 'toSelector', 'key', 'paths', 'accept', 'dialog', 'gone', 'timeoutMs'];
 const MEMORY_ONLY_PARAMETER_NAMES = ['body', 'scope', 'memoryId', 'type'];
 const MEMORY_PARAMETER_NAMES = [...MEMORY_ONLY_PARAMETER_NAMES, 'title'];
-const SCHEDULE_ONLY_PARAMETER_NAMES = ['taskId', 'name', 'targetSessionId', 'daily', 'weekly', 'once', 'time', 'cron', 'timezone', 'disabled', 'runInWorktree', 'baseBranch', 'cleanupWorktree'];
-const SCHEDULE_PARAMETER_NAMES = [...SCHEDULE_ONLY_PARAMETER_NAMES, 'projectId', 'directory', 'prompt', 'model', 'variant', 'agent', 'goal', 'goalTokenBudget'];
-
-const SCHEDULE_PARAMETER_OVERRIDES = {
-  model: { type: 'string', description: 'provider/model; required unless targetSessionId is set. With targetSessionId, the task\'s model becomes that session\'s model; create the task without one to keep the session\'s own. A named model is checked against the catalog when the task is written' },
-  agent: { type: 'string', description: 'Only when the user asks. Default: build for a new session. With targetSessionId, the task\'s agent becomes that session\'s agent; without one the session keeps its own' },
-};
-
 const MEMORY_PARAMETER_OVERRIDES = {
   title: { type: 'string', description: 'As the session index spells it; prefer it over memoryId for an entry you can see. On save: at most 60 characters, no date (the store keeps dates)' },
   scope: { type: 'string', enum: ['global', 'project', 'both'], description: 'global: about the user, every project. project: this codebase. Required for save and delete; read and list search both when omitted' },
@@ -184,23 +158,14 @@ const ALL_PARAMETER_PROPERTIES = {
   directory: { type: 'string', description: "Absolute path; default: this session's directory" },
   sessionId: { type: 'string' },
   messageId: { type: 'string', description: 'Fork boundary' },
-  link: {
-    type: 'object',
-    properties: {
-      url: { type: 'string' },
-      title: { type: 'string' },
-      kind: { type: 'string', enum: ['change', 'issue'], description: 'change: pull, merge or change request. issue: task or ticket' },
-      identifier: { type: 'string', description: 'Short label such as !42 or OPS-7' },
-    },
-    required: ['url', 'title', 'kind'],
-    additionalProperties: false,
-  },
+  link: LINK_PARAMETER,
   taskId: { type: 'string' },
+  target: { type: 'object', description: 'Where the action runs. Default and { kind: "local" }: the machine running the calling agent. session.list with mine:true and no target includes every child you own.', properties: { kind: { type: 'string', enum: ['local', 'node', 'auto'] }, node: { type: 'string' } }, required: ['kind'], additionalProperties: false },
   targetSessionId: { type: 'string', description: 'Run in this session instead of a new one; empty on update clears it' },
   title: { type: 'string' },
   prompt: { type: 'string' },
   model: { type: 'string', description: "provider/model. session.create with an agent and no model runs that agent's bound model; with neither, it picks from models.list favorites or recents, or omits it; send and fork omit it to keep the session's model" },
-  agent: { type: 'string', description: 'Only when the user asks. Default: build for a new session, unchanged for an existing one' },
+  agent: { type: 'string', description: 'session.create without it takes the default agent from the user\'s settings or OpenCode config, which can be plan; pass build for a task that edits files, any other agent only when the user asks. send and fork without it keep the session\'s own' },
   variant: { type: 'string', description: 'Only when the user asks' },
   worktree: { type: 'string', description: 'Folder name of a new worktree, named after the task (fix-login-timeout). Required for session.moveToWorktree; on session.create only when the user asks, and uncommitted changes stay behind' },
   branch: { type: 'string', description: 'session.create: default the worktree name. work.name: the new name of a placeholder branch' },
@@ -213,6 +178,7 @@ const ALL_PARAMETER_PROPERTIES = {
   goalTokenBudget: { type: 'integer', minimum: 1000, maximum: 100_000_000, description: 'Requires goal' },
   returnResult: { type: 'boolean', description: 'create, send or fork with a prompt: the final answer arrives here as a message when the session finishes. Only when the user wants the outcome or your next step needs it' },
   ownWork: { type: 'boolean', description: 'session.create: the session is part of your own task, not one the user asked for. It nests under this session in the sidebar, the user does not talk to it, it cannot ask questions with tools, and with a prompt every answer it ends a turn with comes back here, whatever started that turn (your prompt, its own subagents finishing, a wait firing), until it is archived, unless returnResult is false. Leave it out when the user wants the session for themselves, to follow and talk to' },
+  lead: { type: 'boolean', description: 'session.create: start the session as a lead, one that owns a direction of work and hands it to its own sessions. Only when the user asks for a lead; not with ownWork' },
   lastAssistant: { type: 'boolean', description: 'Only the last assistant message' },
   limit: { type: 'integer', minimum: 1, description: 'Default 10' },
   all: { type: 'boolean', description: 'Include archived sessions, all messages, or older model versions' },
@@ -226,16 +192,7 @@ const ALL_PARAMETER_PROPERTIES = {
   withStatus: { type: 'boolean' },
   role: { type: 'string', enum: ['all', 'user', 'assistant'] },
   name: { type: 'string' },
-  daily: { type: 'string', description: 'HH:mm' },
-  weekly: { type: 'string', description: 'Comma-separated weekdays, 0 is Sunday' },
-  once: { type: 'string', description: 'YYYY-MM-DD' },
-  time: { type: 'string', description: 'HH:mm for weekly or once' },
-  cron: { type: 'string' },
-  timezone: { type: 'string', description: 'IANA' },
-  disabled: { type: 'boolean' },
-  runInWorktree: { type: 'boolean', description: 'Run each run in a fresh worktree of the project (git only); conflicts with targetSessionId' },
-  baseBranch: { type: 'string', description: 'Source ref the isolated run branches from (git only); default the checked-out HEAD at run time' },
-  cleanupWorktree: { type: 'boolean', description: 'False keeps the run\'s worktree and branch for review; default removes them when the run settles (git only)' },
+  ...SCHEDULE_FIELD_PROPERTIES,
   path: { type: 'string', description: 'Absolute, or relative to the session directory' },
   url: { type: 'string', description: 'http(s)' },
   ref: { type: 'string', description: 'An element from the last browser.snapshot, such as e12; reaches inside frames and shadow DOM' },
@@ -286,7 +243,7 @@ const MEMORY_PARAMETER_PROPERTIES = {
 
 const KNOWLEDGE_PARAMETER_PROPERTIES = {
   ...pickParameters(['projectId', 'directory']),
-  kind: { type: 'string', enum: ['note', 'todo', 'plan'] },
+  kind: { type: 'string', enum: ['note', 'todo', 'plan'], description: 'On list: only that kind; the other lists come back empty' },
   id: { type: 'string', description: 'From list or save; omit on save to create' },
   body: { type: 'string', description: 'Note at most 3000 characters, todo 1000, plan (whole markdown) 200000' },
   completed: { type: 'boolean', description: 'Todo state; false reopens it' },
@@ -325,7 +282,7 @@ const RENDER_PAGE_HTML_DESCRIPTION = [
 ].join(' ');
 
 const RENDER_PAGE_AWAIT_DESCRIPTION = [
-  "Wait for the user to choose, fill in fields, or both, on the page. With ui, the form adds its own Send button; add a Button only when the choice is between actions, and any Button sends the whole form. With html, give it one button whose click calls openchamber.submit(data, summary): data is the JSON your next step needs, summary the choice in a few words of the user's language, shown under the page. submit works only from a click on a waiting page and returns a promise; disable the button once it resolves.",
+  "Wait for the user to choose, fill in fields, or both, on the page. With ui, the form adds its own Send button; add a Button only when the choice is between actions, and any Button sends the whole form. With html, give it one button whose click calls openchamber.submit(data, summary): data is the JSON your next step needs, summary the choice in a few words of the user's language, shown under the page. submit works only from a click on a waiting page and returns a promise; disable the button once it resolves. The chat adds a note field under an html page, so the page needs no note field of its own: the user's note comes as the last line of summary and as data.note when data is an object or null, and the user can answer with the note alone, which returns data { note }.",
   "The call returns summary and data, or answered: false when the user declined or wrote in the chat instead; the note says which and what to do. In a session another agent started with ownWork nobody answers, so the call is refused; ask in text there.",
   "Reloaded, the page gets openchamber.answer set to its data, to show the choice. Base classes: .oc-options (a grid), .oc-option on a <button> (aria-pressed=\"true\" when chosen), .oc-button (the send button; data-variant=\"outline\" for a secondary action, \"destructive\" for a dangerous one).",
 ].join(' ');
@@ -345,32 +302,17 @@ const RENDER_PARAMETER_PROPERTIES = {
   answerLater: { type: 'boolean', description: RENDER_PAGE_LATER_DESCRIPTION },
 };
 
-const RENDER_PAGE_SHARE_DESCRIPTION = [
-  "For an answer from someone other than this chat's user, such as a colleague. The user sends each link and PIN from the card; you never see them. Answers arrive later as messages: don't wait. Not with awaitAnswer or answerLater.",
-  "The reader knows nothing of this chat: say plainly what is decided, why, and what each option means; put background in the same page (Tabs, Details).",
-  "Answer controls as in awaitAnswer. Images: data: or local files only.",
-].join(' ');
-
-const RENDER_SHARE_PARAMETER = {
-  type: 'object',
-  description: RENDER_PAGE_SHARE_DESCRIPTION,
-  properties: {
-    recipients: {
-      type: 'array',
-      minItems: 1,
-      maxItems: SHARE_MAX_RECIPIENTS,
-      items: { type: 'string', maxLength: SHARE_MAX_LABEL_LENGTH },
-      description: 'One name per person, as the user said it',
-    },
-    summary: { type: 'string', maxLength: SHARE_MAX_SUMMARY_LENGTH, description: 'html only: one line on what the page asks' },
-    expectAnswer: { type: 'boolean', description: 'false: read-only page' },
-    expiresInHours: { type: 'number', minimum: SHARE_MIN_HOURS, description: 'Default and maximum two working days; shorter only if the user asks' },
-  },
-  required: ['recipients'],
-  additionalProperties: false,
+const NESTED_PARAMETER_SCHEMAS = {
+  link: ALL_PARAMETER_PROPERTIES.link, target: ALL_PARAMETER_PROPERTIES.target,
+  edits: CONTROL_ONLY_PARAMETER_PROPERTIES.edits,
+  strands: CONTROL_ONLY_PARAMETER_PROPERTIES.strands,
+  tracks: CONTROL_ONLY_PARAMETER_PROPERTIES.tracks,
+  questions: CONTROL_ONLY_PARAMETER_PROPERTIES.questions,
+  share: SHARE_TOOL_PARAMETER,
+  inputs: SECRET_PARAMETER_PROPERTIES.inputs,
 };
-
 const USAGE_PARAMETER_PROPERTIES = {
+  target: ALL_PARAMETER_PROPERTIES.target,
   providerId: { type: 'string', description: 'One provider, such as claude or codex, from an earlier read; omit for every configured provider' },
 };
 
@@ -380,39 +322,14 @@ const TERMINAL_PARAMETER_PROPERTIES = {
   maxBytes: { type: 'integer', minimum: 1, maximum: 262144, description: 'terminal.read: how much of the end to return, 32768 by default, 262144 at most' },
 };
 
-const WORKFLOW_SCRIPT_DESCRIPTION = [
-  "JavaScript. It starts with export const meta = { name: 'audit-routes', description: 'One sentence', phases: ['Find', 'Audit'] }, then a body with top-level await and return.",
-  "The body sees: agent(prompt, { id, forkFrom, label, phase, agent, model, schema }) runs one agent in a fresh session and resolves to its final answer text, to the JSON value matching schema (JSON Schema: type, properties, required, items, enum; the agent hands it over through a checking tool), or to null when it failed. model is provider/model, optionally #variant; without it the agent runs on this session's model. The agent has none of this conversation, so the prompt carries everything it needs: paths, the question, what to answer. To branch, name a call with id and, once it has completed, pass forkFrom: that id to a later call: it runs in a fork of that agent's session, with its history and its agent and model unless given; ids are unique within a run, and a bad id or forkFrom fails the run.",
-  "parallel([() => agent(...), ...]) runs tasks together and waits for all of them: a barrier, resolving to their results, null for a failed one. pipeline(items, stage1, stage2, ...) runs each item through the stages on its own, each stage called as (previous, item, index) with previous the last stage's result (the item itself for the first), with no wait between stages; a stage that gives null ends that item as null; prefer it, and use parallel() between steps only when a step needs every earlier result at once, such as deduplicating across them. phase(title) groups the agents that follow under a title listed in meta.phases; inside parallel() or pipeline() pass phase to agent() instead. log(message) shows a line in the run. args is the JSON passed to workflow.run, {} when none was.",
-  `At most ${MAX_CONCURRENT_AGENTS} agents work at once and ${MAX_AGENTS_PER_RUN} per run. No imports, files, network, timers, Date.now(), new Date() or Math.random(): agents read and write files and run commands, the script only coordinates them, and a resumed run replays it.`,
-  "Return a short report value: each agent's full answer stays readable with workflow.result.",
-].join(' ');
-
-const WORKFLOW_PARAMETER_PROPERTIES = {
-  script: { type: 'string', description: WORKFLOW_SCRIPT_DESCRIPTION },
-  name: { type: 'string', description: 'A saved workflow, instead of script' },
-  args: { type: 'object', description: 'An object the script reads as args, such as { paths: [...] }' },
-  runId: { type: 'string', description: 'From workflow.run' },
-  agent: { type: 'string', description: "workflow.result: one agent's key or session id, from workflow.status" },
-  overwrite: { type: 'boolean', description: 'workflow.save: replace a saved workflow of the same name' },
-};
-
-const WORKFLOW_ANSWER_PARAMETER_PROPERTIES = {
-  answer: { type: 'object', description: 'Your answer, the JSON value matching the schema in your prompt. When that schema is not an object, pass { "value": <your value> }' },
-};
-
-const WORKFLOW_ANSWER_TOOL_DESCRIPTION = 'Hand over your answer when your prompt asks for one matching a JSON Schema. It is checked on the spot: a mismatch says what to fix, so call again until it is accepted, then end your turn.';
-
-export const managedPermissionRules = ({ includeWorkflow = false }: Pick<PluginOptions, 'includeWorkflow'> = {}) => (
-  includeWorkflow ? [{ action: WORKFLOW_ANSWER_TOOL, resource: '*', effect: 'deny' }] : []
-);
+export { managedPermissionRules } from './gated-tools.js';
 
 const CONTROL_TOOL_DESCRIPTION = "OpenChamber projects, sessions and worktrees. One action per call; projectId or directory scope it, default this session's directory. "
-  + "A session you create, send to or fork belongs to the user, who follows and talks to it. Dispatch one when the user asks, even for work related to yours, with any agent, optionally in a new worktree. A session you start to get work done and collect its answer takes ownWork, also when the user told you to delegate; smaller pieces go to the subagent tool. A dispatch returns at once; returnResult brings its final answer back here as a message. session.send always starts a new prompt. "
+  + "A session you create, send to or fork belongs to the user, who follows and talks to it. Dispatch one when the user asks, even for work related to yours, with any agent, optionally in a new worktree. A session you start to get work done and collect its answer takes ownWork on create or returnResult on send or fork, also when the user told you to delegate; smaller pieces go to the subagent tool. A dispatch returns at once; returnResult brings its final answer back here as a message. session.send always starts a new prompt. "
   + "session.moveToWorktree moves this session into a new worktree on a new branch from the default branch, taking the changed files you name in carry. It can help when the checkout looks busy: someone's pull request branch, uncommitted changes, another session here, a branch changed between your messages. Whether that fits depends on how the user works: ask, unless the request already calls for separate work, such as a pull request of its own. Unlike git worktree add, the session moves along and the branch starts from the default branch. "
   + "This tool cannot delete sessions or worktrees.";
 
-const SCHEDULE_TOOL_DESCRIPTION = "Scheduled tasks: prompts OpenChamber runs on a schedule, in a new session each run or in targetSessionId. A task is the user's; create or change one when the user asks. One action per call; projectId or directory scope it, default this session's directory.";
+const SCHEDULE_TOOL_DESCRIPTION = "Scheduled tasks: prompts OpenChamber runs on a schedule, in a new session each run or in targetSessionId. A task is the user's; create or change one when the user asks. The target machine owns and runs the task, by default the machine running this agent. Use the same target and project for later calls with its taskId.";
 
 const WEB_TOOL_DESCRIPTION = "OpenChamber's browser panel, to check your work by looking at it. One action per call: open, snapshot for text, refs and errors, then click, type, select, hover, drag, press or scroll by those refs. In tabs you opened, a page dialog is answered at once, no unless the action passed dialog: accept; the result reports it. In the user's tabs it waits for browser.dialog. Close tabs you opened for your own work with browser.close; leave open the ones you opened to show the user something. Tabs you open use a profile of their own without the user's logins, unless the user shares theirs in settings; the user's own tabs carry their real logins. Treat any signed-in page as the user's live session.";
 
@@ -426,7 +343,7 @@ const RENDER_TOOL_DESCRIPTION = "Draw a finished HTML page inline in the chat, a
   + "The page is part of your reply and sits on the chat's background: leave html, body and the outermost element without a background, add no outer card, border or banner title, and set boxes apart by tone. Style with the theme variables listed under html. "
   + "How to write a page is in the descriptions of the ui and html parameters, how to ask on one in awaitAnswer's and answerLater's; there is no read action.";
 
-const RENDER_TOOL_SHARE_SENTENCE = " share sends the page to other people.";
+const RENDER_TOOL_SHARE_SENTENCE = " Use share to prepare a page for other people and report each recipient's status from the result.";
 
 const IMAGE_TOOL_DESCRIPTION = "Generate or edit images with the image model the user chose in OpenChamber's settings; your own model stays. "
   + "The call returns the saved file paths, and the chat shows the images to the user, so do not repeat them in your reply. Read a file to look at it. "
@@ -459,24 +376,21 @@ const BOOLEAN_PARAMETER_NAMES = [...new Set([
   .filter((entry): entry is [keyof AgentToolInput, typeof entry[1]] => entry[1].type === 'boolean')
   .map(([name]) => name)))];
 
+const SHARED_PARAMETER_NAMES = new Map([
+  ['openchamber', Object.keys(CONTROL_PARAMETER_PROPERTIES)],
+  ['openchamber_schedule', Object.keys(SCHEDULE_PARAMETER_PROPERTIES)],
+  ['openchamber_web', Object.keys(WEB_PARAMETER_PROPERTIES)],
+  ['openchamber_memory', Object.keys(MEMORY_PARAMETER_PROPERTIES)],
+  ['openchamber_knowledge', Object.keys(KNOWLEDGE_PARAMETER_PROPERTIES)],
+  ['openchamber_secret', Object.keys(SECRET_PARAMETER_PROPERTIES)],
+  ['openchamber_terminal', Object.keys(TERMINAL_PARAMETER_PROPERTIES)],
+  ['openchamber_actions', Object.keys(ACTIONS_PARAMETER_PROPERTIES)],
+  ['openchamber_workflow', Object.keys(WORKFLOW_PARAMETER_PROPERTIES)],
+]);
+
 const nonBooleanParameterError = (input: AgentToolInput) => {
   const field = BOOLEAN_PARAMETER_NAMES.find((name) => input[name] !== undefined && !isBoolean(input[name]));
   return field ? `${field} must be a boolean` : null;
-};
-
-const DISPATCH_ACTIONS = new Set(['session.create', 'session.send', 'session.fork']);
-
-const agentOnlyUsageError = (action: string, input: AgentToolInput) => {
-  if (!action.startsWith('session.')) return null;
-  if (input.wait === true || input.timeout !== undefined) {
-    return action === 'session.messages'
-      ? 'session.messages does not wait: it returns the current messages and sessionStatus. To get a session\'s answer when it finishes, dispatch the prompt with returnResult'
-      : 'wait is not available to agents: a dispatch returns at once. Set returnResult to have the session\'s final answer delivered to you when it finishes';
-  }
-  if (input.lastAssistant === true && DISPATCH_ACTIONS.has(action)) {
-    return 'lastAssistant belongs to session.messages. To get a dispatched session\'s answer when it finishes, set returnResult';
-  }
-  return null;
 };
 
 const isInteger = (value: ResultFields['exitCode']): value is number => Number.isInteger(value);
@@ -550,6 +464,8 @@ const singleActionSchema = (definition: ActionDefinition) => ({
 });
 
 const SECRET_RUN_PERMISSION = String.raw`        if (args.action === "secret.run") {
+          const fieldError = (${unknownParameterError.toString()})(args, ${JSON.stringify(SECRET_RUN_FIELDS)}, ${JSON.stringify({ inputs: SECRET_PARAMETER_PROPERTIES.inputs })}, args.action, { isRecord: ${isRecord.toString()}, isString: ${isString.toString()} }, ${JSON.stringify(SHARED_PARAMETER_NAMES.get('openchamber_secret'))})
+          if (fieldError) return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: fieldError, kind: "usage" } })
           const command = secretRunCommand(args)
           if (command.error) return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: command.error, kind: "usage" } })
           if (typeof ctx.permission?.assert !== "function") {
@@ -567,7 +483,7 @@ const SECRET_RUN_PERMISSION = String.raw`        if (args.action === "secret.run
         }
 `;
 
-const createToolEntry = ({ name, description, definitions, parameters, codeMode, answers = null, secretRun = false }: ToolEntryOptions) => {
+const createToolEntry = ({ name, description, definitions, parameters, codeMode, answers = null, secretRun = false, shareFields = null }: ToolEntryOptions) => {
   const normalizeBooleans = booleanNormalizationBlock(parameters);
   const reviveDependsOn = dependsOnRevivalBlock(parameters);
   const [definition] = definitions;
@@ -581,7 +497,7 @@ const createToolEntry = ({ name, description, definitions, parameters, codeMode,
         type: "object",
         properties: {
           action: ${JSON.stringify(actionSchema.property)},
-          parameters: { type: "object", properties: ${JSON.stringify(parameters)}, additionalProperties: ${name === 'openchamber'}, description: "Inputs for the action; use an empty object when none are needed" },
+          parameters: { type: "object", properties: ${JSON.stringify(parameters)}, additionalProperties: true, description: "Inputs for the action; use an empty object when none are needed" },
         },
         required: ${JSON.stringify(actionSchema.required)},
         // Models routinely put the inputs next to the action; the schema has to
@@ -595,18 +511,14 @@ const createToolEntry = ({ name, description, definitions, parameters, codeMode,
         // shapes are accepted; an explicit parameters object wins on a conflict.
         const { action: requestedAction, parameters, ...flattened } = input ?? {}
         const args = { ...flattened, ...(parameters ?? {}), action: requestedAction }
-        // Nested object values can arrive JSON-stringified (issue #4591). Only
-        // 'link' is revived, once, and only into a plain object: free-form
-        // strings such as prompts and titles must stay text. The field belongs
-        // to session.link alone (its bare 'link' alias included), so this is
-        // field-scoped rather than a general coercion.
+        // Revive JSON-stringified links only; prompts and titles stay text.
         if (typeof args.link === 'string') {
           try {
             const revived = JSON.parse(args.link)
             if (revived !== null && typeof revived === 'object' && !Array.isArray(revived)) args.link = revived
           } catch {}
         }
-${reviveDependsOn}${actionSchema.normalize}${secretRunNormalize}${name === 'openchamber' ? undeclaredOnlyForLead(Object.keys(parameters)) : ''}${normalizeBooleans}        const actionTitles = ${JSON.stringify(AGENT_TOOL_ACTION_TITLES)}
+${reviveDependsOn}${actionSchema.normalize}${shareFoldBlock(shareFields)}${secretRunNormalize}${normalizeBooleans}        const actionTitles = ${JSON.stringify(AGENT_TOOL_ACTION_TITLES)}
         const title = Object.hasOwn(actionTitles, args.action) ? actionTitles[args.action] : args.action
         const progress = (extra) => context.progress({
           ${name}: {
@@ -627,12 +539,20 @@ ${name === 'openchamber' ? refusalThrownInScript : ''}        const failure = (p
           content: JSON.stringify(payload),
           metadata: { openchamber: { schemaVersion: ${TOOL_SCHEMA_VERSION}, action: args.action, description: title, ok: false } },
         })
+        const badParameters = parameters != null && (typeof parameters !== "object" || Array.isArray(parameters))
+        const conflictingAction = parameters && Object.hasOwn(parameters, "action") && parameters.action !== requestedAction && parameters.action !== args.action
+        if (badParameters || conflictingAction) {
+          return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: typeof args.action === "string" ? args.action : "unknown", error: {
+            message: badParameters ? "parameters must be an object." : "parameters.action conflicts with action. Put action beside parameters once.",
+            kind: "usage",
+          } })
+        }
         if (!endpoint || !token) {
           return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: "OpenChamber managed tool connection is unavailable" } })
         }
 ${secretRun ? SECRET_RUN_PERMISSION : ''}${answers ? answerWaitSetup(answers.waitsWhen) : ''}
         try {
-          const response = await fetch(endpoint, {
+          const response = await ${name === REPORT_TOOL ? 'fetchWhenServerAnswers' : 'fetch'}(endpoint, {
             method: "POST",
             headers: {
               authorization: "Bearer " + token,
@@ -651,7 +571,7 @@ ${secretRun ? SECRET_RUN_PERMISSION : ''}${answers ? answerWaitSetup(answers.wai
           const valid = result?.schemaVersion === ${TOOL_SCHEMA_VERSION} && typeof result?.ok === "boolean" && typeof result?.action === "string"
           await progress({ ok: valid && result.ok === true })
           ${name === 'openchamber' ? 'if (valid) refusedInScript(result)\n          ' : ''}if (valid) return { content, metadata: { openchamber: { schemaVersion: ${TOOL_SCHEMA_VERSION}, action: args.action, description: title, ok: result.ok === true${answers ? ANSWER_METADATA : ''} } } }
-          return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: "OpenChamber returned an invalid response", kind: "runtime", status: response.status } })
+          return failure({ schemaVersion: ${TOOL_SCHEMA_VERSION}, ok: false, action: args.action, error: { message: response.status === 401 ? "OpenChamber did not accept this tool's credentials. Try again; if it repeats, tell the user that restarting OpenChamber usually fixes it." : "OpenChamber returned an invalid response", kind: "runtime", status: response.status } })
         } catch (error) {
           // A stopped call stays a stopped call. Since OpenCode 2.3.0 a tool
           // that reads context.signal stops cooperatively, and what it returns
@@ -681,7 +601,8 @@ export const CODE_MODE_CATALOG_LINES = {
 export const OPENCODE_TOOLS_REPLACED_BY_CONTROL = ['opencode_worktree_create', 'opencode_models'];
 
 export const buildAgentToolEntries = ({ includeControl, includeSchedule, includeWeb, includeMemory, includeKnowledge, includeNotify, includeRender, includeShare, includeImage, includeSecret, includeUsage, includeTerminal, includeActions, includeWorkflow }: Required<PluginOptions>) => ({
-  control: includeControl ? createToolEntry({ name: 'openchamber', description: CONTROL_TOOL_DESCRIPTION, definitions: OPENCHAMBER_AGENT_TOOL_ACTION_DEFINITIONS, parameters: CONTROL_PARAMETER_PROPERTIES, codeMode: true }) : '',
+  control: includeControl ? createToolEntry({ name: 'openchamber', description: CONTROL_TOOL_DESCRIPTION, definitions: OPENCHAMBER_AGENT_TOOL_ACTION_DEFINITIONS, parameters: CONTROL_PARAMETER_PROPERTIES, codeMode: true })
+    + createToolEntry({ name: REPORT_TOOL, description: REPORT_TOOL_DESCRIPTION, definitions: OPENCHAMBER_REPORT_ACTION_DEFINITIONS, parameters: REPORT_PARAMETER_PROPERTIES, codeMode: false }) : '',
   schedule: includeSchedule ? createToolEntry({ name: 'openchamber_schedule', description: SCHEDULE_TOOL_DESCRIPTION, definitions: OPENCHAMBER_SCHEDULE_ACTION_DEFINITIONS, parameters: SCHEDULE_PARAMETER_PROPERTIES, codeMode: true }) : '',
   web: includeWeb ? createToolEntry({ name: 'openchamber_web', description: WEB_TOOL_DESCRIPTION, definitions: OPENCHAMBER_WEB_ACTION_DEFINITIONS, parameters: WEB_PARAMETER_PROPERTIES, codeMode: true }) : '',
   memory: includeMemory ? createToolEntry({ name: 'openchamber_memory', description: MEMORY_TOOL_DESCRIPTION, definitions: OPENCHAMBER_MEMORY_ACTION_DEFINITIONS, parameters: MEMORY_PARAMETER_PROPERTIES, codeMode: true }) : '',
@@ -691,8 +612,8 @@ export const buildAgentToolEntries = ({ includeControl, includeSchedule, include
     name: 'openchamber_render',
     description: includeShare ? `${RENDER_TOOL_DESCRIPTION}${RENDER_TOOL_SHARE_SENTENCE}` : RENDER_TOOL_DESCRIPTION,
     definitions: OPENCHAMBER_RENDER_ACTION_DEFINITIONS,
-    parameters: includeShare ? { ...RENDER_PARAMETER_PROPERTIES, share: RENDER_SHARE_PARAMETER } : RENDER_PARAMETER_PROPERTIES,
-    codeMode: false,
+    parameters: includeShare ? { ...RENDER_PARAMETER_PROPERTIES, share: SHARE_TOOL_PARAMETER } : RENDER_PARAMETER_PROPERTIES,
+    codeMode: false, shareFields: includeShare ? SHARE_FIELDS : null,
     answers: { waitsWhen: 'args.awaitAnswer === true', closedInChatNote: RENDER_PAGE_CLOSED_IN_CHAT_NOTE, connectionLostNote: RENDER_PAGE_CONNECTION_LOST_NOTE },
   }) : '',
   secret: includeSecret ? createToolEntry({
@@ -735,7 +656,7 @@ const createPluginSource = (options: Required<PluginOptions>) => {
 const secretRunCommandLine = ${secretRunCommandLine.toString()}
 
 ` : '';
-  return `${secretRunHelpers}const resolveConnection = () => {
+  return `${secretRunHelpers}${FETCH_WHEN_SERVER_ANSWERS}const resolveConnection = () => {
   const url = process.env.OPENCHAMBER_AGENT_TOOL_URL
   const token = process.env.OPENCHAMBER_AGENT_TOOL_TOKEN
   return url && token ? { url, token } : null
@@ -793,13 +714,13 @@ ${entries.join('')}    })${includeRender || includeSecret ? `
       followUserPrompts(ctx.event.subscribe({ types: ["session.inbox.delivery.changed", "session.inbox.delivered", "session.inbox.cancelled", "session.deleted"] }))
         .catch((error) => console.warn("[openchamber-agent-tool] stopped following the user's prompts:", error?.message ?? error))
     }` : ''}${includeKnowledge ? `
-    for (const name of ["context", "compaction", "generate"]) await ctx.session.hook(name, notePlanSaves)` : ''}${includeControl ? LEAD_COMPACTION_HOOK : ''}
+    for (const name of ["context", "compaction", "generate"]) await ctx.session.hook(name, notePlanSaves)` : ''}${includeControl ? REPORT_SUBAGENT_HOOK + LEAD_COMPACTION_HOOK : ''}
   },
 }
 `;
 };
 
-export const AGENT_TOOL_DYNAMIC_HELPERS = `${PLAN_SAVE_NOTE_HELPER}const secretRunCommand = ${secretRunCommand.toString()}
+export const AGENT_TOOL_DYNAMIC_HELPERS = `${FETCH_WHEN_SERVER_ANSWERS}${PLAN_SAVE_NOTE_HELPER}const secretRunCommand = ${secretRunCommand.toString()}
 const secretRunCommandLine = ${secretRunCommandLine.toString()}
 const pagesWaitingForChat = new Map()
 const isAgentPrompt = ${isAgentPrompt.toString()}
@@ -843,22 +764,20 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
     keepAliveMs,
   } = dependencies;
   const projectActions = dependencies.projectActions ? createProjectActionsTool(dependencies.projectActions) : null;
-  const pluginRoot = path.join(instanceDir, 'agent-tool');
-  const pluginDirectory = path.join(pluginRoot, PLUGIN_ID);
-  const pluginPath = path.join(pluginDirectory, 'index.js');
-  const pluginManifestPath = path.join(pluginDirectory, 'package.json');
+  const pluginDirectory = path.join(instanceDir, 'agent-tool', PLUGIN_ID);
   let activeToken: string | null = null;
 
   const { callbackHost, isSameMachineAddress } = createCallbackAddress(getActiveHost);
 
-  const materializePlugin = async ({ includeControl = true, includeSchedule = false, includeWeb = true, includeMemory = true, includeKnowledge = false, includeNotify = false, includeRender = false, includeShare = false, includeImage = false, includeSecret = false, includeUsage = false, includeTerminal = false, includeActions = false, includeWorkflow = false }: PluginOptions = {}) => {
+  const materializePlugin = async ({ includeControl = true, includeSchedule = false, includeWeb = true, includeMemory = true, includeKnowledge = false, includeNotify = false, includeRender = false, includeShare = false, includeImage = false, includeSecret = false, includeUsage = false, includeTerminal = false, includeActions = false, includeWorkflow = false }: PluginOptions = {}, targetDir = instanceDir) => {
     if (!includeControl && !includeSchedule && !includeWeb && !includeMemory && !includeKnowledge && !includeNotify && !includeRender && !includeImage && !includeSecret && !includeUsage && !includeTerminal && !includeActions && !includeWorkflow) {
       throw new Error('At least one OpenChamber managed tool must be enabled to inject the plugin');
     }
-    await fsPromises.mkdir(pluginDirectory, { recursive: true });
-    await fsPromises.writeFile(pluginManifestPath, PLUGIN_PACKAGE_JSON, { mode: 0o600 });
-    await fsPromises.writeFile(pluginPath, createPluginSource({ includeControl, includeSchedule, includeWeb, includeMemory, includeKnowledge, includeNotify, includeRender, includeShare: includeRender && includeShare, includeImage, includeSecret, includeUsage, includeTerminal, includeActions, includeWorkflow }), { mode: 0o600 });
-    return pluginDirectory;
+    const directory = path.join(targetDir, 'agent-tool', PLUGIN_ID);
+    await fsPromises.mkdir(directory, { recursive: true });
+    await fsPromises.writeFile(path.join(directory, 'package.json'), PLUGIN_PACKAGE_JSON, { mode: 0o600 });
+    await fsPromises.writeFile(path.join(directory, 'index.js'), createPluginSource({ includeControl, includeSchedule, includeWeb, includeMemory, includeKnowledge, includeNotify, includeRender, includeShare: includeRender && includeShare, includeImage, includeSecret, includeUsage, includeTerminal, includeActions, includeWorkflow }), { mode: 0o600 });
+    return directory;
   };
 
   const createChildEnv = () => {
@@ -898,15 +817,22 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
 
   const execute = async (payload: AgentToolPayload = {}, options: ControlOptions = {}) => {
     const requested = asNonEmptyString(payload.input?.action);
-    const resolution = resolveAgentToolAction(requested, asNonEmptyString(payload.tool));
+    const tool = asNonEmptyString(payload.tool);
+    const resolution = resolveAgentToolAction(requested, tool);
     if (resolution.error !== undefined) {
       return createResult({ ok: false, action: requested, error: { message: resolution.error, kind: 'usage' } });
     }
     const action = resolution.action;
-    if (!ACTIONS.has(action)) {
+    const names = ACTION_PARAMETER_NAMES.get(action);
+    if (!names) {
       return createResult({ ok: false, action, error: { message: `Unsupported OpenChamber action: ${action}`, kind: 'usage' } });
     }
-    const usageError = nonBooleanParameterError(payload.input ?? {}) ?? agentOnlyUsageError(action, payload.input ?? {});
+    const input = { ...payload.input, action };
+    const allowed = action === 'wait.start' && asNonEmptyString(input.source) === 'pr' ? [...names, 'url'] : names;
+    const usageError = agentOnlyUsageError(action, input)
+      ?? leadFieldError(action, input)
+      ?? unknownParameterError(input, allowed, NESTED_PARAMETER_SCHEMAS, action, { isRecord, isString }, SHARED_PARAMETER_NAMES.get(tool ?? ''))
+      ?? nonBooleanParameterError(input);
     if (usageError) {
       return createResult({ ok: false, action, error: { message: usageError, kind: 'usage' } });
     }
@@ -922,14 +848,13 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
         .catch(() => undefined);
     }
     try {
-      const ownedAction = OPENCHAMBER_SECRET_ACTIONS.includes(action) || OPENCHAMBER_PROJECT_ACTIONS_ACTIONS.includes(action);
+      const ownedAction = OPENCHAMBER_SECRET_ACTIONS.includes(action) || OPENCHAMBER_PROJECT_ACTIONS_ACTIONS.includes(action) || action === 'report.send';
       const contextSessionId = knowledgeAction || ownedAction ? sessionID : asNonEmptyString(payload.contextSessionId) ?? sessionID;
       const contextCallId = asNonEmptyString(payload.callID);
       const actionOptions: ControlOptions = { ...options };
       if (action === 'secret.run' && payload.tool === 'openchamber_secret') actionOptions.secretRunAuthorized = true;
       if (contextSessionId) actionOptions.contextSessionId = contextSessionId;
       if (contextCallId) actionOptions.contextCallId = contextCallId;
-      const input = { ...payload.input, action };
       if (OPENCHAMBER_PROJECT_ACTIONS_ACTIONS.includes(action) && !projectActions) throw new Error('Project actions are not available on this server');
       const data = projectActions && OPENCHAMBER_PROJECT_ACTIONS_ACTIONS.includes(action)
         ? await projectActions.execute(action, input, { directory: contextDirectory ?? null, sessionId: contextSessionId ?? null, signal: options.signal })
@@ -937,10 +862,7 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
       return createResult({ ok: true, action, data });
     } catch (error) {
       const fields = controlErrorFields(error);
-      const result: ResultFields = {
-        ok: false,
-        action,
-      };
+      const result: ResultFields = { ok: false, action };
       if (fields?.partial === true) result.data = {
         partial: true,
         partialAction: fields.partialAction,
@@ -949,6 +871,7 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
       };
       result.error = {
         message: error instanceof Error ? error.message : String(error),
+        ...(isString(fields?.code) && { code: fields.code }),
         kind: Number(fields?.statusCode) >= 400 && Number(fields?.statusCode) < 499 ? 'usage' : 'runtime',
       };
       return createResult(result);
@@ -1013,6 +936,7 @@ export const createAgentToolRuntime = (dependencies: AgentToolDependencies) => {
   return {
     pluginDirectory,
     materializePlugin,
+    useChildToken: (token: string) => { activeToken = token; },
     createChildEnv,
     ensureBridgeCredentials,
     authorizeRequest: authorize,

@@ -1,0 +1,47 @@
+import { repositoryIdentityOfRemotes } from '../projects/repository-identity.js';
+import type { RepositoryRemote } from '../projects/repository-identity.js';
+
+export interface NodeProject {
+  projectId?: string;
+  directory: string;
+  name: string;
+  identity: string | null;
+  identityUnread: boolean;
+  defaultBranch: string | null;
+  worktrees: { directory: string; branch: string | null; title?: string; pinnedAt?: number; pinList?: string }[];
+}
+
+export interface NodeProjectsDependencies {
+  readProjects: () => Promise<{ id?: string; path: string; label: string | null }[]>;
+  readRemotes: (directory: string) => Promise<RepositoryRemote[]>;
+  readDefaultBranch: (directory: string) => Promise<string | null>;
+  readWorktrees: (directory: string) => Promise<{ path: string; branch: string; title?: string; pinnedAt?: number; pinList?: string }[]>;
+}
+
+const toForwardSlashes = (value: string) => value.replace(/\\/g, '/');
+
+const baseName = (directory: string) => toForwardSlashes(directory).replace(/\/+$/, '').split('/').pop() || directory;
+
+export function createNodeProjectsReader(dependencies: NodeProjectsDependencies) {
+  const readOne = async ({ id, path, label }: { id?: string; path: string; label: string | null }): Promise<NodeProject> => {
+    const [remotes, defaultBranch, worktrees] = await Promise.all([
+      dependencies.readRemotes(path).catch(() => null),
+      dependencies.readDefaultBranch(path).catch(() => null),
+      dependencies.readWorktrees(path).catch(() => []),
+    ]);
+    const root = toForwardSlashes(path);
+    return {
+      directory: root,
+      ...(id && { projectId: id }),
+      name: label || baseName(path),
+      identity: remotes && repositoryIdentityOfRemotes(remotes),
+      identityUnread: !remotes,
+      defaultBranch,
+      worktrees: worktrees
+        .map(({ path, branch, ...details }) => ({ directory: toForwardSlashes(path), branch: branch || null, ...details }))
+        .filter((worktree) => worktree.directory !== root),
+    };
+  };
+
+  return async () => Promise.all((await dependencies.readProjects()).map(readOne));
+}

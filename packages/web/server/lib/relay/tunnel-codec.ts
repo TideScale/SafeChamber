@@ -54,6 +54,25 @@ export const decodeDeliveryAck = (payload: Uint8Array) => {
   return bytes;
 };
 
+export const encodeDeliveryAck = (receivedBytes: number) => {
+  if (!Number.isSafeInteger(receivedBytes) || receivedBytes < 0) throw new Error('invalid delivery acknowledgement');
+  const payload = new Uint8Array(8);
+  new DataView(payload.buffer).setBigUint64(0, BigInt(receivedBytes));
+  return payload;
+};
+
+export const createStreamIdAllocator = () => {
+  let next = 1;
+  return {
+    next() {
+      if (next > MAX_STREAM_ID) throw new TunnelCodecError('stream id space exhausted');
+      const id = next;
+      next += 2;
+      return id;
+    },
+  };
+};
+
 export class TunnelCodecError extends Error {
   constructor(message: string) {
     super(message);
@@ -78,6 +97,8 @@ export const encodeTunnelFrame = (frameType: number, streamId: number, payload: 
   return frame;
 };
 
+export const frameStreamId = (frame: Uint8Array) => ((frameByte(frame, 1) << 24) | (frameByte(frame, 2) << 16) | (frameByte(frame, 3) << 8) | frameByte(frame, 4)) >>> 0;
+
 export const decodeTunnelFrame = (frame: Uint8Array): TunnelFrame => {
   if (frame.length < TUNNEL_FRAME_HEADER_BYTES) {
     throw new TunnelCodecError('tunnel frame too short');
@@ -88,7 +109,7 @@ export const decodeTunnelFrame = (frame: Uint8Array): TunnelFrame => {
   if (!isTunnelFrameType(frameType)) {
     throw new TunnelCodecError(`unknown tunnel frame type ${frameType}`);
   }
-  const streamId = ((frameByte(frame, 1) << 24) | (frameByte(frame, 2) << 16) | (frameByte(frame, 3) << 8) | frameByte(frame, 4)) >>> 0;
+  const streamId = frameStreamId(frame);
   return {
     frameType,
     streamId,
@@ -239,13 +260,7 @@ export const decodeFrameBatch = (plaintext: Uint8Array) => {
   return frames;
 };
 
-const BUFFERED_FRAME_TYPES = new Set([
-  TunnelFrameType.HttpBody,
-  TunnelFrameType.WsText,
-  TunnelFrameType.WsBinary,
-]);
-
-const DEFAULT_BATCH_WINDOW_MS = 150;
+export const DEFAULT_BATCH_WINDOW_MS = 150;
 const DEFAULT_BATCH_MAX_BYTES = 24 * 1024;
 const DEFAULT_BATCH_MAX_FRAMES = 32;
 
@@ -253,7 +268,7 @@ export interface OutboundFrameBatcherOptions {
   windowMs?: number;
   maxBatchBytes?: number;
   maxBatchFrames?: number;
-  sendBatch: (plaintext: Uint8Array<ArrayBuffer>) => void;
+  sendBatch: (frames: Uint8Array<ArrayBuffer>[]) => void;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
@@ -266,10 +281,11 @@ export const createOutboundFrameBatcher = (options: OutboundFrameBatcherOptions)
   const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
 
-  let buffer: Uint8Array[] = [];
+  let buffer: Uint8Array<ArrayBuffer>[] = [];
   let bufferedBytes = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let lastFlushAt = 0;
+  let lastBodyStreamId: number | undefined;
   let disposed = false;
 
   const clearPendingTimer = () => {
@@ -286,39 +302,39 @@ export const createOutboundFrameBatcher = (options: OutboundFrameBatcherOptions)
     buffer = [];
     bufferedBytes = 0;
     lastFlushAt = now();
-    options.sendBatch(encodeFrameBatch(frames));
+    options.sendBatch(frames);
   };
 
-  const enqueue = (frame: Uint8Array) => {
+  const enqueue = (frame: Uint8Array<ArrayBuffer>) => {
     if (disposed) return;
     const frameType = (frame[0] ?? 0) & ~TUNNEL_FRAGMENT_FLAG;
-    if (!BUFFERED_FRAME_TYPES.has(frameType)) {
-      buffer.push(frame);
-      flush();
-      return;
-    }
-    const at = now();
-    if (buffer.length === 0 && at - lastFlushAt >= windowMs) {
-      buffer.push(frame);
-      flush();
-      return;
-    }
+    const streamId = frameStreamId(frame);
+    const immediate = frameType !== TunnelFrameType.HttpBody || streamId !== lastBodyStreamId
+      || (buffer.length === 0 && now() - lastFlushAt >= windowMs);
+    if (frameType === TunnelFrameType.HttpBody) lastBodyStreamId = streamId;
     const frameCost = BATCH_FRAME_LENGTH_BYTES + frame.length;
     if (buffer.length > 0 && 1 + bufferedBytes + frameCost > MAX_PLAINTEXT_FRAME_BYTES) {
       flush();
     }
     buffer.push(frame);
     bufferedBytes += frameCost;
-    if (bufferedBytes >= maxBatchBytes || buffer.length >= maxBatchFrames) {
+    if (immediate || bufferedBytes >= maxBatchBytes || buffer.length >= maxBatchFrames) {
       flush();
       return;
     }
     if (timer === null) timer = setTimer(flush, windowMs);
   };
 
+  const dropStream = (streamId: number) => {
+    buffer = buffer.filter((frame) => frameStreamId(frame) !== streamId);
+    bufferedBytes = buffer.reduce((total, frame) => total + BATCH_FRAME_LENGTH_BYTES + frame.length, 0);
+    if (buffer.length === 0) clearPendingTimer();
+  };
+
   return {
     enqueue,
     flush,
+    dropStream,
     dispose() {
       disposed = true;
       clearPendingTimer();

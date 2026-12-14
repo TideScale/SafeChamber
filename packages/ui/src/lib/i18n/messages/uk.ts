@@ -1,6 +1,7 @@
 import type { I18nKey } from './en';
 import { settingsDict } from './uk.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
+import { machineWorkI18n } from './machine-work.i18n';
 import { referencePickerI18n } from './reference-picker.i18n';
 import { repositoryDiscussionsI18n } from './repository-discussions.i18n';
 import { sessionMenuHintsI18n } from './session-menu-hints.i18n';
@@ -11,15 +12,22 @@ import { pluginPanelI18n } from './plugin-panel.i18n';
 import { surfacePanelI18n } from './surface-panel.i18n';
 import { fileArtifactsI18n } from './file-artifacts.i18n';
 import { fileContentSearchI18n } from './file-content-search.i18n';
+import { fileDownloadsI18n } from './file-downloads.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
+import { mcpAppsI18n } from './mcp-apps.i18n';
+import { browserAuthI18n } from './browser-auth.i18n';
+import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { connectLinkHeadersI18n } from './connect-link-headers.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
+import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
+import { folderGoneI18n } from './folder-gone.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
 import { sessionNoticesI18n } from './session-notices.i18n';
 import { settingsHintsI18n } from './settings-hints.i18n';
@@ -28,27 +36,39 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { machineUsageI18n } from './machine-usage.i18n';
+import { openCodeProxyI18n } from './opencode-proxy.i18n';
+import { workStatusAccountsI18n } from './work-status-accounts.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
+import { usageAccountSourceI18n } from './usage-account-source.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
 import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
+import { accountPagesI18n } from './account-pages.i18n';
 import { memoryDreamingI18n } from './memory-dreaming.i18n';
 import { usageToolI18n } from './usage-tool.i18n';
 import { externalOpenCodePluginI18n } from './external-opencode-plugin.i18n';
+import { enterpriseAgentPolicyI18n } from './enterprise-agent-policy.i18n';
 import { openchamberToolsLayoutI18n } from './openchamber-tools-layout.i18n';
 import { openchamberToolOutputI18n } from './openchamber-tool-output.i18n';
 import { opencodeToolOutputI18n } from './opencode-tool-output.i18n';
 import { agentStatusI18n } from './agent-status.i18n';
 import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
+import { pendingSteerI18n } from './pending-steer.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
+import { machinesInWindowI18n } from './machines-in-window.i18n';
+import { machineDelegationI18n } from './machine-delegation.i18n';
+import { machineSatellitesI18n } from './machine-satellites.i18n';
+import { machinesUnifiedI18n } from './machines-unified.i18n';
 import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
 import { isolatedSpacesI18n } from './isolated-spaces.i18n';
@@ -59,19 +79,24 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
 import { integrationsCatalogI18n } from './integrations-catalog.i18n';
 import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
+import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
 import { chatExchangeI18n } from './chat-exchange.i18n';
 import { integrateConflictI18n } from './integrate-conflict.i18n';
 import { workflowsI18n } from './workflows.i18n';
+import { workflowsPanelI18n } from './workflows-panel.i18n';
+import { workflowWebhooksI18n } from './workflow-webhooks.i18n';
 import { subagentsI18n } from './subagents.i18n';
 import { sessionReferencesI18n } from './session-references.i18n';
 import { guestStatusViewI18n } from './guest-status-view.i18n';
@@ -86,6 +111,12 @@ import { tooltipsPanelI18n } from './tooltips-panel.i18n';
 import { tooltipsChatI18n } from './tooltips-chat.i18n';
 
 export const dict: Record<I18nKey, string> = {
+  'agents.builtin.build': 'Розробка',
+  'agents.builtin.plan': 'Планування',
+  'agents.builtin.general': 'Універсальний',
+  'agents.builtin.explore': 'Дослідження',
+  'settings.appearance.font.system': 'Системний',
+  'settings.appearance.font.systemMono': 'Системний моноширинний',
   'quota.family.zen': 'Моделі Zen',
   'quota.value.requests': 'Запити: {count}',
   'quota.value.spent': 'Витрачено {spent}',
@@ -145,6 +176,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.projectAction.active': 'Виконується дія проєкту',
   ...settingsDict,
   ...selectionApprovalI18n.uk,
+  ...pendingSteerI18n.uk,
   'gitView.context.configure': 'Налаштувати репозиторій',
   'gitView.context.description': 'Remote, до яких ідентичність репозиторію не дістає, і доступ для сабмодулів і Git LFS. Ідентичності — в налаштуваннях Git.',
   'gitView.context.needsAttention': 'Потребує уваги',
@@ -184,7 +216,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.hydration.identity': 'Ідентичність для цього сервера',
   'gitView.hydration.authorizationNeeded': 'Деякі сабмодулі чи LFS-файли лежать на серверах, куди OpenChamber поки не дістає. Виберіть ідентичність для кожного й завантажте ще раз.',
   'gitView.hydration.chooseEndpoint': 'Виберіть сервер',
-  'gitView.hydration.lfsMissing': 'Git LFS не встановлено. Встановіть git-lfs і завантажте ще раз.',
+  'gitView.hydration.lfsMissing': 'За потреби встановіть Git LFS на сервері. Виконайте git lfs install від імені користувача, під яким працює OpenChamber, і повторіть завантаження.',
   'gitView.hydration.kind.submodule': 'Підмодуль',
   'gitView.hydration.kind.lfs': 'Git LFS',
   'gitView.hydration.status.succeeded': 'Завершено',
@@ -192,7 +224,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.hydration.status.cancelled': 'Скасовано',
   'gitView.hydration.status.authorization-required': 'Потрібна авторизація',
   'gitView.hydration.status.invalid': 'Некоректна конфігурація',
-  'gitView.hydration.status.client-missing': 'Git LFS не встановлено',
+  'gitView.hydration.status.client-missing': 'Потрібно налаштувати Git LFS',
   'gitView.hydration.status.not-needed': 'Не потрібно',
   'gitView.publish.title': 'Опублікувати',
   'gitView.publish.pushTo': 'Push у…',
@@ -217,6 +249,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.publish.cancelled': 'Push скасовано. Нічого не надіслано.',
   'gitView.publish.succeeded': 'Запушено',
   ...linearIssuePickerI18n.uk,
+  ...machineWorkI18n.uk,
   ...referencePickerI18n.uk,
   ...repositoryDiscussionsI18n.uk,
   ...sessionMenuHintsI18n.uk,
@@ -227,15 +260,22 @@ export const dict: Record<I18nKey, string> = {
   ...surfacePanelI18n.uk,
   ...fileArtifactsI18n.uk,
   ...fileContentSearchI18n.uk,
+  ...fileDownloadsI18n.uk,
   ...fileEditorAidsI18n.uk,
   ...htmlRenderI18n.uk,
+  ...mcpAppsI18n.uk,
+  ...browserAuthI18n.uk,
+  ...accountLoginI18n.uk,
   ...documentToolbarI18n.uk,
   ...uiBlocksI18n.uk,
-  ...updateDialogCanaryI18n.uk, ...updateIdleI18n.uk,
+  ...updateDialogCanaryI18n.uk, ...updateIdleI18n.uk, ...connectLinkHeadersI18n.uk, ...machineUpdateI18n.uk,
   ...aboutReleaseNotesI18n.uk,
+  ...themePackageI18n.uk,
   ...connectionUnavailableI18n.uk,
+  ...partLoadFailedI18n.uk,
   ...updateCheckErrorsI18n.uk,
   ...secretRequestI18n.uk,
+  ...folderGoneI18n.uk,
   ...questionsInChatI18n.uk,
   ...sessionNoticesI18n.uk,
   ...settingsHintsI18n.uk,
@@ -244,15 +284,21 @@ export const dict: Record<I18nKey, string> = {
   ...sessionWarmingI18n.uk,
   ...sessionCostI18n.uk,
   ...connectionHeartbeatI18n.uk,
+  ...machineUsageI18n.uk,
+  ...openCodeProxyI18n.uk,
+  ...workStatusAccountsI18n.uk,
   ...compactionSettingsI18n.uk,
+  ...usageAccountSourceI18n.uk,
   ...heapSnapshotI18n.uk,
   ...consoleBudgetsI18n.uk,
   ...imageToolI18n.uk,
   ...sharePagesI18n.uk,
   ...receivedPagesI18n.uk,
+  ...accountPagesI18n.uk,
   ...memoryDreamingI18n.uk,
   ...usageToolI18n.uk,
   ...externalOpenCodePluginI18n.uk,
+  ...enterpriseAgentPolicyI18n.uk,
   ...openchamberToolsLayoutI18n.uk,
   ...openchamberToolOutputI18n.uk,
   ...opencodeToolOutputI18n.uk,
@@ -260,10 +306,15 @@ export const dict: Record<I18nKey, string> = {
   ...androidWidgetsI18n.uk,
   ...snippetsI18n.uk,
   ...sidebarWorkI18n.uk,
+  ...machinesInWindowI18n.uk,
+  ...machineDelegationI18n.uk,
+  ...machineSatellitesI18n.uk,
+  ...machinesUnifiedI18n.uk,
   ...sidebarSectionsI18n.uk,
   ...worktreeArchiveI18n.uk,
   ...operatorChildrenI18n.uk,
   ...leadI18n.uk,
+  ...syncedItemsI18n.uk,
   ...omniSearchI18n.uk,
   ...overviewI18n.uk,
   ...isolatedSpacesI18n.uk,
@@ -274,19 +325,24 @@ export const dict: Record<I18nKey, string> = {
   ...projectActionsI18n.uk,
   ...gitIdentityEditorI18n.uk,
   ...environmentI18n.uk,
+  ...projectRepositoryI18n.uk,
   ...providersI18n.uk,
   ...mcpGridI18n.uk,
   ...pluginsGridI18n.uk,
   ...integrationsCatalogI18n['uk'],
   ...diffFindI18n['uk'],
   ...diffReviewedI18n['uk'],
+  ...gitRepositoriesI18n['uk'],
   ...contextWindowI18n['uk'],
+  ...usageHistoryI18n['uk'],
   ...markdownOutlineI18n['uk'],
   ...markdownGithubI18n['uk'],
   ...autocompleteScopeI18n['uk'],
   ...chatExchangeI18n['uk'],
   ...integrateConflictI18n['uk'],
   ...workflowsI18n['uk'],
+  ...workflowsPanelI18n['uk'],
+  ...workflowWebhooksI18n['uk'],
   ...subagentsI18n['uk'],
   ...sessionReferencesI18n['uk'],
   ...guestStatusViewI18n['uk'],
@@ -354,7 +410,9 @@ export const dict: Record<I18nKey, string> = {
   "common.language.turkish": "Турецька",
   "common.language.arabic": "Арабська",
   "common.language.hebrew": "Іврит",
+  "common.language.italian": "Італійська",
   "common.language.dutch": "Нідерландська",
+  "common.language.galician": "Галісійська",
   "common.revealPath.finder": "Показати у Finder",
   "common.revealPath.fileExplorer": "Відкрити у File Explorer",
   "common.revealPath.fileManager": "Відкрити у файловому менеджері",
@@ -386,9 +444,9 @@ export const dict: Record<I18nKey, string> = {
   "mobile.connect.notice.unreachable": "Не вдалося з'єднатися з {label}. Перевірте, що сервер запущено.",
   "mobile.connect.notice.relayLimit": "Relay відхилив з'єднання з {label}: забагато пристроїв або перепідключень. Закрийте OpenChamber на іншому пристрої або зачекайте хвилину, потім торкніться {label}, щоб спробувати знову.",
   "mobile.connect.notice.authExpired": "Доступ до {label} протух або був відкликаний. Увійдіть знову.",
-  "mobile.connect.recovery.description": "Не вдалося з'єднатися зі збереженим сервером. Перевірте, що він запущений, або оберіть інший інстанс.",
+  "mobile.connect.recovery.description": "Не вдалося з'єднатися зі збереженим сервером. Перевірте, що він запущений, або оберіть іншу машину.",
   "mobile.connect.scanQr": "Сканувати QR-код",
-  "mobile.connect.welcome.scanHint": "На компʼютері відкрийте «Додати пристрій», щоб показати QR-код, і відскануйте його тут.",
+  "mobile.connect.welcome.scanHint": "На комп’ютері відкрийте «{computer}» й виберіть «{phone}». Створіть QR-код і відскануйте його тут.",
   "mobile.connect.advanced": "Додатково",
   "mobile.connect.manual.toggle": "Підключитися за адресою",
   "mobile.connect.scan.permissionDenied": "Доступ до камери вимкнено. Увімкни його в Налаштуваннях, щоб сканувати QR-код.",
@@ -397,7 +455,6 @@ export const dict: Record<I18nKey, string> = {
   "mobile.connect.scan.unsupported": "Сканування QR доступне лише у встановленій мобільній апці.",
   "mobile.connect.firstRun.title": "Ваші агенти, де б ви не були.",
   "mobile.connect.firstRun.description": "Підключіться до OpenChamber на вашому компʼютері.",
-  "mobile.connect.firstRun.scanHint": "З «Додати пристрій»",
   "mobile.connect.firstRun.addressHint": "Адреса і токен",
   "mobile.connect.lastConnected": "Останнє підключення",
   "mobile.connect.saved.other": "Інші",
@@ -410,16 +467,16 @@ export const dict: Record<I18nKey, string> = {
   "mobile.connect.error.relayLimit": "Relay відхилив з'єднання: забагато пристроїв або перепідключень. Закрийте OpenChamber на іншому пристрої або зачекайте хвилину, потім спробуйте знову.",
   "mobile.connect.error.authRequired": "Цьому серверу потрібен пароль або client token.",
   "mobile.connect.error.passwordFailed": "Не вдалося розблокувати сервер. Перевір пароль.",
-  "mobile.instances.addTitle": "Додати інстанс",
+  "mobile.instances.addTitle": "Додати машину",
   "mobile.instances.addManual": "Додати за адресою",
-  "mobile.instances.editTitle": "Редагувати інстанс",
+  "mobile.instances.editTitle": "Змінити машину",
   "mobile.instances.edit": "Редагувати",
   "mobile.instances.delete": "Видалити",
   "mobile.instances.confirmDeleteAria": "Підтвердити видалення {label}",
   "mobile.instances.cancelEdit": "Скасувати",
   "mobile.instances.label.label": "Назва",
   "mobile.instances.label.placeholder": "Необовʼязкова назва",
-  "mobile.instances.saveNew": "Зберегти інстанс",
+  "mobile.instances.saveNew": "Зберегти машину",
   "mobile.connectionDebug.title": "Журнал з'єднання",
   "mobile.connectionDebug.copy": "Копіювати",
   "mobile.connectionDebug.copied": "Скопійовано",
@@ -441,7 +498,7 @@ export const dict: Record<I18nKey, string> = {
   "mobile.menu.files": "Файли",
   "mobile.menu.git": "Git",
   "mobile.menu.terminal": "Термінал",
-  "mobile.menu.instances": "Інстанси",
+  "mobile.menu.instances": "Машини",
   "mobile.menu.update": "Оновити",
   "mobile.menu.settings": "Налаштування",
   "mobile.sessions.newChatCta": "Новий чат у {project}",
@@ -486,6 +543,7 @@ export const dict: Record<I18nKey, string> = {
   "mobile.sessions.showMore": "Показати ще {count}",
   "mobile.sessions.search.section.archived": "Архів",
   "mobile.sessions.clearSearchAria": "Очистити пошук",
+  "mobile.sessions.showAllAria": "Показати всі сесії",
   "mobile.header.noProject": "Виберіть проєкт",
   "mobile.header.activeSession": "Активна сесія",
   "mobile.header.noSession": "Немає активної сесії",
@@ -533,7 +591,7 @@ export const dict: Record<I18nKey, string> = {
   "layout.rightSidebar.git": "Git",
   "layout.rightSidebar.files": "Файли",
   "layout.rightSidebar.context": "Контекст",
-  "layout.services.instance": "Інстанс",
+  "layout.services.instance": "Машина",
   "layout.services.usage": "Використання",
   "sessions.sidebar.header.actions.closeSessions": "Закрити сесії",
   "sessions.sidebar.header.actions.addProject": "Додати проєкт",
@@ -969,6 +1027,7 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.group.issue.status.open": "Issue відкрито",
   "sessions.sidebar.group.issue.status.completed": "Виконано",
   "sessions.sidebar.group.issue.status.notPlanned": "Не заплановано",
+  "sessions.sidebar.group.issue.status.duplicate": "Дублікат",
   "sessions.sidebar.group.pr.status.draft": "Чернетка PR",
   "sessions.sidebar.group.mr.status.draft": "Чернетка MR",
   "sessions.sidebar.group.pr.status.closed": "Закрито",
@@ -1032,11 +1091,13 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.sessionDialogs.worktree.label": "Worktree",
   "sessions.sidebar.sessionDialogs.worktree.pathUnavailable": "Шлях worktree недоступний.",
   "sessions.sidebar.sessionDialogs.worktree.uncommittedWarning": "Незакомічені зміни буде скасовано.",
+  "sessions.sidebar.sessionDialogs.worktree.uncommittedCheckFailedWarning": "Не вдалося перевірити незакомічені зміни. Їх буде втрачено.",
   "sessions.sidebar.sessionDialogs.actions.deleteRemoteBranch": "Видалити віддалену гілку",
   "sessions.sidebar.sessionDialogs.actions.remoteBranchInfoUnavailable": "Інформація про віддалену гілку недоступна",
   "sessions.sidebar.sessionDialogs.actions.deleteLocalBranch": "Видалити локальну гілку",
   "sessions.sidebar.sessionDialogs.actions.deleting": "Видалення…",
   "sessions.sidebar.sessionDialogs.actions.deleteWorktree": "Видалити worktree",
+  "sessions.sidebar.sessionDialogs.actions.deleteAnyway": "Усе одно видалити",
   "gitView.branch.branchToMergeInto": "Гілка, яку злити в {branch}",
   "gitView.branch.branchToRebaseOnto": "Гілка, на яку перебазуватися",
   "gitView.branch.create": "Створити нову гілку...",
@@ -1274,7 +1335,7 @@ export const dict: Record<I18nKey, string> = {
   "gitView.stashes.actions.pop": "Pop",
   "gitView.stashes.actions.stashCurrent": "Сховати поточні зміни",
   "gitView.stashes.actions.stashCurrentWithCount": "Сховати файлів: {count}",
-  "gitView.stashes.confirm.drop": "Видалити {ref}?",
+  "gitView.stashes.confirm.drop": "Видалити {name}?",
   "gitView.stashes.description": "Зберігайте, відновлюйте й очищайте Git stashes для цього репозиторію.",
   "gitView.stashes.empty.list": "Stashes ще немає.",
   "gitView.stashes.empty.search": "Збігів не знайдено.",
@@ -1338,7 +1399,7 @@ export const dict: Record<I18nKey, string> = {
   "worktree.bootstrap.toast.failed": "Не вдалося налаштувати worktree",
   "worktree.bootstrap.toast.failedDescription": "Worktree створено, але фонове налаштування не завершилося.",
   'worktree.bootstrap.toast.authorizationRequired': 'OpenChamber не дістає до репозиторію чи його сабмодулів. Налаштуйте доступ у «Налаштувати репозиторій» і спробуйте ще раз.',
-  "worktree.bootstrap.toast.lfsClientMissing": "Установіть Git LFS на сервері, а потім повторіть налаштування worktree.",
+  "worktree.bootstrap.toast.lfsClientMissing": "За потреби встановіть Git LFS на сервері. Виконайте git lfs install на сервері від імені користувача, під яким працює OpenChamber, і повторіть налаштування worktree.",
   "worktree.bootstrap.toast.invalidConfiguration": "Перевірте конфігурацію підмодулів і Git LFS у репозиторії, а потім повторіть спробу.",
   "worktree.bootstrap.toast.repositoryTooManyFiles": "У репозиторії забагато файлів.",
   "worktree.bootstrap.toast.branchNameConflict": "Назва гілки конфліктує з наявною гілкою: така сама назва або одна вкладена в іншу. Перейменуйте гілку й створіть worktree ще раз.",
@@ -1663,20 +1724,20 @@ export const dict: Record<I18nKey, string> = {
   "contextPanel.browser.device.schemeFailed": "Не вдалося змінити оформлення сторінки",
   "contextPanel.browser.frameTitle": "Браузер",
   "contextPanel.browser.loadFailed": "Не вдалося завантажити цю сторінку",
-  "contextPanel.browser.waitingForServer": "Очікування dev-сервера",
+  "contextPanel.browser.waitingForServer": "Очікування сервера розробки",
   "contextPanel.browser.waitingForServerHint": "Він ще не готовий. Сторінка завантажиться, щойно буде.",
-  "contextPanel.browser.tunnelFailed": "Не вдалося дістатися цього dev-сервера",
+  "contextPanel.browser.tunnelFailed": "Не вдалося підключитися до сервера розробки",
   "contextPanel.browser.remoteLoopback.title": "{url} працює на машині з OpenChamber",
   "contextPanel.browser.remoteLoopback.hint": "Вкладка браузера не може відкрити сторінки, що працюють там. Відкрийте це в десктопному або мобільному застосунку OpenChamber.",
   "contextPanel.browser.tunnelFailedHint": "{url} працює на машині, де запущено OpenChamber, і зʼєднання з ним відкрити не вдалося. Нічого зі своєї машини тут не показано.",
   "contextPanel.browser.loadFailedUnknown": "Не вдалося звернутися до сторінки.",
   "contextPanel.browser.crashed": "Ця сторінка перестала відповідати",
   "contextPanel.browser.crashedHint": "Сторінка аварійно завершувалась кілька разів поспіль. Перезавантажте, щоб спробувати ще раз.",
-  "contextPanel.browser.devServers.title": "Запущені dev-сервери",
+  "contextPanel.browser.devServers.title": "Запущені сервери розробки",
   "contextPanel.browser.devServers.otherFolders": "Інші",
   "projectActions.toast.multipleServers": "Запустилося кілька серверів — оберіть у панелі браузера",
   "contextPanel.browser.devServers.justStarted": "Щойно запущені",
-  "contextPanel.browser.devServers.unavailable": "Не вдалося перевірити запущені dev-сервери.",
+  "contextPanel.browser.devServers.unavailable": "Не вдалося перевірити запущені сервери розробки.",
   "contextPanel.browser.devServers.remoteOnly": "Вони працюють на машині, де запущено OpenChamber. Щоб їх відкрити, потрібен десктопний або мобільний застосунок.",
   "contextPanel.browser.unsafeWebView": "З Android System WebView цього телефона сторінки не можна показати безпечно. Оновіть його в Google Play.",
   "contextPanel.browser.annotate.toggle": "Анотувати сторінку",
@@ -1692,6 +1753,7 @@ export const dict: Record<I18nKey, string> = {
   "contextPanel.browser.annotate.commentPlaceholder": "Опишіть зміну...",
   "contextPanel.browser.annotate.submit": "Додати",
   "contextPanel.tab.closeTabAria": "Закрити вкладку {label}",
+  "contextPanel.tab.menu.openInMainChat": "Відкрити в головному чаті",
   "contextPanel.tab.menu.close": "Закрити",
   "contextPanel.tab.menu.closeOthers": "Закрити інші",
   "contextPanel.tab.menu.closeToLeft": "Закрити вкладки ліворуч",
@@ -1735,6 +1797,7 @@ export const dict: Record<I18nKey, string> = {
   "sidebarFilesTree.toast.revealFailed": "Не вдалося відкрити шлях",
   "sidebarFilesTree.toast.filenameRequired": "Потрібно вказати назву файлу",
   "sidebarFilesTree.toast.writeNotSupported": "Запис не підтримується",
+  "sidebarFilesTree.toast.createNotSupported": "Цей сервер не вміє безпечно створювати файли. Оновіть на ньому OpenChamber, щоб користуватися «Новий файл»",
   "sidebarFilesTree.toast.fileCreated": "Файл створено",
   "sidebarFilesTree.toast.operationFailed": "Операція не вдалася",
   "sidebarFilesTree.toast.uploaded": "Файли завантажено",
@@ -1918,6 +1981,7 @@ export const dict: Record<I18nKey, string> = {
   "planView.actions.implement": "Реалізувати",
   "planView.actions.sendToNewSession": "Надіслати до нової сесії",
   "planView.actions.sendToNewWorktreeSession": "Надіслати до нової сесії в worktree",
+  "planView.actions.runOnSeveralModels": "Запустити на кількох моделях",
   "planView.actions.copyPlanContents": "Скопіювати вміст плану",
   "planView.state.loading": "Завантаження...",
   "diffView.binary.unavailable": "Вміст цього файлу не можна переглянути.",
@@ -2064,7 +2128,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.extensionWait.actions.stop': 'Припинити очікування',
   'chat.extensionWait.toast.stopFailed': 'Не вдалося звʼязатися із сервером, щоб припинити очікування. Спробуйте ще раз.',
   'chat.draftDirtyNotice.tooltip': 'У цій гілці є незакомічені зміни.\nНова сесія може конфліктувати з ними. Можливо, варто спершу закомітити їх або скористатися іншим worktree.',
-  'chat.draftDirtyNotice.indicatorAria': 'Незакомічені зміни в цьому каталозі',
+  'chat.draftDirtyNotice.label': 'Незакомічені зміни',
+  'chat.draftDirtyNotice.shortLabel': 'Без коміту',
   "diffView.hunk.label": "Шматки",
   "diffView.hunk.stage": "Додати",
   "diffView.hunk.unstage": "Прибрати",
@@ -2162,7 +2227,7 @@ export const dict: Record<I18nKey, string> = {
   "inlineComment.actions.deleteComment": "Видалити коментар",
   "inlineComment.toast.selectSessionToSave": "Виберіть сесію, щоб зберегти коментар",
   "inlineComment.toast.noRoom": "Не вдалося зберегти коментар: ненадіслані коментарі зайняли весь доступний простір. Надішліть або видаліть деякі з них у цій чи іншій сесії та спробуйте ще раз.",
-  "header.services.openWithCurrent": "Відкрити інстанс, використання та MCP (поточний: {current})",
+  "header.services.openWithCurrent": "Відкрити машину, використання та MCP (поточна: {current})",
   "header.services.open": "Відкрити сервіси, використання та MCP",
   "header.services.title": "Сервіси",
   "header.services.viewAria": "Переглянути сервіси",
@@ -2172,11 +2237,11 @@ export const dict: Record<I18nKey, string> = {
   "header.services.noRateLimits": "Ліміти запитів недоступні.",
   "header.services.noRateLimitsReported": "Ліміти запитів не надходять.",
   "header.services.usageRefreshFailedStale": "Показано раніше отримані дані використання. Не вдалося оновити: {error}",
-  "header.services.remoteUpdate.title": "Оновлення віддаленого інстанса",
+  "header.services.remoteUpdate.title": "Оновлення машини",
   "header.services.remoteUpdate.checking": "Шукаємо оновлення...",
-  "header.services.remoteUpdate.upToDate": "Цей інстанс уже оновлений.",
-  "header.services.remoteUpdate.available": "Для цього інстанса доступна версія {version}.",
-  "header.services.remoteUpdate.error": "Не вдалося перевірити оновлення віддаленого інстанса",
+  "header.services.remoteUpdate.upToDate": "На цій машині вже остання версія.",
+  "header.services.remoteUpdate.available": "Для цієї машини доступна версія {version}.",
+  "header.services.remoteUpdate.error": "Не вдалося перевірити оновлення машини",
   "header.services.remoteUpdate.actions.open": "Оновити",
   "header.services.used": "Використано",
   "header.services.remaining": "Залишилося",
@@ -2205,6 +2270,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.goal.dialog.evaluationModelLabel": "Модель оцінювання",
   "chat.goal.status.active": "Активна",
   "chat.goal.status.evaluating": "Оцінювання…",
+  "chat.goal.status.waitingForSubagents": "Чекає на субагентів…",
   "chat.goal.status.paused": "Призупинена",
   "chat.goal.status.blocked": "Заблокована",
   "chat.goal.status.budgetLimited": "Бюджет вичерпано",
@@ -2491,10 +2557,10 @@ export const dict: Record<I18nKey, string> = {
   "chat.draftPresets.explore.label": "Огляд кодової бази",
   "chat.draftPresets.catchup.label": "Повернутись у контекст",
   "chat.draftPresets.weigh.label": "Зважити варіанти",
-  "chat.draftPresets.plan.label": "Розпочати планування фічі",
+  "chat.draftPresets.plan.label": "Спланувати функцію",
   "chat.draftPresets.craftGoal.label": "Сформувати Goal",
   "chat.draftPresets.scheduleTask.label": "Запланувати задачу",
-  "chat.draftPresets.debug.label": "Дебаг проблеми",
+  "chat.draftPresets.debug.label": "Розібратися з проблемою",
   "chat.draftPresets.review.label": "Переглянути мої зміни",
   "chat.draftStarters.add": "Додати стартер",
   "chat.draftStarters.searchPlaceholder": "Пошук команд і скілів…",
@@ -2512,6 +2578,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.promptNavigator.aria": "Навігація за промптами",
   "chat.promptNavigator.currentPrompt": "Поточний промпт",
   "chat.promptNavigator.loadMore": "Завантажити більше промптів",
+  "chat.promptNavigator.searchPlaceholder": "Пошук промптів...",
+  "chat.promptNavigator.emptySearch": "Немає відповідних промптів",
   "chat.timeline.relative.justNow": "щойно",
   "chat.timeline.relative.minutesAgo": "{count} хв тому",
   "chat.timeline.relative.hoursAgo": "{count} год тому",
@@ -2554,6 +2622,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.revert.toast.redo": "Повторено",
   "chat.revert.toast.restored": "Всі повідомлення відновлено",
   "chat.revert.toast.filesUnchanged": "Чат відкочено. Файли не змінено.",
+  "chat.revert.toast.failed": "Не вдалося повернутися до цього повідомлення",
   "chat.toast.opencodeRestartInterrupted.title": "Чат перервано",
   "chat.toast.opencodeRestartInterrupted.description": "OpenCode перезапустився, поки відповідь ще формувалася. Надішліть повідомлення, щоб продовжити.",
   "chat.toast.opencodeRestartInterrupted.autoResumeDescription": "OpenCode перезапустився, поки відповідь ще формувалася. Чат буде відновлено автоматично; надішліть повідомлення, якщо ні.",
@@ -2626,7 +2695,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.btw.expandAria': 'Розгорнути панель btw',
   'chat.btw.promoteAria': 'Залишити як окрему сесію',
   'chat.btw.toast.promoteFailed': 'Не вдалося залишити сесію btw',
-  "chat.container.readOnlySubagentPromptBanner": "Сесії субагентів не можна запитувати.",
+  "chat.container.readOnlySubagentPromptBanner": "Сесіям субагентів не можна надсилати повідомлення.",
   "chat.container.sessionLoadError.title": "Не вдалося завантажити сесію",
   "chat.container.sessionLoadError.description": "Не вдалося отримати розмову — сервер може бути вимкнений або недосяжний. Нічого не втрачено; спробуй знову, коли він повернеться.",
   "chat.container.sessionLoadError.authDescription": "Сесія завершилась, тож сервер відхилив запит. Увійди — і розмова завантажиться.",
@@ -2670,7 +2739,6 @@ export const dict: Record<I18nKey, string> = {
   "chat.textSelection.toast.addToNotesFailed": "Не вдалося додати до нотаток",
   "chat.textSelection.toast.addToNotesSuccess": "Вибраний текст додано до нотаток",
   "chat.textSelection.toast.addToNotesSummaryFailed": "Не вдалося підсумувати виділення, виділений текст додано до нотаток",
-  "chat.textSelection.actions.addToInput": "Цитувати",
   "chat.textSelection.actions.read": "Читати",
   "chat.textSelection.actions.stopReading": "Зупинити",
   "chat.textSelection.actions.comment": "Коментувати",
@@ -2682,7 +2750,6 @@ export const dict: Record<I18nKey, string> = {
   "chat.textSelection.comment.save": "Зберегти коментар",
   "chat.textSelection.comment.attachFailed": "Не вдалося прикріпити коментар. Скоротіть його або приберіть інший прикріплений контекст і спробуйте знову.",
   "chat.textSelection.actions.addToNotes": "Додати до нотаток",
-  "chat.textSelection.title.addToCurrentChat": "Додати до поточного чату",
   "chat.textSelection.title.saveInsightToNotes": "Зберегти вибраний текст у нотатках",
   "chat.messageBody.actions.revertAria": "Повернутися до цього повідомлення",
   "chat.messageBody.actions.revert": "Повернутися звідси",
@@ -2720,7 +2787,6 @@ export const dict: Record<I18nKey, string> = {
   "chat.messageBody.actions.startNewSession": "Почати нову сесію із цієї відповіді",
   "chat.messageBody.actions.startNewMultiRun": "Почніть новий Multi-run із цієї відповіді",
   "chat.messageBody.actions.branchMenu": "Продовжити з цієї відповіді",
-  "chat.messageBody.footer.reasoningTooltip": "Міркування: {effort}",
   "chat.messageBody.forkDialog.instructions.label": "Інструкції",
   "chat.messageBody.forkDialog.instructions.placeholder": "Додайте інструкції для нової сесії…",
   "chat.messageBody.forkDialog.createWorktree": "Створити worktree",
@@ -2746,12 +2812,15 @@ export const dict: Record<I18nKey, string> = {
   "chat.messageBody.toast.generateImageFailed": "Не вдалося створити зображення",
   "chat.chatInput.actions.commands": "Команди",
   "chat.chatInput.actions.attachFiles": "Прикріпити файли",
+  "chat.chatInput.actions.takePhoto": "Зробити фото",
   "chat.chatInput.actions.addAttachment": "Додати вкладення",
   "chat.chatInput.actions.modelAgentSettings": "Параметри моделі та агента",
   "chat.chatInput.actions.sendMessageAria": "Надіслати повідомлення",
   "chat.chatInput.actions.queueMessageAria": "Поставити повідомлення в чергу",
   "chat.chatInput.actions.stopGeneratingAria": "Припинити генерацію",
   "chat.chatInput.placeholder.shell": "Введіть shell-команду...",
+  "chat.chatInput.agentStatus.nextMessage": "Наступне повідомлення піде до {agent}",
+  "chat.chatInput.agentStatus.selected": "Вибраний агент: {agent}",
   "chat.chatInput.placeholder.chat": "Плануйте, створюйте або запитуйте. @ щоб згадати, $ для навичок, / для команд",
   "chat.chatInput.placeholder.chatCompact": "Плануйте, створюйте або запитуйте",
   "chat.chatInput.placeholder.selectSession": "Виберіть або створіть сесію, щоб розпочати спілкування",
@@ -2778,6 +2847,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.toast.skillLoadFailed": "Навичка \"{skill}\" не завантажилась зі свого MCP-сервера. Перевірте в Налаштуваннях, що сервер підключено, і надішліть ще раз.",
   "chat.chatInput.toast.noModelSelected": "Виберіть постачальника та модель перед надсиланням.",
   "chat.chatInput.toast.clipboardAttachFailed": "Не вдалося вкласти зображення з буфера обміну",
+  "chat.chatInput.toast.photoAttachFailed": "Не вдалося прочитати фото",
   "chat.chatInput.toast.clipboardTextAttachFailed": "Не вдалося долучити вставлений текст як файл",
   "chat.chatInput.largeTextPaste.title": "Виявлено великий текст",
   "chat.chatInput.largeTextPaste.attach": "Долучити як файл",
@@ -2814,6 +2884,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.draftPicker.searchBranches": "Пошук гілок...",
   "chat.chatInput.draftPicker.noProjectsFound": "Проєктів не знайдено.",
   "chat.chatInput.draftPicker.addProject": "Додати проєкт…",
+  "chat.chatInput.draftPicker.noBranchesFound": "Гілок або робочих дерев не знайдено.",
   "chat.chatInput.worktrees": "Worktree",
   "chat.chatInput.worktreeQuick": "Швидкий worktree",
   "chat.chatInput.worktreeCustom": "Новий worktree…",
@@ -3128,14 +3199,14 @@ export const dict: Record<I18nKey, string> = {
   "openInApp.actions.refreshApps": "Оновити застосунки",
   "openInApp.toast.pathCopied": "Шлях скопійовано в буфер обміну",
   "openInApp.toast.sshOpenFailed": "Не вдалося відкрити {app}. Перевірте, чи його встановлено на цьому комп’ютері.",
-  "openInApp.toast.sshInstanceChanged": "Це вікно перемкнулося на інший інстанс, перш ніж {app} відкрився. Спробуйте ще раз.",
-  "openInApp.toast.sshSettingsMismatch": "{app} не під’єднається так, як цей інстанс: його SSH-команда задає {settings}, а {app} цього не читає. Перенесіть ці налаштування в запис хоста в ~/.ssh/config.",
-  "openInApp.toast.sshUnresolved": "Не вдалося прочитати SSH-налаштування цього інстансу, тому {app} не відкрито. Перевірте його SSH-команду.",
+  "openInApp.toast.sshInstanceChanged": "Це вікно перемкнулося на іншу машину, перш ніж {app} відкрився. Спробуйте ще раз.",
+  "openInApp.toast.sshSettingsMismatch": "{app} не під’єднається так само, як ця машина: її SSH-команда задає {settings}, які {app} не читає. Перенесіть їх до запису хоста у ~/.ssh/config.",
+  "openInApp.toast.sshUnresolved": "Не вдалося прочитати SSH-налаштування цієї машини, тому {app} не відкрито. Перевірте її SSH-команду.",
   "openInApp.toast.sshUnsupported": "{app} не може відкрити цей проєкт через SSH.",
   "projectActions.actions.addActionAria": "Додати дію",
   "projectActions.actions.addAction": "Додати дію",
   "projectActions.actions.addNewAction": "Додати нову дію",
-  "projectActions.actions.autoDiscover": "Автовиявлення dev-сервера",
+  "projectActions.actions.autoDiscover": "Автоматично знайти сервер розробки",
   "projectActions.menu.sharedBadge": "репо",
   "projects.sharedTrust.title": "Виконати команди, збережені в цьому репозиторії?",
   "projects.sharedTrust.description": "{path} у цьому репозиторії містить команди, які виконуються на цьому комп'ютері. Довірте їх один раз, і OpenChamber запитає знову лише коли вони зміняться.",
@@ -3164,7 +3235,7 @@ export const dict: Record<I18nKey, string> = {
   "projects.opencodeTrust.skip": "Не цього разу",
   "projects.opencodeTrust.trust": "Довіряти й відкрити",
   "projects.opencodeTrust.saveFailed": "Не вдалося зберегти відповідь. Спробуйте ще раз.",
-  "projectActions.actions.autoDiscoverTooltip": "Автоматично знаходить і запускає сервер розробки",
+  "projectActions.actions.autoDiscoverTooltip": "Автоматично знайти сервер розробки",
   "projectActions.actions.chooseActionAria": "Вибрати дію проєкту",
   "projectActions.actions.openPreview": "Відкрити Preview",
   "projectActions.actions.runNamedAria": "Запустити {name}",
@@ -3211,7 +3282,7 @@ export const dict: Record<I18nKey, string> = {
   "sessionAuth.password.placeholder": "Введіть пароль",
   "sessionAuth.toast.passkeyAdded": "Ключ доступу додано",
   "sessionAuth.toast.passkeySetupCanceled": "Налаштування ключа доступу скасовано",
-  "desktopHostSwitcher.title": "Інстанс",
+  "desktopHostSwitcher.title": "Машина",
   "desktopHostSwitcher.description": "Перемикання між Local і віддаленими OpenChamber серверами",
   "desktopHostSwitcher.header.current": "поточний",
   "desktopHostSwitcher.header.default": "За замовчуванням",
@@ -3227,7 +3298,7 @@ export const dict: Record<I18nKey, string> = {
   "desktopHostSwitcher.status.relayLimit": "Ліміт Relay вичерпано",
   "desktopHostSwitcher.status.unknown": "Невідомий",
   "desktopHostSwitcher.status.ping": " · {ms}ms пінг",
-  "desktopHostSwitcher.statusAria": "Статус інстанса",
+  "desktopHostSwitcher.statusAria": "Статус машини",
   "desktopHostSwitcher.sshPhase.ready": "Готовий",
   "desktopHostSwitcher.sshPhase.error": "Помилка",
   "desktopHostSwitcher.sshPhase.reconnecting": "Повторне підключення",
@@ -3241,38 +3312,38 @@ export const dict: Record<I18nKey, string> = {
   "desktopHostSwitcher.sshPhase.startingServer": "Запуск сервера",
   "desktopHostSwitcher.sshPhase.forwardingPorts": "Перенаправлення портів",
   "desktopHostSwitcher.sshPhase.idle": "Очікує",
-  "desktopHostSwitcher.ssh.needInstancesHint": "Потрібні інстанси SSH? Керуйте ними в налаштуваннях.",
-  "desktopHostSwitcher.ssh.instanceFallback": "Інстанс SSH",
+  "desktopHostSwitcher.ssh.needInstancesHint": "Потрібні SSH-машини? Керуйте ними в налаштуваннях.",
+  "desktopHostSwitcher.ssh.instanceFallback": "SSH-машина",
   "desktopHostSwitcher.ssh.connectingTo": "Підключення до {host}",
   "desktopHostSwitcher.actions.refresh": "Оновити",
-  "desktopHostSwitcher.actions.refreshInstancesAria": "Оновити інстанси",
+  "desktopHostSwitcher.actions.refreshInstancesAria": "Оновити машини",
   "desktopHostSwitcher.actions.remoteSsh": "Віддалений SSH",
-  "desktopHostSwitcher.actions.instanceActionsAria": "Дії інстанса",
+  "desktopHostSwitcher.actions.instanceActionsAria": "Дії машини",
   "desktopHostSwitcher.actions.edit": "Редагувати",
   "desktopHostSwitcher.actions.delete": "Видалити",
   "desktopHostSwitcher.actions.connect": "Підключитися",
-  "desktopHostSwitcher.actions.defaultInstanceAria": "Інстанс за замовчуванням",
+  "desktopHostSwitcher.actions.defaultInstanceAria": "Машина за замовчуванням",
   "desktopHostSwitcher.actions.setAsDefaultAria": "Встановити за умовчанням",
   "desktopHostSwitcher.actions.setAsDefault": "Встановити за умовчанням",
   "desktopHostSwitcher.actions.openInNewWindowAria": "Відкрити в новому вікні",
   "desktopHostSwitcher.actions.openInNewWindow": "Відкрити в новому вікні",
-  "desktopHostSwitcher.actions.addInstance": "Додати інстанс",
+  "desktopHostSwitcher.actions.addInstance": "Додати машину",
   "desktopHostSwitcher.actions.cancel": "Скасувати",
   "desktopHostSwitcher.actions.save": "Зберегти",
   "desktopHostSwitcher.actions.add": "Додати",
   "desktopHostSwitcher.actions.switchToLocal": "Перейти на Local",
   "desktopHostSwitcher.actions.retry": "Повторити спробу",
-  "desktopHostSwitcher.actions.switchInstanceAria": "Переключити інстанс",
-  "desktopHostSwitcher.actions.switchInstance": "Переключити інстанс",
+  "desktopHostSwitcher.actions.switchInstanceAria": "Перемкнути машину",
+  "desktopHostSwitcher.actions.switchInstance": "Перемкнути машину",
   "desktopHostSwitcher.actions.switchToAria": "Переключитися на {instance}",
   "desktopHostSwitcher.field.labelPlaceholder": "Мітка",
   "desktopHostSwitcher.field.labelOptionalPlaceholder": "Мітка (необов'язково)",
   "desktopHostSwitcher.field.urlPlaceholder": "https://host:port",
-  "desktopHostSwitcher.state.limitedOnPage": "Перемикач інстансів обмежено на цій сторінці. Використовувати Local для відновлення.",
+  "desktopHostSwitcher.state.limitedOnPage": "Перемикач машин на цій сторінці працює з обмеженнями. Виберіть локальну машину, щоб відновити доступ.",
   "desktopHostSwitcher.state.loading": "Завантаження...",
-  "desktopHostSwitcher.state.instanceUnreachable": "Інстанс недоступний",
-  "desktopHostSwitcher.edit.title": "Редагувати інстанс",
-  "desktopHostSwitcher.add.title": "Додати інстанс",
+  "desktopHostSwitcher.state.instanceUnreachable": "Машина недоступна",
+  "desktopHostSwitcher.edit.title": "Змінити машину",
+  "desktopHostSwitcher.add.title": "Додати машину",
   "desktopHostSwitcher.error.failedToSave": "Не вдалося зберегти",
   "desktopHostSwitcher.error.failedToLoad": "Не вдалося завантажити",
   "desktopHostSwitcher.error.invalidUrl": "Некоректний URL (має бути http/https)",
@@ -3282,18 +3353,19 @@ export const dict: Record<I18nKey, string> = {
   "desktopHostSwitcher.error.failedToOpenNewWindow": "Не вдалося відкрити нове вікно",
   "desktopHostSwitcher.instance.local": "Local",
   "tray.instance.local": "Локальний OpenChamber",
-  "tray.instance.fallback": "Екземпляр",
-  "desktopHostSwitcher.instance.fallback": "Інстанс",
-  "desktopHostSwitcher.startup.title": "Типовий інстанс SSH недоступний",
+  "tray.instance.fallback": "Машина",
+  "desktopHostSwitcher.instance.fallback": "Машина",
+  "desktopHostSwitcher.startup.title": "SSH-машина за замовчуванням недоступна",
   "desktopHostSwitcher.startup.connectingTo": "Підключення до {host}...",
-  "desktopHostSwitcher.startup.failed": "Не вдалося підключити стандартний інстанс SSH.",
-  "desktopHostSwitcher.toast.sshConnected": "Інстанс SSH \"{host}\" підключено",
-  "desktopHostSwitcher.toast.sshFailedToConnect": "Не вдалося підключитися до інстанса SSH \"{host}\".",
-  "desktopHostSwitcher.toast.instanceUnreachable": "Інстанс \"{host}\" недоступний",
+  "desktopHostSwitcher.startup.failed": "Не вдалося підключити SSH-машину за замовчуванням.",
+  "desktopHostSwitcher.toast.sshConnected": "SSH-машину \"{host}\" підключено",
+  "desktopHostSwitcher.toast.sshFailedToConnect": "Не вдалося підключитися до SSH-машини \"{host}\".",
+  "desktopHostSwitcher.toast.instanceUnreachable": "Машина «{host}» недоступна",
   "desktopHostSwitcher.toast.relayLimit": "Relay відхилив з'єднання з \"{host}\": забагато пристроїв або перепідключень. Закрийте OpenChamber на іншому пристрої або зачекайте хвилину, потім спробуйте знову.",
   "relayConnection.limitReached.title": "Relay відхилив з'єднання",
-  "relayConnection.limitReached.description": "Забагато пристроїв або перепідключень до цього інстансу. Закрийте OpenChamber на іншому пристрої або зачекайте хвилину, потім спробуйте знову.",
+  "relayConnection.limitReached.description": "Забагато пристроїв або перепідключень до цієї машини. Закрийте OpenChamber на іншому пристрої або зачекайте хвилину, потім спробуйте знову.",
   "relayConnection.limitReached.retry": "Спробувати знову",
+  "miniChat.window.title": "Міні-чат",
   "miniChat.header.newSession": "Нова сесія",
   "miniChat.header.session": "Сесія",
   "miniChat.header.defaultAgent": "Агент за замовчуванням",
@@ -3421,7 +3493,7 @@ export const dict: Record<I18nKey, string> = {
   "onboarding.remoteConnection.actions.chooseDifferentServer": "Вибрати інший сервер",
   "onboarding.remoteConnection.actions.useLocalInstead": "Натомість використовувати Local",
   "onboarding.remoteConnection.probe.authMessage": "Сервер вимагає автентифікації. Ви все ще можете підключитися, але, можливо, знадобиться надати облікові дані.",
-  "onboarding.remoteConnection.probe.updateRecommendedMessage": "Цей інстанс працює з іншою версією OpenChamber. Можна підключитися, але оновіть обидва застосунки, якщо щось не працюватиме.",
+  "onboarding.remoteConnection.probe.updateRecommendedMessage": "Ця машина працює з іншою версією OpenChamber. Можна підключитися, але оновіть обидва застосунки, якщо щось не працюватиме.",
   "onboarding.remoteConnection.probe.incompatibleMessage": "Сервер працює з OpenChamber, але несумісний із цією версією застосунку. Оновіть OpenChamber на сервері та повторіть спробу.",
   "onboarding.remoteConnection.probe.wrongServiceMessage": "Сервер відповів, але не працює OpenChamber. Перевірте, чи адреса вказує на сервер OpenChamber.",
   "onboarding.remoteConnection.probe.unreachableMessage": "Сервер недоступний. Перевірте підключення до мережі та адресу сервера.",
@@ -3494,6 +3566,8 @@ export const dict: Record<I18nKey, string> = {
   "updateDialog.status.waitingForServer": "Очікування сервера...",
   "updateDialog.status.autoReloadHint": "Після завершення оновлення сторінка автоматично перезавантажиться.",
   "updateDialog.fallback.updateViaTerminal": "Або оновіть через термінал:",
+  "updateDialog.fallback.runAsRoot": "Виконайте на сервері від імені root:",
+  "updateDialog.error.npmPermissionDenied": "Немає доступу на запис до {directory}.",
   "updateDialog.desktopHostInstall": "Доступний OpenChamber {version}. Оновіть його на комп’ютері, де він працює.",
   "updateDialog.openCodeTooOld": "OpenChamber {version} потребує OpenCode {required}. На цьому сервері {current}. Спершу оновіть OpenCode.",
   "updateDialog.actions.copyCommand": "Копіювати команду",
@@ -3507,6 +3581,7 @@ export const dict: Record<I18nKey, string> = {
   "updateDialog.actions.openMobileUpdate": "Відкрити оновлення",
   "updateDialog.status.updating": "Оновлення...",
   "updateDialog.error.updateFailed": "Помилка оновлення",
+  "updateDialog.error.installFailed": "Оновлення не вдалося. OpenChamber {version} і далі працює.",
   "updateDialog.error.takingLonger": "Оновлення триває довше, ніж очікувалося. Зачекайте трохи та оновіть або запустіть: openchamber update",
   "updateDialog.error.signatureRejected": "Завантажене оновлення відхилено: його підпис коду не збігається з цією інсталяцією. Зазвичай це означає, що запущену копію встановлено не з офіційного підписаного релізу. Встановіть OpenChamber з офіційного релізу й оновіться ще раз.",
   "updateDialog.error.updaterDisabled": "Оновлювач зупинився після невдалого встановлення. Закрийте OpenChamber, відкрийте його знову й повторіть оновлення.",
@@ -3670,13 +3745,15 @@ export const dict: Record<I18nKey, string> = {
   "common.duration.secondsCompact": "{seconds}с",
   "common.duration.minutesSecondsCompact": "{minutes}хв {seconds}с",
   "common.duration.hoursMinutesCompact": "{hours}год {minutes}хв",
+  "common.duration.daysHoursCompact": "{days}дн {hours}год",
   "contextFileOpen.failure.tooLarge": "{name} завеликий, щоб його відкрити",
   "contextFileOpen.failure.tooLargeDetail": "Понад {count} рядків · {size}",
   "contextFileOpen.failure.tooLargeSize": "Понад {limit} · {size}",
   "contextFileOpen.failure.missing": "{name} не знайдено",
   "contextFileOpen.failure.unreadable": "Не вдалося відкрити {name}",
   "quota.window.5h": "5 годин",
-  "quota.window.7d": "Ліміт на 7 днів",
+  "quota.reset.inDuration": "через {duration}",
+  "quota.reset.lessThanMinute": "менше хвилини",
   "quota.window.extraUsage": "Додаткове використання",
   "quota.window.weekly": "Щотижня",
   "quota.window.daily": "Щодня",
@@ -3747,6 +3824,21 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.action.openMr': 'Відкрити merge request',
   'chat.workStatus.action.openSubagent': 'Відкрити {name}',
   'chat.workStatus.section.usage': 'Використання',
+  'chat.workStatus.usage.limitReset.session': 'Доступні скидання 5 годин',
+  'chat.workStatus.usage.limitReset.weekly': 'Доступні тижневі скидання',
+  'chat.workStatus.usage.limitReset.model': 'Доступні скидання {model}',
+  'chat.workStatus.usage.limitReset.general': 'Доступні скидання ліміту',
+  'chat.workStatus.usage.limitReset.until': 'до {date}',
+  'chat.workStatus.usage.limitReset.use': 'Використати скидання зараз',
+  'chat.workStatus.usage.limitReset.confirm.title': 'Використати скидання ліміту?',
+  'chat.workStatus.usage.limitReset.confirm.session': '{provider} одразу поверне 5-годинний ліміт до повного. Це витратить одне скидання, і скасувати це не можна.',
+  'chat.workStatus.usage.limitReset.confirm.weekly': '{provider} одразу поверне тижневий ліміт до повного. Це витратить одне скидання, і скасувати це не можна.',
+  'chat.workStatus.usage.limitReset.confirm.model': '{provider} поверне тижневе використання, витрачене на {model}. Це витратить одне скидання, і скасувати це не можна.',
+  'chat.workStatus.usage.limitReset.confirm.general': '{provider} одразу поверне ліміти до повного. Це витратить одне скидання, і скасувати це не можна.',
+  'chat.workStatus.usage.limitReset.confirm.action': 'Використати скидання',
+  'chat.workStatus.usage.limitReset.used': 'Скидання ліміту використано',
+  'chat.workStatus.usage.limitReset.useFailed': 'Не вдалося використати скидання ліміту',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Не вдалося підтвердити скидання ліміту',
   'chat.workStatus.section.telemetry': 'Статистика ходу',
   'chat.workStatus.telemetry.previousTurn': 'Попередній хід',
   'chat.workStatus.telemetry.previousTurnRate': 'Попередній хід · {rate}',
@@ -3820,7 +3912,7 @@ export const dict: Record<I18nKey, string> = {
   'header.workStatusPanel.show': 'Показати стан роботи',
   'chat.workStatus.mcp.authorizeOpenFailed': 'Не вдалося відкрити сторінку авторизації',
   'chat.workStatus.mcp.authorizeFailed': 'Авторизація не вдалася',
-  'header.services.tooltip.currentInstance': 'Поточний інстанс: {current} ({toggle})',
+  'header.services.tooltip.currentInstance': 'Поточна машина: {current} ({toggle})',
   'header.workStatusPanel.showOverlay': 'Показати стан роботи поверх чату',
   'settings.mcp.page.connection.title': 'Як під’єднатись',
   'settings.mcp.page.connection.description': 'Встав команду, яка його запускає, або посилання на готовий сервер.',
@@ -3876,6 +3968,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.formDock.linkInfo': 'Відкрийте посилання, потім продовжуйте.',
   'chat.permissionCard.title': 'Потрібен дозвіл',
   'chat.permissionCard.summary.externalDirectory': "Доступ до файлів поза проєктом",
+  'chat.permissionCard.summary.anyFolderOutsideProject': "Будь-яка папка поза проєктом",
   'chat.permissionCard.summary.read': "Прочитати файл",
   'chat.permissionCard.summary.edit': "Змінити файли",
   'chat.permissionCard.summary.shell': "Виконати команду",
@@ -3906,6 +3999,10 @@ export const dict: Record<I18nKey, string> = {
   'chat.dispatchedSession.completedUntitled': 'Сесію завершено',
   'chat.dispatchedSession.failedUntitled': 'Сесія завершилася помилкою',
   'chat.dispatchedSession.cancelledUntitled': 'Сесію зупинено',
+  'chat.dispatchedSession.waiting': 'Сесія чекає: {title}',
+  'chat.dispatchedSession.waitingUntitled': 'Сесія чекає',
+  'chat.dispatchedSession.needsDecision': 'Сесії потрібне рішення: {title}',
+  'chat.dispatchedSession.needsDecisionUntitled': 'Сесії потрібне рішення',
   'chat.dispatchedSession.showAnswer': 'Показати відповідь',
   'chat.dispatchedSession.hideAnswer': 'Сховати відповідь',
   'chat.dispatchedSession.open': 'Відкрити сесію',
@@ -3969,6 +4066,8 @@ export const dict: Record<I18nKey, string> = {
   'multirun.overview.keep.confirmSingle': 'Залишити {name}? Інший запуск буде архівовано, а його worktree видалено. Його роботу можна буде відновити.',
   'multirun.overview.keep.done': 'Залишено {name}',
   'multirun.overview.keep.failed': 'Не вдалося прибрати інші запуски.',
+  'multirun.overview.keep.inUsePlural': 'Залишено {name}. Кілька worktree ({count}) лишаються: у них ще відкриті чати.',
+  'multirun.overview.keep.inUseSingle': 'Залишено {name}. Worktree запуску {other} лишається: у ньому ще відкритий чат.',
   'multirun.overview.keep.partialPlural': 'Залишено {name}. Запуски ({count}) не вдалося прибрати, їх залишено як є.',
   'multirun.overview.keep.partialSingle': 'Залишено {name}. Один запуск не вдалося прибрати, його залишено як є.',
   'multirun.overview.keep.working': 'Прибираю…',
@@ -4061,6 +4160,8 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.editor.useDefaults.hint': 'Кожен запуск бере на момент старту типові модель, рівень мислення й агента з Налаштування → Сесії (або власні налаштування проєкту).',
   'sessions.scheduledTasks.editor.worktree.label': 'Запускати кожен запуск у свіжому worktree',
   'sessions.scheduledTasks.editor.worktree.hint': 'Кожен запуск отримує власні worktree й гілку.',
+  'sessions.scheduledTasks.editor.check.label': 'Запускати, лише якщо',
+  'sessions.scheduledTasks.editor.check.hint': 'Перед кожним запуском виконує цю команду в папці проєкту. Якщо вона нічого не виводить або завершується з кодом 1, запуск пропускається. Інакше її вивід додається до промпту.',
   'sessions.scheduledTasks.editor.worktree.baseBranch.label': 'Вихідна гілка',
   'sessions.scheduledTasks.editor.worktree.cleanup.label': 'Прибирати worktree після запуску',
   'sessions.scheduledTasks.editor.worktree.cleanup.hint': 'Worktree та його гілка видаляються після завершення запуску.',
@@ -4081,7 +4182,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.trustPaused.action': 'Переглянути й довірити',
   'chat.worktreeSetup.running': 'Налаштовуємо worktree: виконуються команди налаштування проєкту…',
   'chat.draft.creatingSession': 'Створюємо сесію…',
-  'desktopHostSwitcher.startup.fellBackToLocal': 'З\'єднання не відкрилося, тож OpenChamber запустився на Local. Підключіть інстанс через перемикач, щойно він стане доступним.',
+  'desktopHostSwitcher.startup.fellBackToLocal': 'З\'єднання не відкрилося, тож OpenChamber запустився локально. Підключіть машину через перемикач, щойно вона стане доступною.',
   'desktopSafeStart.title': 'OpenChamber раз у раз аварійно закривався',
   'desktopSafeStart.description': 'Панелі закрито, папки згорнуто.',
   'chat.chatInput.contextPreview.cancelEdit': 'Скасувати редагування',

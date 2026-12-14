@@ -131,7 +131,9 @@ Pour un serveur headless qui démarre à la connexion et doit servir des clients
 openchamber startup enable --port 3000 --api-only --host 0.0.0.0 --ui-password secret
 ```
 
-`startup enable` capture votre environnement actuel dans le service, pour qu’il se comporte davantage comme un lancement de `openchamber` depuis le même shell. Les tokens de fournisseurs, `PATH`, les réglages d’agent SSH et les autres variables d’auth/config CLI restent ainsi disponibles. Les variables qu’une instance d’OpenChamber en cours d’exécution a placées dans ce shell, comme les propres réglages de l’application de bureau ou le mot de passe du serveur OpenCode géré, sont exclues. Utilisez `--no-env-snapshot` si vous voulez un environnement de service minimal.
+`startup enable` capture votre environnement actuel dans le service, pour qu’il se comporte davantage comme un lancement de `openchamber` depuis le même shell. Les tokens de fournisseurs, les réglages d’agent SSH et les autres variables d’auth/config CLI restent disponibles ; `PATH` est exclu de la capture. Les variables qu’une instance d’OpenChamber en cours d’exécution a placées dans ce shell, comme les propres réglages de l’application de bureau ou le mot de passe du serveur OpenCode géré, sont exclues. Utilisez `--no-env-snapshot` si vous voulez un environnement de service minimal.
+
+Sous Linux, la capture exclut aussi les valeurs de la session de connexion, comme `DISPLAY`, `WAYLAND_DISPLAY` et les réglages de méthode de saisie, qui deviennent obsolètes après une nouvelle connexion. Si vous avez activé le service sous Linux avec une version antérieure, relancez `openchamber startup enable` avec vos options d’origine (et de nouveau `OPENCHAMBER_UI_PASSWORD` si vous l’aviez défini sur la ligne de commande) depuis le shell dont le service doit reprendre l’environnement. Cela réécrit la capture ; un simple redémarrage du service garde l’ancienne.
 
 Le service de démarrage mémorise `--port`, `--host`, `--ui-password` et `--api-only`. Les redémarrages CLI et les redémarrages après mise à jour réutilisent ces réglages enregistrés.
 
@@ -152,9 +154,9 @@ openchamber tunnel stop --port 3000
 
 Arrêter le tunnel ne redémarre ni le service ni l’application.
 
-## « OpenCode redémarre »
+## « OpenCode ne répond pas »
 
-Pendant que le serveur démarre ou redémarre, OpenChamber affiche l’état « OpenCode redémarre » et met les requêtes en pause jusqu’à ce qu’il soit prêt. C’est normal juste après un lancement ou un redémarrage. Si l’état ne disparaît jamais, consultez [Connexion à OpenCode](/fr/troubleshooting/opencode-connection/).
+Quand OpenChamber démarre lentement, il affiche **Le démarrage prend plus de temps que prévu…** jusqu’à ce qu’OpenCode soit prêt. Si OpenCode cesse de répondre plus tard, OpenChamber affiche **OpenCode ne répond pas** avec **Redémarrer OpenCode**, **Vérifier à nouveau** et **Copier les journaux**. Vous pouvez continuer à lire et à écrire en attendant ; l’envoi attend le retour d’OpenCode. S’il ne revient pas, consultez [Connexion à OpenCode](/fr/troubleshooting/opencode-connection/).
 
 ## Pages liées
 

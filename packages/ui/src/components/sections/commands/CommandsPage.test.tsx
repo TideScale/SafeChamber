@@ -39,6 +39,7 @@ const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (input, ini
 const { act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { I18nProvider } = await import('@/lib/i18n');
+const { ThemeSystemProvider } = await import('@/contexts/ThemeSystemContext');
 // Match Vite's eager asset glob when the real model selector loads in Bun.
 plugin({
   name: 'command-settings-provider-logos',
@@ -84,7 +85,7 @@ test('a command refresh during save preserves the newer draft for the queued sav
       }, finish: (success = true) => resolve(success) });
     }),
   });
-  await act(async () => { root.render(<I18nProvider><CommandsPage /></I18nProvider>); });
+  await act(async () => { root.render(<ThemeSystemProvider><I18nProvider><CommandsPage /></I18nProvider></ThemeSystemProvider>); });
   const prompt = container.querySelector<HTMLTextAreaElement>('textarea[rows="12"]');
   if (!prompt) throw new Error('Missing command template');
   const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
@@ -139,7 +140,7 @@ test('a command refresh during save preserves the newer draft for the queued sav
 test('a command list that loads while a new command is written keeps what was typed', async () => {
   await act(async () => {
     useCommandsStore.setState({ selectedCommandName: 'new-command', commandDraft: { name: 'new-command', scope: 'user' } });
-    root.render(<I18nProvider><CommandsPage /></I18nProvider>);
+    root.render(<ThemeSystemProvider><I18nProvider><CommandsPage /></I18nProvider></ThemeSystemProvider>);
   });
   const template = () => container.querySelector<HTMLTextAreaElement>('textarea[rows="12"]');
   const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
@@ -153,4 +154,42 @@ test('a command list that loads while a new command is written keeps what was ty
 
   await act(async () => { useCommandsStore.setState({ commandDraft: { name: 'new-command', scope: 'user', template: 'copied' } }); });
   expect(template()?.value).toBe('copied');
+});
+
+test('an edit right after Create saves to the created command, also when the command list catches up late', async () => {
+  const writes: Array<{ name: string; description?: string }> = [];
+  await act(async () => {
+    useCommandsStore.setState({
+      selectedCommandName: 'new-command',
+      commandDraft: { name: 'new-command', scope: 'user' },
+      createCommand: async () => true,
+      updateCommand: async (name, config) => {
+        writes.push({ name, description: config.description });
+        return true;
+      },
+    });
+    root.render(<ThemeSystemProvider><I18nProvider><CommandsPage /></I18nProvider></ThemeSystemProvider>);
+  });
+  const setInput = Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, 'value')?.set;
+  const setText = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+  const type = async (field: HTMLInputElement | HTMLTextAreaElement | null, value: string) => {
+    if (!field) throw new Error('Missing command field');
+    await act(async () => {
+      (field instanceof HTMLTextAreaElement ? setText : setInput)?.call(field, value);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const description = () => container.querySelector<HTMLTextAreaElement>('textarea[rows="2"]');
+  await type(container.querySelector<HTMLInputElement>('[data-settings-item="commands.name"] input'), 'net-helper');
+  await type(description(), 'Review local changes');
+  await type(container.querySelector<HTMLTextAreaElement>('textarea[rows="12"]'), 'Review $ARGUMENTS');
+  const create = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Create');
+  await act(async () => { create?.click(); });
+
+  await type(description(), 'Review staged changes');
+  const created = [{ name: 'net-helper', description: 'Review local changes', template: 'Review $ARGUMENTS', subagent: false }];
+  await act(async () => { useCommandsStore.setState({ commands: created, commandsByDirectory: { __default__: created } }); });
+  expect(description()?.value).toBe('Review staged changes');
+  await act(async () => { description()?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+  expect(writes).toEqual([{ name: 'net-helper', description: 'Review staged changes' }]);
 });

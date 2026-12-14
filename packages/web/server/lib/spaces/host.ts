@@ -7,6 +7,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import { getProviderAuth, getStoredLogin, renewStoredLogin } from '../opencode/auth.js';
+import { watchEnterprisePolicy } from '../enterprise-mode.js';
 import { readOpenCodeCatalog } from '../small-model/client.js';
 import { createCodeIn } from './code-in.js';
 import { createCodeOut } from './code-out.js';
@@ -19,7 +20,7 @@ import { createHostProviders } from './host-providers.js';
 import { createSpaceJourney } from './journey.js';
 import { KEEP_INTERVAL_MS, createLoginExchange, createLoginKeeper } from './login-keeper.js';
 import { hashProjectDirectory } from './labels.js';
-import { spaceProjectPath } from './layout.js';
+import { listedSpaceDirectory } from './layout.js';
 import { createSpaceManager } from './manager.js';
 import { createSpaceRecords } from './space-records.js';
 import { createSpaceEventSources } from './space-events.js';
@@ -39,7 +40,7 @@ import { isRecord } from '../shared/object-guards.js';
 import type { JsonValue } from './json.js';
 import { spaceErrorProperty } from './errors.js';
 import type { RunCommand } from './command-contracts.js';
-import type { InsideRequest, InsideResponse } from './dispatcher.js';
+import type { InsideRequest, InsideResponse } from '../upstreams/forwarder.js';
 import type { SpaceJourneyOptions } from './journey.js';
 import type { LoginKeeperOptions } from './login-keeper.js';
 import type { HostCatalogOptions } from './host-catalog.js';
@@ -282,7 +283,7 @@ export function createSpacesHost({
           name: space.name,
           state: space.state,
           projectDirectory,
-          directory: projectDirectory === null ? null : spaceProjectPath(space.id, projectDirectory),
+          directory: listedSpaceDirectory(space.id, projectDirectory, records.read(space.id).record),
         };
       }),
       readAt: now(),
@@ -360,7 +361,11 @@ export function createSpacesHost({
       const entry = await getProviderAuth(providerId);
       return (entry !== null && 'key' in entry ? entry.key : undefined) ?? null;
     }, hostEnvironment }),
-    hostCatalog: createHostCatalog({ readCatalog: readHostCatalog, readStoredKey: async (integration) => storedApiKeySchema.safeParse(await getProviderAuth(integration)).data?.key ?? null }),
+    hostCatalog: createHostCatalog({
+      readCatalog: readHostCatalog,
+      readStoredKey: async (integration) => storedApiKeySchema.safeParse(await getProviderAuth(integration)).data?.key ?? null,
+      hasStoredLogin: async (integration) => (await getStoredLogin(integration)) !== null,
+    }),
     readIdleStop,
     saveIdleStop,
     readPermissionDefault,
@@ -418,6 +423,7 @@ export function createSpacesHost({
   };
 
   let sockets: SpaceSockets | null = null;
+  let stopPolicyWatch: (() => void) | null = null;
 
   return {
     manager,
@@ -433,9 +439,9 @@ export function createSpacesHost({
       sockets = createSpaceWebSocketForwarder({ dispatcher, connect: connectReachable, uiAuthController, isRequestOriginAllowed, logger });
     },
     upgradeHandler: (...args: Parameters<SpaceSockets['upgradeHandler']>) => sockets?.upgradeHandler(...args),
-    startEvents: (globalEventHub: GlobalEventHub, { broadcastUiEvent = null, broadcastGlobalUiEvent = null }: Pick<SpaceEventSourcesOptions, 'broadcastUiEvent' | 'broadcastGlobalUiEvent'> = {}) => {
+    startEvents: (globalEventHub: GlobalEventHub, { broadcastUiEvent = null }: Pick<SpaceEventSourcesOptions, 'broadcastUiEvent'> = {}) => {
       hub = globalEventHub;
-      events = createSpaceEventSources({ requestInside: dispatcher.requestInside, index, hub: globalEventHub, broadcastUiEvent, broadcastGlobalUiEvent, logger, now,
+      events = createSpaceEventSources({ requestInside: dispatcher.requestInside, index, hub: globalEventHub, broadcastUiEvent, logger, now,
         onTaskTitle: (spaceId, title) => {
           try {
             const result = records.setTaskTitle(spaceId, { title, by: 'agent' });
@@ -450,6 +456,14 @@ export function createSpacesHost({
       followTimer?.unref?.();
       keepTimer = setTimer(() => { void keeper.tick(); }, KEEP_INTERVAL_MS);
       keepTimer?.unref?.();
+      const pushPermissionDefault = () => {
+        if (!readPermissionDefault) return;
+        void readPermissionDefault()
+          .then((setting) => journey.changePermissionDefault(setting.mode))
+          .catch((error) => logger.warn?.(`[spaces] the policy's permission modes did not reach the running spaces: ${errorSummary(error)}`));
+      };
+      pushPermissionDefault();
+      stopPolicyWatch = watchEnterprisePolicy({ onChange: pushPermissionDefault });
       void journey.restoreLostGrants();
       return follow();
     },
@@ -466,6 +480,8 @@ export function createSpacesHost({
       keepTimer = null;
       unsubscribeHostEvents?.();
       unsubscribeHostEvents = null;
+      stopPolicyWatch?.();
+      stopPolicyWatch = null;
       events?.close();
       sockets?.close();
       dispatcher.close();

@@ -6,8 +6,8 @@ import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Icon } from '@/components/icon/Icon';
-import { NestedRepoPicker } from './NestedRepoPicker';
 import { BranchComparisonSelector } from './BranchComparisonSelector';
+import { NestedRepoPicker } from './NestedRepoPicker';
 import { PullRequestListPanel } from './PullRequestListPanel';
 import { isSelectedPullRequest } from './pullRequestSelection';
 import { GIT_PANEL_REVIEW_MENU_STEP, REVIEW_SCOPE_TOOLBAR_FIT } from './gitPanelHeaderFit';
@@ -60,8 +60,8 @@ interface UnifiedReviewScopeViewProps {
   rootDirectory: string | undefined;
   effectiveDirectory: string | undefined;
   repositoryOptions?: string[];
-  selectedRepository?: string | null;
-  onSelectRepository?: (repository: string) => void;
+  repositoryName?: string | null;
+  onSelectRepository?: (directory: string) => void;
   activeDiffScope: Exclude<DiffScope, 'working' | 'staged' | 'all'>;
   onScopeChange: (scope: PendingDiffScope, options?: { remember?: boolean }) => void;
   totalWorkingFileCount: number;
@@ -91,7 +91,7 @@ export const UnifiedReviewScopeView: React.FC<UnifiedReviewScopeViewProps> = ({
   rootDirectory,
   effectiveDirectory,
   repositoryOptions,
-  selectedRepository,
+  repositoryName,
   onSelectRepository,
   activeDiffScope,
   onScopeChange,
@@ -301,6 +301,7 @@ export const UnifiedReviewScopeView: React.FC<UnifiedReviewScopeViewProps> = ({
     nestedRepos,
     repositoryOptions,
     files,
+    git,
     reveal: revealRequestedFile,
   });
 
@@ -417,7 +418,7 @@ export const UnifiedReviewScopeView: React.FC<UnifiedReviewScopeViewProps> = ({
         isSelected={false}
         isExpanded={isExpanded}
         isMounted={isExpanded}
-        hideExpandChevron={singleFile}
+        singleFile={singleFile}
         onSelect={() => {}}
         onExpandedChange={singleFile ? () => {} : handleToggleFileExpanded}
         {...handles}
@@ -668,13 +669,15 @@ export const UnifiedReviewScopeView: React.FC<UnifiedReviewScopeViewProps> = ({
       {commitActions.dialogs}
       <ContextPanelHeaderToolbar>
         <div ref={toolbarRef} className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pe-1">
-          {repositoryOptions && onSelectRepository ? (
+          {repositoryOptions && repositoryOptions.length > 1 && onSelectRepository ? (
             <NestedRepoPicker
               repositories={repositoryOptions}
-              selectedRepository={selectedRepository ?? null}
+              selectedRepository={effectiveDirectory ?? null}
               onSelectRepository={onSelectRepository}
               repositoryRoot={rootDirectory}
             />
+          ) : repositoryName ? (
+            <span dir="ltr" data-git-header-repository="" className="min-w-0 shrink-[100] truncate typography-ui-label text-muted-foreground">{repositoryName}</span>
           ) : null}
           <ChangeScopeSelector
             scope={activeDiffScope}

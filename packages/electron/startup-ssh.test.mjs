@@ -62,7 +62,7 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
   const dir = mkdtempSync(join(tmpdir(), 'startup-ssh-'));
   process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
   const host = { id: 'ssh-1', label: 'SSH', url: 'http://127.0.0.1:43001/', clientToken: 'fixture-ssh', requestHeaders: { 'X-Fixture-Ssh': 'remote' } };
-  const settings = { desktopDefaultHostId: scenario === 'environment' ? 'local' : host.id, desktopHosts: [host], desktopSshInstances: scenario === 'fallback' ? [{ id: host.id }] : [], desktopLocalClientToken: 'fixture-local' };
+  const settings = { desktopDefaultHostId: scenario === 'environment' ? 'local' : host.id, desktopHosts: [host], desktopSshInstances: scenario === 'fallback' ? [{ id: host.id, sshCommand: 'ssh fixture' }] : [], desktopLocalClientToken: 'fixture-local' };
   process.env.OPENCHAMBER_DATA_DIR = dir;
   process.resourcesPath = dir;
   process.env.OPENCHAMBER_ELECTRON_DEV = '1';
@@ -74,9 +74,12 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
   process.env.OPENCHAMBER_SERVER_URL = scenario === 'environment' ? 'https://remote.example.test/chamber' : '';
   writeFileSync(`${dir}/settings.json`, JSON.stringify(settings));
   const ready = Promise.withResolvers();
+  const startupPage = Promise.withResolvers();
   const fetch = async () => new Response(JSON.stringify({ capabilities: ['api.runtime-url.v1'], openchamberVersion: '2.7.2' }), { headers: { 'content-type': 'application/json' } });
   const { app, windows, handlers } = installNativeElectron({
     directory: dir, fetch, app: { whenReady: () => ready.promise },
+    // The HMR splash is a data: page; the first other page is where startup lands.
+    onNavigate: (_window, url) => { if (!url.startsWith('data:')) startupPage.resolve(); },
   });
   const runtimeOf = (window) => {
     const args = new Map(window.options.webPreferences.additionalArguments.map((arg) => {
@@ -105,8 +108,10 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
   try {
     await import(mainUrl);
     ready.resolve();
-    // Activation joins startup, then a second activation opens a fresh window.
-    await Promise.all(app.listeners('activate').map((listener) => listener()));
+    // Activation during startup only shows the splash, so wait for startup's own page
+    // and let it settle; the activation below then reopens a window after startup.
+    await startupPage.promise;
+    await new Promise((resolve) => setImmediate(resolve));
     assert.ok(windows[0]?.url);
     process.env.OPENCHAMBER_ELECTRON_USE_BUNDLED_UI = bundled ? '1' : '0';
     const reopened = await reopen();
@@ -128,7 +133,8 @@ async function runNativeWindowScenario({ bundled, scenario, mainUrl, edgeUrl }) 
       // A different default must remain selectable after the failed SSH boot.
       settings.desktopDefaultHostId = 'another-host';
       const otherHost = { id: 'another-host', label: 'Other', url: 'https://other.example.test/', clientToken: 'fixture-other', requestHeaders: { 'X-Fixture-Other': 'other' } };
-      settings.desktopHosts.push(otherHost);
+      const { createDesktopWindows, readDesktopWindowsSync } = await import('@openchamber/web/server/lib/nodes/windows.js');
+      await createDesktopWindows({ directory: join(dir, 'nodes') }).writeHosts([...readDesktopWindowsSync(join(dir, 'nodes')).hosts, otherHost]);
       writeFileSync(`${dir}/settings.json`, JSON.stringify(settings));
       const remote = await reopen();
       const remoteRuntime = { apiBaseUrl: otherHost.url, clientToken: otherHost.clientToken, requestHeaders: otherHost.requestHeaders };

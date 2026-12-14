@@ -38,23 +38,47 @@ describe('environment store', () => {
     expect(JSON.parse(fs.readFileSync(filePath, 'utf8'))).toEqual({ version: 1 });
   });
 
+  it('imports under a storage identity with the latest variable and keeps local project fields', async () => {
+    const store = createEnvironmentStore({ filePath, storageIdOf: () => 'git_shared' });
+    const hints = [];
+    const stop = store.subscribeChanges((hint) => hints.push(hint));
+    const userWrite = store.updateProject('path_checkout', { command: 'printenv', variables: { VALUE: 'local' }, agents: false });
+    const result = await store.importVariable('git_shared', 'VALUE', (current) => ({
+      result: current?.variable, next: { variable: 'imported', secret: 'fixture' },
+    }));
+    await userWrite;
+    expect(result).toBe('local');
+    expect(store.projectEntry('path_checkout')).toEqual({ command: 'printenv', variables: { VALUE: 'imported' }, agents: false });
+    expect(store.projectSecrets('path_checkout')).toEqual({ VALUE: 'fixture' });
+    expect(hints).toEqual([{ origin: 'user' }, undefined]);
+    stop();
+  });
+
   it('stores a project command and variables and drops an emptied project', async () => {
     const store = createEnvironmentStore({ filePath });
     expect(await store.updateProject('path_abc', { variables: { GOFLAGS: '-mod=mod' }, command: '  direnv export json ' }))
-      .toEqual({ names: ['GOFLAGS'], command: 'direnv export json', secrets: [] });
-    expect(store.projectEntry('path_abc')).toEqual({ variables: { GOFLAGS: '-mod=mod' }, command: 'direnv export json' });
+      .toEqual({ names: ['GOFLAGS'], command: 'direnv export json', secrets: [], agents: true });
+    expect(store.projectEntry('path_abc')).toEqual({ variables: { GOFLAGS: '-mod=mod' }, command: 'direnv export json', agents: true });
     expect(store.hasProjectEntries()).toBe(true);
     await store.updateProject('path_abc', { variables: { GOFLAGS: null }, command: null });
     expect(store.hasProjectEntries()).toBe(false);
-    expect(store.describeProject('path_abc')).toEqual({ names: [], command: null, secrets: [] });
+    expect(store.describeProject('path_abc')).toEqual({ names: [], command: null, secrets: [], agents: true });
+  });
+
+  it('keeps a project closed to agents across a fresh read, and drops the mark when reopened', async () => {
+    await createEnvironmentStore({ filePath }).updateProject('path_abc', { variables: { A: '1' }, agents: false });
+    expect(createEnvironmentStore({ filePath }).describeProject('path_abc')).toEqual({ names: ['A'], command: null, secrets: [], agents: false });
+    await createEnvironmentStore({ filePath }).updateProject('path_abc', { agents: true });
+    expect(JSON.parse(fs.readFileSync(filePath, 'utf8')).projects.path_abc).toEqual({ variables: { A: '1' } });
+    expect(createEnvironmentStore({ filePath }).projectEntry('path_abc').agents).toBe(true);
   });
 
   it('keeps saved secrets apart from the variables a spawn gets', async () => {
     const store = createEnvironmentStore({ filePath });
     await store.updateProject('path_abc', { variables: { DEBUG: '1' }, secrets: { API_TOKEN: 'tok-1' } });
-    expect(store.projectEntry('path_abc')).toEqual({ variables: { DEBUG: '1' }, command: null });
+    expect(store.projectEntry('path_abc')).toEqual({ variables: { DEBUG: '1' }, command: null, agents: true });
     expect(store.projectSecrets('path_abc')).toEqual({ API_TOKEN: 'tok-1' });
-    expect(store.describeProject('path_abc')).toEqual({ names: ['DEBUG'], command: null, secrets: ['API_TOKEN'] });
+    expect(store.describeProject('path_abc')).toEqual({ names: ['DEBUG'], command: null, secrets: ['API_TOKEN'], agents: true });
     await store.updateProject('path_abc', { variables: { DEBUG: null } });
     expect(store.projectSecrets('path_abc')).toEqual({ API_TOKEN: 'tok-1' });
     expect(store.hasProjectEntries()).toBe(false);
@@ -87,7 +111,7 @@ describe('environment store', () => {
     expect(JSON.stringify(stored)).toBe(JSON.stringify(expected));
     const fresh = createEnvironmentStore({ filePath });
     expect(fresh.projectEntry('path_abc')).toEqual({
-      variables: expected?.variables ?? {}, command: expected?.command ?? null,
+      variables: expected?.variables ?? {}, command: expected?.command ?? null, agents: true,
     });
   });
 
@@ -129,10 +153,10 @@ describe('environment store', () => {
   it('reads only own project entries for names inherited from Object', async () => {
     const store = createEnvironmentStore({ filePath });
     await store.updateProject('path_p', { variables: { A: '1' } });
-    expect(store.projectEntry('constructor')).toEqual({ variables: {}, command: null });
-    expect(store.describeProject('toString')).toEqual({ names: [], command: null, secrets: [] });
+    expect(store.projectEntry('constructor')).toEqual({ variables: {}, command: null, agents: true });
+    expect(store.describeProject('toString')).toEqual({ names: [], command: null, secrets: [], agents: true });
     expect(store.projectSecrets('toString')).toEqual({});
     await store.updateProject('constructor', { variables: { OWN: 'yes' } });
-    expect(store.projectEntry('constructor')).toEqual({ variables: { OWN: 'yes' }, command: null });
+    expect(store.projectEntry('constructor')).toEqual({ variables: { OWN: 'yes' }, command: null, agents: true });
   });
 });

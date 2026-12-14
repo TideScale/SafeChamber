@@ -6,9 +6,10 @@ import { createLeadBriefEntry } from './brief-entry.js';
 import { createLeadBriefStore } from './brief-store.js';
 import { createLeadHandover } from './handover.js';
 import { createOpenCodeClient } from '../openchamber-sessions/opencode-client.js';
-import { inheritedFromParentPatch } from '../openchamber-sessions/fork-inheritance.js';
+import { dropInheritedReportRule, inheritedFromParentPatch } from '../openchamber-sessions/fork-inheritance.js';
 import { readLead } from './metadata.js';
 import { createSessionLeadRuntime } from './runtime.js';
+import type { GlobalStreamStatus } from '../event-stream/global-hub.js';
 import type { Application, ExpressFactory, Request } from '../shared/http-contracts.js';
 import type { SessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
 import type { LeadActionDependencies } from './actions.js';
@@ -20,16 +21,12 @@ const childrenSchema = z.object({
   sessions: z.array(z.object({ id: z.string(), title: z.string().optional(), status: z.object({ type: z.string() }).optional() })),
 });
 
-const leadsSchema = z.object({
-  sessions: z.array(z.object({ id: z.string(), directory: z.string().optional() })),
-});
-
 interface WorkflowApprovalSettings {
   agentWorkflowAutoApprove?: unknown;
   agentWorkflowAutoApproveLeads?: unknown;
 }
 
-interface SessionLeadServerOptions extends Pick<SessionLeadRuntimeOptions, 'buildOpenCodeUrl' | 'getOpenCodeAuthHeaders' | 'isSessionWarm' | 'quiet'> {
+interface SessionLeadServerOptions extends Pick<SessionLeadRuntimeOptions, 'buildOpenCodeUrl' | 'getOpenCodeAuthHeaders' | 'isSessionWarm' | 'quiet' | 'listLeads' | 'readArchiveOverlay' | 'runInArchiveQueue'> {
   dataDir: string;
   readSessionMetadata: (sessionId: string, options: { directory: string }) => Promise<SessionMetadata | null | undefined>;
   updateMetadata: LeadActionDependencies['updateMetadata'];
@@ -37,6 +34,7 @@ interface SessionLeadServerOptions extends Pick<SessionLeadRuntimeOptions, 'buil
   syncBriefEntry: (sessionId: string, directory: string, brief: string) => Promise<boolean>;
   executeControl: ReturnType<typeof createOpenChamberControlService>['execute'];
   readWorkflowSettings: () => Promise<WorkflowApprovalSettings | null>;
+  readInstanceSettings: () => Promise<{ leadsAutoCompact?: unknown }>;
   createError: LeadActionDependencies['createError'];
   registerResult: Parameters<typeof LeadHandoverFactory>[0]['registerResult'];
 }
@@ -48,7 +46,11 @@ export const createSessionLeadServer = ({
   resolveSessionDirectory,
   syncBriefEntry,
   executeControl,
+  listLeads,
+  readArchiveOverlay,
+  runInArchiveQueue,
   readWorkflowSettings,
+  readInstanceSettings,
   createError,
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
@@ -67,13 +69,20 @@ export const createSessionLeadServer = ({
     buildOpenCodeUrl,
     getOpenCodeAuthHeaders,
     readModel: (sessionId, directory) => readSessionModel({ fetchImpl: fetch, buildOpenCodeUrl, getOpenCodeAuthHeaders }, sessionId, directory),
+    readSettings: readInstanceSettings,
     isSessionWarm,
     quiet,
     listChildren: async (sessionId) => childrenSchema.parse(await executeControl('session.list', { mine: true }, undefined, { contextSessionId: sessionId })).sessions,
-    listLeads: async () => leadsSchema.parse(await executeControl('session.list', { leads: true })).sessions.map(({ id, directory }) => ({ id, directory: directory ?? '' })),
+    listLeads,
+    readArchiveOverlay,
+    runInArchiveQueue,
     clearInherited: async (sessionId, parentId, directory) => {
       const parent = await readSessionMetadata(parentId, { directory });
-      return updateMetadata(sessionId, inheritedFromParentPatch(parent), directory);
+      const [cleared] = await Promise.all([
+        updateMetadata(sessionId, inheritedFromParentPatch(parent), directory),
+        dropInheritedReportRule(openCode(directory), sessionId),
+      ]);
+      return cleared;
     },
   });
 
@@ -86,6 +95,11 @@ export const createSessionLeadServer = ({
     registerResult,
     createError,
   });
+
+  const onStreamStatus = (status: GlobalStreamStatus) => {
+    if (status.type === 'connect') void runtime.resumeSleep();
+    else if (status.type === 'disconnect' || status.type === 'error') runtime.pauseResume();
+  };
 
   const actions = createLeadActions({
     getSession: async (sessionId) => {
@@ -120,7 +134,7 @@ export const createSessionLeadServer = ({
         console.warn('[session-lead] brief entry refresh failed:', error.message);
         return false;
       });
-      const summary = await runtime.sleepSummary(sessionID).catch(() => null);
+      const summary = await resolveSessionDirectory(sessionID).then((directory) => runtime.sleepSummary(sessionID, directory ?? '')).catch(() => null);
       return res.json({ summary: refreshed ? summary : null });
     });
   };
@@ -129,7 +143,8 @@ export const createSessionLeadServer = ({
     readBriefForEntry: briefEntry.forEntry,
     actions,
     processPayload: runtime.processPayload,
-    resumeSleep: runtime.resumeSleep,
+    onStreamStatus,
+    pauseResume: runtime.pauseResume,
     startsWorkflowWithoutApproval,
     registerRoutes,
   };

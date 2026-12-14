@@ -8,7 +8,9 @@ import type { IndexerClient, IndexerOptions } from './indexer.js';
 import { loadSqliteOpener } from './sqlite.js';
 import type { SqliteOpener } from './sqlite.js';
 import { buildSnippet, countMatches, toMatchExpression, toSearchTerms } from './store.js';
-import { openMessageSearchWorkerStore } from './worker-store.js';
+import { createIdleClosingStore, openMessageSearchWorkerStore } from './worker-store.js';
+
+const STORE_IDLE_CLOSE_MS = 10 * 60_000;
 import type { GlobalMessageStreamHub } from '../event-stream/global-hub.js';
 import type { SearchOptions, SessionSearchOptions } from './contracts.js';
 
@@ -62,8 +64,12 @@ export const createMessageSearchRuntime = ({
   };
 
   const startEngine = async (opener: SqliteOpener) => {
-    let started: { store: Awaited<ReturnType<typeof openMessageSearchWorkerStore>>; indexer: ReturnType<typeof createMessageSearchIndexer>; stop: () => Promise<void> } | null = null;
-    const store = await openMessageSearchWorkerStore(indexPath, opener, {
+    let started: {
+      store: Awaited<ReturnType<typeof createIdleClosingStore>>;
+      indexer: ReturnType<typeof createMessageSearchIndexer>;
+      stop: (options?: { skipMaintenance?: boolean }) => Promise<void>;
+    } | null = null;
+    const store = await createIdleClosingStore(() => openMessageSearchWorkerStore(indexPath, opener, {
       onUnexpectedExit: (error) => {
         logger.warn?.('[message-search] worker exited unexpectedly:', error.message);
         void enqueue(async () => {
@@ -73,7 +79,7 @@ export const createMessageSearchRuntime = ({
           await started.stop();
         });
       },
-    });
+    }), { idleMs: STORE_IDLE_CLOSE_MS });
     const indexer = createMessageSearchIndexer({ store, createClient, getArchivedSessions, listRootSessions, applyOwnedArchiveState, logger });
     const unsubscribeEvents = globalEventHub.subscribeEvent((event) => {
       const envelope = envelopeSchema.safeParse(event);
@@ -91,12 +97,12 @@ export const createMessageSearchRuntime = ({
     started = {
       store,
       indexer,
-      stop: async () => {
+      stop: async (options?: { skipMaintenance?: boolean }) => {
         unsubscribeEvents?.();
         unsubscribeStatus?.();
         indexer.stop();
         await indexer.idle();
-        await store.close();
+        await store.close(options);
       },
     };
     return started;
@@ -147,7 +153,7 @@ export const createMessageSearchRuntime = ({
       if (engine) {
         const running = engine;
         engine = null;
-        await running.stop();
+        await running.stop({ skipMaintenance: true });
       }
       for (const suffix of INDEX_FILE_SUFFIXES) {
         await fsPromises.rm(`${indexPath}${suffix}`, { force: true });

@@ -1,11 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRoutingStore, parseEffectiveConfig, resolveEffectiveConfig, toStoredConfig } from './store.js';
 import { BUILTIN_CATEGORIES } from './defaults.js';
 
-const tempDir = () => fs.mkdtemp(path.join(os.tmpdir(), 'routing-store-'));
+const tempDirs = [];
+const tempDir = async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'routing-store-'));
+  tempDirs.push(directory);
+  return directory;
+};
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
+});
 
 const sampleConfig = (patch = {}) => ({
   enabled: true,
@@ -160,6 +169,20 @@ describe('routing store', () => {
     const dir = await tempDir();
     const store = createRoutingStore({ dataDir: dir });
     await fs.writeFile(path.join(dir, 'classifier-endpoint.json'), JSON.stringify({ version: 1, endpoint: { url: 'file:///etc/hosts', model: 'jev-latest' } }));
+    expect(await store.readCustomEndpoint()).toBeNull();
+  });
+
+  it('round-trips a custom endpoint with format decisions and rejects unknown formats on read', async () => {
+    const dir = await tempDir();
+    const store = createRoutingStore({ dataDir: dir });
+    const endpoint = { url: 'https://gateway.example.com/v1/decisions', model: 'openai/gpt-5-mini', format: 'decisions' };
+    await store.writeCustomEndpoint(endpoint);
+    expect(await store.readCustomEndpoint()).toEqual(endpoint);
+
+    await fs.writeFile(path.join(dir, 'classifier-endpoint.json'), JSON.stringify({
+      version: 1,
+      endpoint: { url: 'https://gateway.example.com/v1/systemone', model: 'jev-latest', format: 'systemone' },
+    }));
     expect(await store.readCustomEndpoint()).toBeNull();
   });
 });

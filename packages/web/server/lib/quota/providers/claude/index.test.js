@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const credential = vi.fn();
 const context = vi.fn();
+const connected = vi.fn();
 
+vi.mock('../../../opencode/auth.js', () => ({ readOpenCodeCredentials: async () => ({}) }));
 vi.mock('./auth.js', () => ({
   findClaudeCredential: () => credential(),
-  loadClaudeCredential: async () => credential(),
+  isClaudeConnected: () => connected(),
   readClaudeCredentialContext: () => context(),
 }));
 
@@ -51,6 +53,7 @@ beforeEach(() => {
   resetClaudeQuotaCache();
   credential.mockReturnValue(CREDENTIAL);
   context.mockReturnValue({ configDir: null, error: null });
+  connected.mockReturnValue(true);
 });
 
 afterEach(() => {
@@ -68,6 +71,24 @@ describe('Claude quota provider', () => {
     expect(result.usage).toBeNull();
   });
 
+  it('stays hidden while no Claude provider is connected, whatever the Claude home says', async () => {
+    connected.mockReturnValue(false);
+    credential.mockClear();
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    for (const selection of [
+      { configDir: null, error: null },
+      { configDir: '/selected', error: null },
+      { configDir: null, error: 'Cannot read Claude usage environment settings.' },
+    ]) {
+      context.mockReturnValue(selection);
+      expect(isConfigured({})).toBe(false);
+      expect(await fetchQuota()).toMatchObject({ ok: false, configured: false, usage: null });
+    }
+    expect(credential).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('returns windows and the plan label from the credential', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(PAYLOAD)));
 
@@ -76,6 +97,8 @@ describe('Claude quota provider', () => {
     expect(result.ok).toBe(true);
     expect(result.planLabel).toBe('max');
     expect(result.usage.windows['5h'].usedPercent).toBe(5);
+    expect(result.accountSource).toBe('claude-code');
+    expect(result.accountLabel).toBeUndefined();
   });
 
   it('keeps a selected but unavailable home visible without showing another account', async () => {
@@ -157,6 +180,22 @@ describe('Claude quota provider', () => {
     expect(again.selection).toBe(first.selection);
     expect(other.selection).not.toBe(first.selection);
     expect(other.selection).not.toContain('selected');
+  });
+
+  it('reads usage without the Claude Code identity and without asking for limit resets', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
+      ...PAYLOAD,
+      cedar_ember: { eligible: true, grants: [{ resets_left: 2, ends_at: '2999-01-01T00:00:00Z', clears: ['seven_day'], paused: false }] },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await fetchQuota();
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.anthropic.com/api/oauth/usage');
+    expect(new Headers(init.headers).get('user-agent')).toBeNull();
+    expect(result.ok).toBe(true);
+    expect(Object.keys(result.usage).sort()).not.toContain('limitResets');
   });
 
   it('coalesces concurrent refreshes into one Anthropic request', async () => {

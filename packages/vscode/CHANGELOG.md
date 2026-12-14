@@ -1,3 +1,111 @@
+## [2.10.1] - 2026-12-14
+
+### New
+
+- Chat: edit, send after the current reply, or delete a message the agent has not received yet from its menu.
+
+### Improvements
+
+- **Chat: replies and tool rows open smoothly as they arrive, and folds open and close smoothly.** Labels such as "3 tools" roll their numbers as they change.
+
+### Fixes
+
+- Chat: Copy on a stopped or failed reply now copies the answer text, and still copies the notice when there is no answer (thanks to @Gautam0507).
+
+## [2.10.0] - 2026-12-11
+
+### New
+
+- **Share one OpenCode between windows.** Turn on `openchamber.useSharedOpenCodeService` in VS Code settings and reload to share it with Desktop and other VS Code windows (thanks to @catan271).
+- Languages: OpenChamber speaks Italian and Galician (thanks to @DeoEsor, @B1NAR10).
+- Chat: search your prompts in the prompt navigator once a session has more than 20 (thanks to @svileng).
+- Themes: OpenChamber Low Contrast, light and dark.
+
+### Improvements
+
+- **Chat: keep reading and writing when the connection drops.** The open chat stays on screen with one line about the connection, and your draft waits until you send it (thanks to @sergiopadure).
+- Composer: the thinking level has its own menu beside the model again, and replies show the level after the model name.
+- Chat: Show N earlier opens all steps of a running group, and you can close the group while the agent works.
+- Archive: archiving a session stops the background commands it started (thanks to @yulia-ivashko).
+- Chat: addresses without `https://`, such as `localhost:5173`, are links (thanks to @deatheros).
+
+### Fixes
+
+- Chat: a queued message is sent once when two editor tabs are open (thanks to @IbrahimKhan12).
+- Connection: password-protected OpenCode services connect again when the OpenCode CLI starts slowly (thanks to @yulia-ivashko).
+- Chat: a file dropped from the Explorer on Windows is added once (thanks to @yulia-ivashko).
+- Chat: a sent prompt stays above its reply, and sending one mid-turn no longer makes the chat jump (thanks to @IbrahimKhan12).
+- Chat: queueing a follow-up keeps your reading position (thanks to @mv2sa).
+- Composer: `#3` followed by Enter sends your message and no longer opens the snippet dialog.
+- Composer: capitalized slash commands such as `/Init` work (thanks to @mv2sa).
+- Settings: an agent's temperature, Top P and max steps are saved (thanks to @audioscavenger).
+
+## [2.9.1] - 2026-12-08
+
+### New
+
+- **Sessions: open chats in editor tabs.** Turn on Open Sessions In Editor Tabs in VS Code settings and reload the window to open chats beside your code while the sidebar stays on the session list (thanks to @yulia-ivashko).
+- Chat: turn on Keep text between steps or Keep all steps open in Settings > Chat when you want step text and tool rows to stay expanded.
+
+### Improvements
+
+- **Chat: the view follows streaming replies again and opens at your first unread reply.** A sent prompt glides smoothly to the end while keeping the previous answer in view, and stops only at the top of a reply taller than the screen.
+- Model picker: sortable provider rail and inline thinking levels.
+- Source Control: the folder trust warning now has a Review and Trust button that opens the trust dialog in the OpenChamber sidebar (thanks to @yulia-ivashko).
+- Connection: outages on an external OpenCode server are shown directly in VS Code (thanks to @yulia-ivashko).
+- Chat: pressing Stop while a steered message is waiting stops the current step and delivers that message right away (thanks to @yulia-ivashko).
+- Composer: a clock icon shows when your message will queue behind a running reply (thanks to @yulia-ivashko).
+- Chat: the expand arrow on Detailed rows is visible without hovering (thanks to @yulia-ivashko).
+
+### Fixes
+
+- Chat: Scroll to bottom keeps the end of a reply in view, and currency prices like `HK$158` and tildes stay plain text (thanks to @yulia-ivashko).
+- Chat: shell permission prompts show the full multiline command with scroll fade, answered permission cards stay closed, and asked questions show in their row when sent as text or one item (thanks to @yulia-ivashko).
+- Chat: an old failed compaction no longer reappears below the newest reply after a reconnect (thanks to @yulia-ivashko).
+- Composer: agent suggestions appear when you type `@` right after picking a skill (thanks to @yulia-ivashko).
+- Usage: DeepInfra balance subtracts usage since the last invoice, and Claude usage appears only when Claude is connected in OpenCode (thanks to @yulia-ivashko).
+- Settings: agent edits made while a save is still running are no longer lost, and settings save after clearing a default model by hand (thanks to @yulia-ivashko).
+- UI: hover icons appear on Windows devices with touchscreens, and session and Settings labels keep the tails of letters (thanks to @yulia-ivashko).
+
+## [2.9.0] - 2026-12-04
+
+### Improvements
+
+- **Chat: the text you read stays still while a reply streams.** A sent prompt moves to the top and the reply fills in below it. Activity has one view that folds to a single line when the answer lands, and the Activity mode setting is gone.
+- Chat: long chats scroll smoother and open faster.
+- Chat: each question in an agent's form takes its own note.
+- Diff: tool diffs highlight the part of a line that changed.
+- Chat: a shell row drops the repeated `cd` into the project, shortens paths inside it and tints the command lightly.
+- Usage: fold each provider in Work Status, and the choice is remembered (thanks to @mv2sa).
+
+### Fixes
+
+- Skills: a supporting file path with `..` could write outside the skill's folder (thanks to @DeryFerd).
+- Chat: a reply looked finished while the provider call was retried (thanks to @DeryFerd).
+- Chat: a send after picking files could go out as another session's draft when you switched sessions (thanks to @yulia-ivashko).
+- Chat: Send now could move a reply to the wrong turn after a reconnect, and actions on a just-queued message could fail (thanks to @IbrahimKhan12).
+- Chat: the context meter used the routing alias's limit for models like GitHub Copilot Auto (thanks to @Yshuro).
+- Chat: UI blocks failed to draw over an unused name, a missing `)` or a component name inside a string, and right-to-left questions laid out left to right (thanks to @konradzamojski, @itzrnvr and @D0ktay).
+- Chat: a permission card for any folder showed a bare `*` with no command, and long options in a waiting question were cut off (thanks to @yulia-ivashko).
+- Chat: folded reasoning summaries mangled identifiers and globs, and empty user bubbles showed (thanks to @gaojunran and @weixiongshang).
+- Settings: a settings file saved with a byte order mark was read as unreadable.
+
+## [2.8.2] - 2026-11-30
+
+### New
+
+- Chat: keep the model and thinking level when you switch between Plan, Build and other agents. Turn it on in Settings > Chat > Composer.
+
+### Improvements
+
+- Chat: a running turn can be folded away, and its header sums up the work in a few words.
+- Chat: the chat width setting has Default and Wider; Full is gone and turns into Wider.
+
+### Fixes
+
+- Composer: undo right after switching sessions no longer brings the previous session's draft into the new one.
+- Composer: Windows text suggestions replace a half-typed word (thanks to @yulia-ivashko).
+
 ## [2.8.1] - 2026-11-26
 
 ### New

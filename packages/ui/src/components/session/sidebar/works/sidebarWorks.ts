@@ -1,5 +1,6 @@
 import type { Session } from '@/lib/opencode/model';
 import { normalizePath } from '@/lib/pathNormalization';
+import { movedToOf } from '@/lib/locations/machine-work-api';
 import { isSessionInWork } from '@/lib/sessionWorkMetadata';
 import type { SessionGroup, SessionNode } from '../types';
 import type { ProjectSection } from '../projects/sessionProjectRender';
@@ -17,10 +18,27 @@ export type SidebarWorkIndex = {
 };
 
 export const isGroupWork = (group: SessionGroup): boolean => (
-  !group.isMain && group.isArchivedBucket !== true && (Boolean(group.space) || group.worktree !== null)
+  !group.isMain && group.isArchivedBucket !== true && (Boolean(group.space) || Boolean(group.machine) || group.worktree !== null)
 );
 
 export type SidebarFolderMembership = { folderId: string; projectId: string };
+
+export const buildFolderMembershipIndex = (
+  projects: readonly { id: string; normalizedPath: string }[],
+  foldersMap: Readonly<Record<string, readonly { id: string; sessionIds: readonly string[] }[] | undefined>>,
+  machineCheckoutsByProject?: ReadonlyMap<string, readonly { directory: string }[]>,
+): Map<string, SidebarFolderMembership> => {
+  const byMember = new Map<string, SidebarFolderMembership>();
+  for (const project of projects) {
+    const scopes = [project.normalizedPath, ...(machineCheckoutsByProject?.get(project.normalizedPath) ?? []).map((work) => normalizePath(work.directory))];
+    for (const scope of scopes) {
+      for (const folder of (scope && foldersMap[scope]) || []) {
+        for (const memberId of folder.sessionIds) byMember.set(memberId, { folderId: folder.id, projectId: project.id });
+      }
+    }
+  }
+  return byMember;
+};
 
 export const findWorkFolderId = (ref: SidebarWorkRef, folderByMember: ReadonlyMap<string, SidebarFolderMembership>): string | null => {
   const memberId = ref.kind === 'group' ? worktreeFolderMemberId(ref.group.directory) : ref.rootSessionId;
@@ -117,7 +135,7 @@ export const buildSessionRootIndex = (
       const current = stack.pop();
       if (!current || rootOf.has(current.id)) continue;
       rootOf.set(current.id, root.id);
-      stack.push(...(childrenMap.get(current.id) ?? []));
+      for (const child of childrenMap.get(current.id) ?? []) stack.push(child);
     }
   }
   return rootOf;
@@ -125,6 +143,7 @@ export const buildSessionRootIndex = (
 
 const isTrackedInWork = (session: Session, isChatDirectory: (directory: string | null | undefined) => boolean): boolean => (
   !session.parentID && !session.time?.archived && !isChatDirectory(session.directory) && isSessionInWork(session)
+  && movedToOf(session.metadata, session.id) === null
 );
 
 export const orderInWorkWorks = (

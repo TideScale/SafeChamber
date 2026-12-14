@@ -1,4 +1,5 @@
 import React from 'react';
+import { useHeldChildren } from '@/sync/session-children-window';
 import { mapWithConcurrency } from '@/lib/concurrency';
 import { getLinkedSidebarChanges, getLinkedSidebarIssues } from '@/lib/linkedIssues';
 import { useRepositoryUrlMatcher } from '@/lib/source-control/repositoryUrlMatcher';
@@ -21,11 +22,13 @@ import { useWorktreeChangeRequests } from './useWorktreeChangeRequests';
 import { sessionsInWorktree } from '@/lib/worktrees/worktreeUse';
 import { readOverviewWorktreeGit, type OverviewWorktreeGit, type OverviewWorktreeTarget } from './overviewActions';
 import { normalizePath } from '@/lib/pathNormalization';
+import { nodeIdOfLocation } from '@/lib/locations/location';
+import { useNodesStore, type NodeMark } from '@/lib/locations/nodes-store';
 import { resolveProjectForSessionDirectory } from '@/lib/projectResolution';
 import { spaceProjectDirectoryIn, useSpacesStore } from '@/lib/spaces/spaces-store';
 import { resolveProjectColor } from '@/lib/projectMeta';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import { repositoryThread, workItem } from '@/lib/trackedItems/fromLinks';
+import { linkedWorkItem, repositoryThread } from '@/lib/trackedItems/fromLinks';
 import { trackerIssueLook } from '@/lib/trackers/stateLook';
 import { useTrackedItems } from '@/lib/trackedItems/interest';
 import type { TrackedItem } from '@/lib/trackedItems/model';
@@ -59,6 +62,7 @@ export type OverviewWorktree = OverviewWorktreeTarget & { pr: OverviewWorktreeFa
 
 export type OverviewData = {
   ready: boolean;
+  failed: boolean;
   sections: OverviewSessionSections;
   leftOut: OverviewSessionSections['working'];
   cleanup: OverviewCleanupRow[];
@@ -67,6 +71,7 @@ export type OverviewData = {
   sessionsIn: (path: string) => Session[];
   isWorktreeInUse: (path: string) => boolean;
   projectOf: (session: Session) => { label: string; color: string | null };
+  machineOf: (session: Session) => string | null;
   refreshGit: () => void;
 };
 
@@ -78,6 +83,17 @@ const basename = (path: string): string => {
 const projectLabel = (project: ProjectEntry | null, directory: string): string => (
   project ? project.label?.trim() || basename(project.path) : basename(directory)
 );
+
+const hubDirectoryOf = (nodes: ReadonlyMap<string, NodeMark>, directory: string): string => {
+  const nodeId = nodeIdOfLocation(directory);
+  if (!nodeId) return directory;
+  const normalized = normalizePath(directory) ?? directory;
+  const checkout = nodes.get(nodeId)?.projects.find((project) => {
+    const root = normalizePath(project.directory);
+    return root !== null && (normalized === root || normalized.startsWith(`${root}/`));
+  });
+  return checkout?.hubProjectDirectory ?? directory;
+};
 
 function useWorktreeGit(targets: readonly OverviewWorktree[]) {
   const [byPath, setByPath] = React.useState<ReadonlyMap<string, OverviewWorktreeGit>>(new Map());
@@ -188,17 +204,22 @@ const rootOf = (sessionId: string, entityById: ReadonlyMap<string, Session>): st
 
 const issueStateOf = (state: IssueLiveSummary | null): OverviewIssueState => {
   if (!state) return null;
-  if (state.state === 'open') return 'open';
-  return state.state === 'completed' ? 'completed' : 'dropped';
+  switch (state.state) {
+    case 'open': return 'open';
+    case 'completed': return 'completed';
+    case 'not_planned':
+    case 'duplicate': return 'dropped';
+  }
 };
 
 const trackerStateOf = (state: TrackerLiveSummary | null): OverviewIssueState => {
   if (!state) return null;
   const look = trackerIssueLook(state.state.category);
-  return look === 'not_planned' ? 'dropped' : look;
+  return look === 'not_planned' || look === 'duplicate' ? 'dropped' : look;
 };
 
 export function useOverviewData(): OverviewData {
+  const childrenHeld = useHeldChildren(null);
   const sessions = useGlobalSessionsStore((state) => state.activeSessions);
   const entityById = useGlobalSessionsStore((state) => state.entityById);
   const sessionsStatus = useGlobalSessionsStore((state) => state.status);
@@ -214,6 +235,7 @@ export function useOverviewData(): OverviewData {
   const currentDirectory = useDirectoryStore((state) => state.currentDirectory);
   const projects = useProjectsStore((state) => state.projects);
   const workEnabled = useUIStore((state) => state.sessionWorkEnabled);
+  const doneHintEnabled = useUIStore((state) => state.sessionDoneHintEnabled);
   const trackedRecords = useTrackedItemsStore((state) => state.records);
 
   const now = useMinuteTickerNow(true);
@@ -316,7 +338,7 @@ export function useOverviewData(): OverviewData {
       for (const change of getLinkedSidebarChanges(session, urlMatcher)) if (change.repository) items.push(repositoryThread('pull', change.repository));
       for (const issue of getLinkedSidebarIssues(session, urlMatcher)) {
         if (issue.source === 'repository') items.push(repositoryThread(issue.ref.thread, issue.ref));
-        else if (issue.source === 'tracker') items.push(workItem(issue.provider, issue.identifier));
+        else if (issue.source === 'tracker') items.push(linkedWorkItem(issue));
       }
     }
     return items;
@@ -353,7 +375,7 @@ export function useOverviewData(): OverviewData {
     const issues = getLinkedSidebarIssues(session, urlMatcher).map((issue) => {
       if (issue.source === 'repository') return issueStateOf(readTrackedIssueState(trackedRecords, repositoryThread(issue.ref.thread, issue.ref)));
       if (issue.source === 'tracker') {
-        return trackerStateOf(readTrackedWorkItemState(trackedRecords, workItem(issue.provider, issue.identifier)));
+        return trackerStateOf(readTrackedWorkItemState(trackedRecords, linkedWorkItem(issue)));
       }
       return null;
     });
@@ -362,8 +384,8 @@ export function useOverviewData(): OverviewData {
   }, [activityByRoot, blockingByRoot, changeRequests, gitOf, isFollowed, trackedRecords, urlMatcher, worktreeOf]);
 
   const sections = React.useMemo(
-    () => buildOverviewSessionSections(topLevel.map(factsOf), { workEnabled, now }),
-    [factsOf, now, topLevel, workEnabled],
+    () => buildOverviewSessionSections(topLevel.map(factsOf), { workEnabled, doneHintEnabled, now }),
+    [doneHintEnabled, factsOf, now, topLevel, workEnabled],
   );
 
   const sessionsIn = React.useCallback((path: string): Session[] => sessionsInWorktree(sessions, path), [sessions]);
@@ -395,15 +417,21 @@ export function useOverviewData(): OverviewData {
 
   const spaceMarks = useSpacesStore((state) => state.spaces);
   const spacesJourney = useSpacesStore((state) => state.journey);
+  const machineNodes = useNodesStore((state) => state.nodes);
+  const machineOf = React.useCallback((session: Session): string | null => {
+    const nodeId = nodeIdOfLocation(resolveGlobalSessionDirectory(session) ?? session.directory);
+    return nodeId ? machineNodes.get(nodeId)?.name || null : null;
+  }, [machineNodes]);
   const projectOf = React.useCallback((session: Session) => {
     const directory = resolveGlobalSessionDirectory(session) ?? session.directory;
     const spaceProject = spaceProjectDirectoryIn({ spaces: spaceMarks, journey: spacesJourney }, directory);
-    const project = resolveProjectForSessionDirectory(projects, worktreesByProject, directory, spaceProject);
+    const project = resolveProjectForSessionDirectory(projects, worktreesByProject, hubDirectoryOf(machineNodes, directory), spaceProject);
     return { label: projectLabel(project, directory), color: resolveProjectColor(project?.color) };
-  }, [projects, spaceMarks, spacesJourney, worktreesByProject]);
+  }, [machineNodes, projects, spaceMarks, spacesJourney, worktreesByProject]);
 
   return {
-    ready: hasLoaded || sessionsStatus === 'ready',
+    ready: (hasLoaded || sessionsStatus === 'ready') && childrenHeld === 'ready',
+    failed: childrenHeld === 'error',
     sections,
     leftOut: overviewLeftOutOfDone(sections),
     cleanup,
@@ -412,6 +440,7 @@ export function useOverviewData(): OverviewData {
     sessionsIn,
     isWorktreeInUse,
     projectOf,
+    machineOf,
     refreshGit,
   };
 }

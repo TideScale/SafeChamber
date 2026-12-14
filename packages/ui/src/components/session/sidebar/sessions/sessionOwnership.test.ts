@@ -24,6 +24,71 @@ const ownershipSession = (
 });
 
 describe('createSessionOwnershipIndex', () => {
+  test('assigns machine worktrees to their matched checkout and leaves unmatched machine sessions without a project', () => {
+    const island = 'a1b2c3d4e5f6';
+    const other = '0f0f0f0f0f0f';
+    const sessions = [
+      ownershipSession('on-island', { directory: `/nodes/${island}/home/me/app`, projectID: 'island-app' }),
+      ownershipSession('island-worktree', { directory: `/nodes/${island}/home/me/.wt/app-fix`, projectID: 'island-app' }),
+      ownershipSession('other-worktree', { directory: `/nodes/${other}/home/me/.wt/app-fix`, projectID: 'island-app' }),
+      ownershipSession('unmatched-root', { directory: `/nodes/${island}/srv/tool`, projectID: 'island-tool' }),
+      ownershipSession('unmatched-worktree', { directory: `/nodes/${island}/srv/.wt/tool-x`, projectID: 'island-tool' }),
+    ];
+    // Only registered hub projects get sidebar rows; an unmatched remote checkout is not a project.
+    const projects = [{ id: 'app', normalizedPath: '/Users/me/app' }];
+    const nodeWorks = [
+      { nodeId: island, directory: `/nodes/${island}/home/me/app`, projectDirectory: '/Users/me/app' },
+      { nodeId: island, directory: `/nodes/${island}/srv/tool`, projectDirectory: `/nodes/${island}/srv/tool` },
+    ];
+
+    const sameRepositoryOnThisComputer = [{ id: 'island-app', worktree: '/Users/me/app' }];
+    const ownership = createSessionOwnershipIndex(sessions, projects, new Map(), false, [], sameRepositoryOnThisComputer, [], undefined, nodeWorks);
+
+    expect(ownership.bySessionId.get('on-island')).toEqual({ projectId: 'app', projectRoot: '/Users/me/app', scopeDirectory: `/nodes/${island}/home/me/app`, kind: 'node', nodeId: island });
+    expect(ownership.bySessionId.get('island-worktree')).toEqual({
+      projectId: 'app', projectRoot: '/Users/me/app', scopeDirectory: `/nodes/${island}/home/me/.wt/app-fix`,
+      kind: 'node', nodeId: island, checkoutDirectory: `/nodes/${island}/home/me/app`,
+    });
+    expect(ownership.bySessionId.has('other-worktree')).toBe(false);
+    expect(ownership.bySessionId.has('unmatched-root')).toBe(false);
+    expect(ownership.bySessionId.has('unmatched-worktree')).toBe(false);
+    expect(createSessionOwnershipIndex(sessions, projects, new Map(), true, [], [], [], undefined, nodeWorks).bySessionId.has('island-worktree')).toBe(false);
+  });
+
+  test("keeps a session in a sub-folder of a machine checkout in the checkout, and gives a worktree inside the checkout its own scope", () => {
+    const island = 'a1b2c3d4e5f6';
+    const checkout = `/nodes/${island}/srv/app`;
+    const sessions = [
+      ownershipSession('sub-folder', { directory: `${checkout}/packages/ui`, projectID: 'island-app' }),
+      ownershipSession('nested-worktree', { directory: `${checkout}/.wt/fix/src`, projectID: 'island-app' }),
+    ];
+    const nodeWorks = [{ nodeId: island, directory: checkout, projectDirectory: '/Users/me/app', worktrees: [`${checkout}/.wt/fix`] }];
+    const ownership = createSessionOwnershipIndex(sessions, [{ id: 'app', normalizedPath: '/Users/me/app' }], new Map(), false, [], [], [], undefined, nodeWorks);
+
+    expect(ownership.bySessionId.get('sub-folder')).toEqual({ projectId: 'app', projectRoot: '/Users/me/app', scopeDirectory: checkout, kind: 'node', nodeId: island });
+    expect(ownership.bySessionId.get('nested-worktree')).toEqual({
+      projectId: 'app', projectRoot: '/Users/me/app', scopeDirectory: `${checkout}/.wt/fix`, kind: 'node', nodeId: island, checkoutDirectory: checkout,
+    });
+  });
+
+  test("a worktree kept inside a machine's own project takes its sessions from the project", () => {
+    const island = 'a1b2c3d4e5f6';
+    const checkout = `/nodes/${island}/srv/app`;
+    const worktree = `${checkout}/.wt/fix`;
+    const ownership = createSessionOwnershipIndex(
+      [
+        ownershipSession('root', { directory: checkout }),
+        ownershipSession('nested', { directory: `${worktree}/src` }),
+      ],
+      [{ id: 'machine-app', normalizedPath: checkout }],
+      new Map(), false, [], [], [], undefined,
+      [{ nodeId: island, directory: checkout, projectDirectory: checkout, worktrees: [worktree] }],
+    );
+
+    expect(ownership.bySessionId.get('root')?.scopeDirectory).toBe(checkout);
+    expect(ownership.bySessionId.get('nested')).toMatchObject({ projectId: 'machine-app', scopeDirectory: worktree });
+  });
+
   test('assigns sessions to the deepest project and registered worktree', () => {
     const sessions = [
       { id: 'nested', directory: '/projects/app/packages/admin/src' },

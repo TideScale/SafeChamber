@@ -11,19 +11,24 @@ import type {
     RepositoryReferencePeople,
     RepositoryReferenceState,
     RepositoryReferenceKind,
+    TrackerDescriptor,
     TrackerItemSummary,
     TrackerPeopleFilter,
     TrackerPriority,
     TrackerPriorityFilter,
+    TrackerSavedFilter,
 } from '@/lib/api/types';
 import type { I18nKey } from '@/lib/i18n';
+import type { CachedValue } from './referenceCache';
 import { prVisualStateOf } from '@/lib/source-control/prVisualState';
 import type { ChangeRequestTerm, SourceControlProviderDescriptor } from '@/lib/source-control/providers/descriptor';
 import { formatChangeRequestReference } from '@/lib/source-control/providers/terminology';
 
 const STATE_QUALIFIER = /(^|\s)(is:(open|closed|merged|unmerged|answered|unanswered)|state:\S+)/i;
+const PEOPLE_QUALIFIER = /(^|\s)(assignee|author|mentions|review-requested|reviewed-by):\S+/i;
 
 export const stateQualifierIn = (query: string): string | null => query.match(STATE_QUALIFIER)?.[0].trim() ?? null;
+export const peopleQualifierIn = (query: string): string | null => query.match(PEOPLE_QUALIFIER)?.[0].trim() ?? null;
 
 export type TrackerReferenceSource = `tracker:${string}`;
 
@@ -47,9 +52,34 @@ export type TrackerReferenceFilter = {
     state: string;
     people: TrackerPeopleFilter;
     priority: TrackerPriorityFilter;
+    saved: string;
 };
 
-export const DEFAULT_TRACKER_FILTER: TrackerReferenceFilter = { state: 'open', people: 'any', priority: 'all' };
+export const DEFAULT_TRACKER_FILTER: TrackerReferenceFilter = { state: 'open', people: 'any', priority: 'all', saved: '' };
+
+export const normalizedTrackerFilter = (
+    filter: TrackerReferenceFilter,
+    descriptor: TrackerDescriptor,
+    savedFilters: readonly TrackerSavedFilter[],
+    savedFiltersSettled = true,
+    savedFiltersConnected = true,
+): TrackerReferenceFilter => ({
+    state: descriptor.stateFilters.includes(filter.state) ? filter.state : DEFAULT_TRACKER_FILTER.state,
+    people: descriptor.capabilities.filters.people ? filter.people : DEFAULT_TRACKER_FILTER.people,
+    priority: descriptor.capabilities.filters.priority ? filter.priority : DEFAULT_TRACKER_FILTER.priority,
+    saved: descriptor.capabilities.filters.saved
+        && (!savedFiltersSettled || !savedFiltersConnected || savedFilters.some((entry) => entry.id === filter.saved))
+        ? filter.saved
+        : DEFAULT_TRACKER_FILTER.saved,
+});
+
+export const trackerSavedFilterOptions = (
+    filters: readonly TrackerSavedFilter[],
+    allLabel: string,
+): { value: string; label: string }[] => [
+    { value: '', label: allLabel },
+    ...filters.map((filter) => ({ value: filter.id, label: filter.name })),
+];
 
 export const referenceNumberLabel = (reference: RepositoryReference, descriptor: SourceControlProviderDescriptor): string => (
     reference.kind === 'pull'
@@ -60,7 +90,9 @@ export const referenceNumberLabel = (reference: RepositoryReference, descriptor:
 const KEY_MARKERS = { pull: '!', issue: '#', discussion: '~' } as const satisfies Record<RepositoryReferenceKind, string>;
 
 export const referencePickerItemKey = (item: ReferencePickerItem | ReferencePickerSelection): string => {
-    if (item.source === 'tracker') return `${item.provider}:${item.item.identifier.toUpperCase()}`;
+    if (item.source === 'tracker') return item.item.instance
+        ? `${item.provider}:${item.item.instance.toLowerCase()}:${item.item.identifier.toUpperCase()}`
+        : `${item.provider}:${item.item.identifier.toUpperCase()}`;
     const { sourceRepo, number, kind, provider } = item.reference;
     return `${provider}:${sourceRepo.owner.toLowerCase()}/${sourceRepo.repo.toLowerCase()}${KEY_MARKERS[kind]}${number}`;
 };
@@ -174,6 +206,8 @@ export const repositoryStateLook = (reference: RepositoryStateOf, status: Pick<C
                 return { icon: 'checkbox-circle', color: 'var(--pr-merged)', labelKey: 'references.picker.state.completed' };
             case 'not_planned':
                 return { icon: 'close-circle', color: 'var(--pr-closed)', labelKey: 'references.picker.state.notPlanned' };
+            case 'duplicate':
+                return { icon: 'file-copy', color: 'var(--pr-closed)', labelKey: 'references.picker.state.duplicate' };
         }
     }
     if (reference.state === 'merged') return { icon: 'git-merge', color: 'var(--pr-merged)', labelKey: 'references.picker.state.merged' };
@@ -204,8 +238,10 @@ const discussionStateLook = (state: DiscussionState, answered: boolean | null): 
     }
 };
 
-export const canChangeReferenceState = (reference: RepositoryReference, detail: RepositoryReferenceDetail | null): boolean => {
+export const canChangeReferenceState = (reference: RepositoryReference, read: CachedValue<RepositoryReferenceDetail | null>): boolean => {
     if (reference.state === 'merged') return false;
+    if (read.status === 'idle' || read.status === 'loading') return false;
+    const detail = read.status === 'ready' ? read.value : null;
     if (!detail) return true;
     if (reference.kind === 'discussion') {
         const permissions = detail.discussion;

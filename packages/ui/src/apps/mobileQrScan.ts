@@ -25,13 +25,15 @@ type ListenerHandle = { remove: () => void | Promise<void> };
 type BarcodeScannerPlugin = {
   requestPermissions?: () => Promise<{ camera?: string } | undefined>;
   scan?: (options?: { formats?: string[] }) => Promise<{ barcodes?: ScannedBarcode[] } | undefined>;
-  startScan?: (options?: { formats?: string[] }) => Promise<void>;
+  startScan?: (options?: { formats?: string[]; resolution?: number }) => Promise<void>;
   stopScan?: () => Promise<void>;
   addListener?: (
     event: 'barcodesScanned' | 'scanError',
     cb: (info: { barcodes?: ScannedBarcode[]; message?: string }) => void,
   ) => Promise<ListenerHandle> | ListenerHandle;
 };
+
+const ANDROID_SCAN_RESOLUTION_1080P = 2;
 
 const getScannerPlugin = (): BarcodeScannerPlugin | null => {
   if (typeof window === 'undefined') return null;
@@ -69,22 +71,25 @@ const resultFromRawValue = (raw: string): QrScanResult => {
   return { status: 'ok', ...payload };
 };
 
-const scanWithBundledAndroidScanner = async (
+type ScanFailure = { status: 'cancelled' } | { status: 'unsupported' } | { status: 'permission-denied' } | { status: 'invalid' } | { status: 'failed' };
+
+const scanWithBundledAndroidScanner = async <Result,>(
   plugin: BarcodeScannerPlugin,
+  fromRaw: (raw: string) => Result,
   signal?: AbortSignal,
-): Promise<QrScanResult> => {
+): Promise<Result | ScanFailure> => {
   if (!plugin.startScan || !plugin.stopScan || !plugin.addListener) return { status: 'unsupported' };
   if (signal?.aborted) return { status: 'cancelled' };
 
   let barcodeListener: ListenerHandle | undefined;
   let errorListener: ListenerHandle | undefined;
   let settled = false;
-  let resolveResult: (result: QrScanResult) => void = () => undefined;
+  let resolveResult: (result: Result | ScanFailure) => void = () => undefined;
 
-  const result = new Promise<QrScanResult>((resolve) => {
+  const result = new Promise<Result | ScanFailure>((resolve) => {
     resolveResult = resolve;
   });
-  const finish = (scanResult: QrScanResult) => {
+  const finish = (scanResult: Result | ScanFailure) => {
     if (settled) return;
     settled = true;
     resolveResult(scanResult);
@@ -97,7 +102,7 @@ const scanWithBundledAndroidScanner = async (
       Promise.resolve(plugin.addListener('barcodesScanned', ({ barcodes }) => {
         const barcode = barcodes?.[0];
         const raw = (barcode?.rawValue ?? barcode?.displayValue ?? '').trim();
-        if (raw) finish(resultFromRawValue(raw));
+        if (raw) finish(fromRaw(raw));
       })).then((handle) => { barcodeListener = handle; }),
       Promise.resolve(plugin.addListener('scanError', () => finish({ status: 'failed' })))
         .then((handle) => { errorListener = handle; }),
@@ -106,7 +111,7 @@ const scanWithBundledAndroidScanner = async (
     if (listenerResults.some(({ status }) => status === 'rejected')) {
       finish({ status: 'failed' });
     } else if (!settled) {
-      void plugin.startScan({ formats: ['QR_CODE'] }).catch(() => finish({ status: 'failed' }));
+      void plugin.startScan({ formats: ['QR_CODE'], resolution: ANDROID_SCAN_RESOLUTION_1080P }).catch(() => finish({ status: 'failed' }));
     }
 
     return await result;
@@ -122,7 +127,7 @@ const scanWithBundledAndroidScanner = async (
 
 export const isQrScanSupported = (): boolean => getScannerPlugin() !== null;
 
-export const scanConnectionQr = async (options?: { signal?: AbortSignal }): Promise<QrScanResult> => {
+const scanQr = async <Result,>(fromRaw: (raw: string) => Result, options?: { signal?: AbortSignal }): Promise<Result | ScanFailure> => {
   const plugin = getScannerPlugin();
   if (!plugin) return { status: 'unsupported' };
 
@@ -134,14 +139,19 @@ export const scanConnectionQr = async (options?: { signal?: AbortSignal }): Prom
     }
 
     if (options?.signal?.aborted) return { status: 'cancelled' };
-    if (isAndroid()) return scanWithBundledAndroidScanner(plugin, options?.signal);
+    if (isAndroid()) return scanWithBundledAndroidScanner(plugin, fromRaw, options?.signal);
     if (!plugin.scan) return { status: 'unsupported' };
 
     const result = await plugin.scan({ formats: ['QR_CODE'] });
     const barcode = result?.barcodes?.[0];
     const raw = (barcode?.rawValue ?? barcode?.displayValue ?? '').trim();
-    return raw ? resultFromRawValue(raw) : { status: 'cancelled' };
+    return raw ? fromRaw(raw) : { status: 'cancelled' };
   } catch {
     return { status: 'failed' };
   }
 };
+
+export const scanConnectionQr = (options?: { signal?: AbortSignal }): Promise<QrScanResult> => scanQr(resultFromRawValue, options);
+
+export const scanQrText = (options?: { signal?: AbortSignal }): Promise<{ status: 'ok'; text: string } | ScanFailure> =>
+  scanQr((text) => ({ status: 'ok' as const, text }), options);

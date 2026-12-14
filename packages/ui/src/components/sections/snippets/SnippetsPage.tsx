@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/components/ui';
-import { useSnippetsStore, type SnippetDraft, type SnippetScope } from '@/stores/useSnippetsStore';
+import { useSettingsSnippetsStore, type SnippetDraft, type SnippetScope } from '@/stores/useSnippetsStore';
 import { useShallow } from 'zustand/react/shallow';
 import { Icon } from '@/components/icon/Icon';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -18,6 +18,8 @@ import {
 import { SnippetAliasesField } from './SnippetAliasesField';
 import type { Snippet } from '@/types/snippet';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
+import { isVSCodeRuntime } from '@/lib/desktop';
+import { useSettingsTarget } from '@/lib/settings/machine-target';
 
 interface SnippetForm {
   name: string;
@@ -51,6 +53,7 @@ type ContentMode = 'edit' | 'preview';
 type PreviewState = { status: 'loading' } | { status: 'ready'; text: string } | { status: 'failed' };
 
 export const SnippetsPage: React.FC = () => {
+  const useSnippetsStore = useSettingsSnippetsStore();
   const { t } = useI18n();
   const { selectedSnippetName, snippets, snippetDraft } = useSnippetsStore(useShallow((s) => ({
     selectedSnippetName: s.selectedSnippetName,
@@ -104,6 +107,8 @@ export const SnippetsPage: React.FC = () => {
 };
 
 const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | null; initial: SnippetForm }> = ({ snippet, draft, initial: initialForm }) => {
+  const useSnippetsStore = useSettingsSnippetsStore();
+  const target = useSettingsTarget('library');
   const { t } = useI18n();
   const {
     snippets,
@@ -125,7 +130,7 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
   const isNew = snippet === null;
 
   const [initial, setInitial] = React.useState(initialForm);
-  const [form, setForm] = React.useState(initialForm);
+  const [form, setForm] = React.useState(() => ({ ...initialForm, ...useSnippetsStore.getState().editorDraft }));
   const [isSaving, setIsSaving] = React.useState(false);
   const [contentMode, setContentMode] = React.useState<ContentMode>('edit');
   const [preview, setPreview] = React.useState<PreviewState>({ status: 'loading' });
@@ -149,11 +154,17 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
     return () => { cancelled = true; };
   }, [previewContent, previewSnippet]);
 
-  const updateForm = (changes: Partial<SnippetForm>) => setForm((current) => ({ ...current, ...changes }));
-  const nameProblem = form.name ? snippetNameProblem(form.name, snippets, snippet ?? undefined) : null;
+  const updateForm = (changes: Partial<SnippetForm>) => {
+    const next = { ...form, ...changes };
+    useSnippetsStore.getState().setEditorDraft(sameForm(next, initial) ? null : next);
+    setForm(next);
+  };
+  const savedName = normalizeSnippetNameInput(form.name);
+  const nameProblem = form.name ? snippetNameProblem(savedName, snippets, snippet ?? undefined) : null;
+  const namePreview = savedName && !nameProblem ? t('snippets.name.savedAs', { name: savedName }) : null;
 
   const handleSave = async () => {
-    const name = form.name.trim();
+    const name = savedName;
     if (!name) {
       toast.error(t('settings.snippets.page.toast.nameRequired'));
       return;
@@ -184,6 +195,7 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
         return;
       }
       toast.success(t('settings.snippets.page.toast.saved'));
+      useSnippetsStore.getState().setEditorDraft(null);
       setInitial(form);
       if (isNew && useSnippetsStore.getState().snippetDraft === draft) {
         setSnippetDraft(null);
@@ -201,12 +213,17 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
       showSaveStatus={false}
       fillHeight
     >
+      <fieldset disabled={isSaving} className="contents" inert={isSaving}>
       <SettingsSection contentClassName="space-y-4">
-        <SettingsStackedField label={t('snippets.field.name')}>
+        <SettingsStackedField
+          label={t('snippets.field.name')}
+          description={isNew ? <span className="block max-w-sm min-h-4 truncate" title={namePreview ?? undefined} aria-live="polite">{namePreview}</span> : undefined}
+          descriptionPlacement="after"
+        >
           <div className="flex w-full max-w-sm min-w-0 items-center gap-2">
             <Input
               value={form.name}
-              onChange={(event) => updateForm({ name: normalizeSnippetNameInput(event.target.value) })}
+              onChange={(event) => updateForm({ name: isNew ? event.target.value : normalizeSnippetNameInput(event.target.value) })}
               placeholder={t('settings.snippets.page.field.namePlaceholder')}
               aria-label={t('snippets.field.name')}
               aria-invalid={nameProblem !== null}
@@ -218,7 +235,7 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
               </SelectTrigger>
               <SelectContent align="end">
                 <SelectItem value="global">{t('settings.common.scope.global')}</SelectItem>
-                <SelectItem value="project">{t('settings.common.scope.project')}</SelectItem>
+                {(isVSCodeRuntime() || target.directory) && <SelectItem value="project">{t('settings.common.scope.project')}</SelectItem>}
               </SelectContent>
             </Select>
           </div>
@@ -285,6 +302,7 @@ const SnippetEditor: React.FC<{ snippet: Snippet | null; draft: SnippetDraft | n
           </Button>
         </div>
       </SettingsSection>
+      </fieldset>
     </SettingsPageLayout>
   );
 };

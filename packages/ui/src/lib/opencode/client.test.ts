@@ -47,7 +47,10 @@ const runtimeFetchMock = mock<RuntimeFetch>(async (input, init) => {
     body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
   }
   requests.push(request)
-  if (url.pathname === "/api/plugin") return pluginList(request)
+  if (url.pathname === "/api/plugin") {
+    const response = pluginList(request)
+    return response === HANG ? hangUntilAborted(init?.signal ?? undefined) : response
+  }
   const next = responses.shift()
   const resolved = typeof next === "function" ? await next(request) : next
   if (resolved instanceof Error) throw resolved
@@ -237,12 +240,28 @@ describe("request fidelity", () => {
     expect(requests).toHaveLength(1)
   })
 
+  test("a move names the session's machine as its source, and a move on this computer stays unscoped", async () => {
+    const machineSource = "/nodes/f0f00f5875a1/home/me/app"
+    responses.push(noContent(), noContent())
+    await opencodeClient.moveSession("ses_1", "/nodes/f0f00f5875a1/home/me/app-fix", { fromDirectory: machineSource })
+    expect(requests[0].url.pathname).toBe("/api/session/ses_1/move")
+    expect(requests[0].headers.get("x-opencode-directory")).toBe(encodeURIComponent(machineSource))
+    expect(requests[0].body).toMatchObject({ directory: "/nodes/f0f00f5875a1/home/me/app-fix" })
+
+    await opencodeClient.moveSession("ses_2", "/repo/app-fix", { fromDirectory: "/repo/app" })
+    expect(requests[1].headers.has("x-opencode-directory")).toBe(false)
+  })
+
   test("a global list sends no directory scope at all", async () => {
     opencodeClient.setDirectory("/repo/app")
     responses.push(json({ data: [], cursor: {} }))
     await opencodeClient.listSessionsPage({ global: true })
     expect(requests[0].url.searchParams.has("directory")).toBe(false)
     expect(requests[0].headers.has("x-opencode-directory")).toBe(false)
+    responses.push(json({ data: [], cursor: {} }))
+    await opencodeClient.listSessionsPage({ global: true, limit: 100, machineId: "a1b2c3d4e5f6" })
+    expect(requests[1].headers.get("x-openchamber-machine-head")).toBe("a1b2c3d4e5f6")
+    expect(requests[1].headers.has("x-opencode-directory")).toBe(false)
   })
 
   test("the active-session snapshot is the host's, except for a directory inside an isolated space", async () => {
@@ -981,6 +1000,28 @@ describe("sendMessage with inline skills", () => {
     expect(requests[4].body).toEqual({ id: "msg_1", text: "x" })
   })
 
+  test("each skill instruction goes out under the id its missing names give it", async () => {
+    responses.push(
+      json({ location: { directory: "/repo/app" }, data: [skillInfo("deploy")] }),
+      json({ id: "syn_1" }),
+      json({ _tag: "InvalidRequestError", message: "Skill not found: deploy", field: "skills" }, 400),
+      json({ id: "syn_2" }),
+      json({ id: "msg_1" }),
+    )
+    await opencodeClient.sendMessage({
+      id: "ses_1",
+      providerID: "openai",
+      text: "x",
+      messageId: "msg_1",
+      skills: { names: ["deploy", "ghost"], instructionFor, instructionId: (names: readonly string[]) => `msg_instruction_${names.join("_")}` },
+    })
+    const instructions = requests.filter((r) => r.url.pathname.endsWith("/synthetic")).map((r) => r.body)
+    expect(instructions).toMatchObject([
+      { id: "msg_instruction_ghost", text: "use: ghost" },
+      { id: "msg_instruction_deploy", text: "use: deploy" },
+    ])
+  })
+
   test("a skill removed while OpenCode was unreachable still falls back to the instruction", async () => {
     responses.push(
       json({ location: { directory: "/repo/app" }, data: [skillInfo("deploy")] }),
@@ -1118,6 +1159,18 @@ describe("messages and config", () => {
     expect(full.cursor).toEqual({ previous: "p1", next: "n1" })
   })
 
+  test("a cold short page keeps its continuation only when the responding server confirms the cut", async () => {
+    runtimeKey = "cold-window-host"
+    responses.push(json({ compatibility: { capabilities: ["api.message-part-shells.v1", "api.cold-message-window.v1"] } }))
+    const short = { data: [{ id: "msg_only", type: "user", time: { created: 1 }, text: "hi" }], cursor: { next: "n1" } }
+    responses.push(json({ ...short, openchamberColdWindow: true }), json(short))
+    const options = { limit: 200, partShells: true, coldWindow: true }
+    expect((await opencodeClient.getSessionMessages("ses_1", options)).cursor).toEqual({ next: "n1" })
+    expect((await opencodeClient.getSessionMessages("ses_1", options)).cursor).toEqual({})
+    expect(requests.filter((request) => request.url.pathname.endsWith("/message"))
+      .map((request) => request.headers.get("x-openchamber-part-shells"))).toEqual(["v1,cold-window", "v1,cold-window"])
+  })
+
   test("asks for shelled pages only from a server that lists the capability, and stops when the header is refused", async () => {
     const pageRequests = () => requests.filter((request) => request.url.pathname === "/api/session/ses_1/message")
     const learnCapability = async (capabilities: string[]) => {
@@ -1141,6 +1194,31 @@ describe("messages and config", () => {
     await opencodeClient.getSessionMessages("ses_1", { limit: 20, partShells: true })
     await opencodeClient.getSessionMessages("ses_1", { limit: 20, partShells: true })
     expect(pageRequests().map((request) => request.headers.get("x-openchamber-part-shells"))).toEqual(["v1", null, null])
+  })
+
+  test("negotiates shell support once per machine across its directories", async () => {
+    runtimeKey = "mixed-machine-versions"
+    const page = () => json({ data: [], cursor: {} })
+    const supported = "/nodes/aaaaaaaaaaaa"
+    const old = "/nodes/bbbbbbbbbbbb"
+    responses.push(json({ compatibility: { capabilities: ["api.message-part-shells.v1"] } }), page(),
+      json({ compatibility: { capabilities: [] } }), page(), page())
+    for (const directory of [`${supported}/repo`, `${old}/repo`, `${supported}/other`]) {
+      await opencodeClient.getSessionMessages("ses_1", { partShells: true }, directory)
+    }
+    expect(requests.filter((r) => r.url.pathname.endsWith("/message")).map((r) => r.headers.get("x-openchamber-part-shells"))).toEqual([null, null, "v1"])
+    expect(requests.filter((r) => r.url.pathname.endsWith("/node/version"))).toHaveLength(2)
+  })
+
+  test("does not hold the machine's first page behind a slow version response", async () => {
+    runtimeKey = "slow-version-machine"
+    let finish!: (result: Response) => void
+    const probe = new Promise<Response>((resolve) => { finish = resolve })
+    responses.push(() => probe, json({ data: [], cursor: {} }))
+    const page = await opencodeClient.getSessionMessages("ses_1", { partShells: true }, "/nodes/cccccccccccc/repo")
+    expect(page.items).toEqual([])
+    expect(requests.map((r) => r.url.pathname)).toEqual(["/api/openchamber/node/version", "/api/session/ses_1/message"])
+    finish(json({ compatibility: { capabilities: ["api.message-part-shells.v1"] } }))
   })
 
   describe("a page asked before the capability is known", () => {
@@ -1331,6 +1409,192 @@ describe("messages and config", () => {
     expect(catalog.models[0]?.variants.map((variant: { id: string }) => variant.id)).toEqual(["high", "low"])
     expect(catalog.models[0]).toEqual(model)
   })
+
+  test("loads an available model catalog with variants from a runtime without location plugins", async () => {
+    const location = { directory: "/repo/app" }
+    const variants = [{ id: "high", settings: { reasoningEffort: "high" } }, { id: "low", settings: {} }]
+    const provider = { id: "anthropic", name: "Anthropic", activation: "enabled" }
+    const model = { id: "anthropic/claude", modelID: "claude", providerID: "anthropic", enabled: true, variants }
+    pluginList = () => json({ location, data: [] })
+    const answer = (request: CapturedRequest) => {
+      switch (request.url.pathname) {
+        case "/api/debug/location": return json([])
+        case "/api/model": return json({ location, data: [model] })
+        case "/api/model/default": return json({ location, data: model })
+        case "/api/provider": return json({ location, data: [provider] })
+        default: return json({}, 404)
+      }
+    }
+    responses.push(answer, answer, answer, answer)
+
+    expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
+      providers: [provider],
+      models: [model],
+      default: { id: "claude", providerID: "anthropic" },
+    })
+  }, 8_000)
+
+  test("waits for native location plugins instead of publishing a partial cold model catalog", async () => {
+    const location = { directory: "/repo/app" }
+    const provider = { id: "anthropic", name: "Anthropic" }
+    const model = { id: "anthropic/claude", modelID: "claude", providerID: "anthropic", variants: [] }
+    const partialModel = { ...model, modelID: "early" }
+    let activated = false
+    let pluginReads = 0
+    pluginList = () => {
+      activated = ++pluginReads > 1
+      return activated ? activatedPlugins() : json({ location, data: [] })
+    }
+    const answer = (request: CapturedRequest) => {
+      const modelAtRead = activated ? model : partialModel
+      switch (request.url.pathname) {
+        case "/api/debug/location": return json([location])
+        case "/api/model": return json({ location, data: [modelAtRead] })
+        case "/api/model/default": return json({ location, data: modelAtRead })
+        case "/api/provider": return json({ location, data: [provider] })
+        default: return json({}, 404)
+      }
+    }
+    responses.push(answer, answer, answer, answer)
+
+    expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
+      providers: [provider],
+      models: [model],
+      default: { id: "claude", providerID: "anthropic" },
+    })
+  })
+
+  test("keeps polling native plugins while the location inventory request hangs", async () => {
+    const location = { directory: "/repo/app" }
+    const provider = { id: "anthropic", name: "Anthropic" }
+    const model = { id: "anthropic/claude", modelID: "claude", providerID: "anthropic", variants: [] }
+    let pluginReads = 0
+    pluginList = () => ++pluginReads > 1 ? activatedPlugins() : json({ location, data: [] })
+    const answer = (request: CapturedRequest) => {
+      switch (request.url.pathname) {
+        case "/api/debug/location": return HANG
+        case "/api/model": return json({ location, data: [model] })
+        case "/api/model/default": return json({ location, data: model })
+        case "/api/provider": return json({ location, data: [provider] })
+        default: return json({}, 404)
+      }
+    }
+    responses.push(answer, answer, answer, answer)
+
+    expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
+      providers: [provider],
+      models: [model],
+      default: { id: "claude", providerID: "anthropic" },
+    })
+  }, 8_000)
+
+  test("recovers from a failed native plugin retry while inventory hangs", async () => {
+    const location = { directory: "/repo/app" }
+    const provider = { id: "anthropic", name: "Anthropic" }
+    const model = { id: "anthropic/claude", modelID: "claude", providerID: "anthropic", variants: [] }
+    const partialModel = { ...model, modelID: "early" }
+    let pluginReads = 0
+    pluginList = () => {
+      pluginReads += 1
+      if (pluginReads === 1) return json({ location, data: [] })
+      if (pluginReads === 2) return json({}, 500)
+      return activatedPlugins()
+    }
+    const answer = (request: CapturedRequest) => {
+      const modelAtRead = pluginReads > 2 ? model : partialModel
+      switch (request.url.pathname) {
+        case "/api/debug/location": return HANG
+        case "/api/model": return json({ location, data: [modelAtRead] })
+        case "/api/model/default": return json({ location, data: modelAtRead })
+        case "/api/provider": return json({ location, data: [provider] })
+        default: return json({}, 404)
+      }
+    }
+    responses.push(answer, answer, answer, answer)
+
+    expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
+      providers: [provider],
+      models: [model],
+      default: { id: "claude", providerID: "anthropic" },
+    })
+  }, 8_000)
+
+  test("keeps the model catalog unavailable when the location inventory read fails", async () => {
+    const location = { directory: "/repo/app" }
+    const model = { id: "anthropic/claude", modelID: "claude", providerID: "anthropic", variants: [] }
+    pluginList = () => json({ location, data: [] })
+    const answer = (request: CapturedRequest) => {
+      switch (request.url.pathname) {
+        case "/api/debug/location": return json({}, 500)
+        case "/api/model": return json({ location, data: [model] })
+        case "/api/model/default": return json({ location, data: model })
+        case "/api/provider": return json({ location, data: [] })
+        default: return json({}, 404)
+      }
+    }
+    responses.push(answer, answer, answer, answer)
+
+    await expect(opencodeClient.getProvidersForConfig(location.directory)).rejects.toThrow()
+    expect(requests.some((request) => request.url.pathname === "/api/model")).toBe(false)
+  }, 8_000)
+
+  test("stops reading plugins once they are denied and the inventory lists a native location", async () => {
+    const location = { directory: "/repo/app" }
+    let pluginReads = 0
+    pluginList = () => ++pluginReads === 1 ? json({ location, data: [] }) : json({}, 403)
+    const answer = (request: CapturedRequest) => request.url.pathname === "/api/debug/location" ? json([location]) : json({}, 404)
+    responses.push(answer, answer, answer, answer)
+
+    await expect(opencodeClient.getProvidersForConfig(location.directory)).rejects.toThrow()
+    expect(pluginReads).toBeLessThanOrEqual(3)
+    expect(requests.some((request) => request.url.pathname === "/api/model")).toBe(false)
+  }, 8_000)
+
+  test("lists only image models from a pluginless backend", async () => {
+    const location = { directory: "/repo/app" }
+    const model = { id: "openai/image", modelID: "image", providerID: "openai", name: "Image" }
+    pluginList = () => json({ location, data: [] })
+    responses.push((request: CapturedRequest) => request.url.pathname === "/api/debug/location" ? json([]) : json({}, 404))
+    responses.push((request: CapturedRequest) => request.url.pathname === "/api/model" ? json({ location, data: [model] }) : json({}, 404))
+
+    expect(await opencodeClient.listImageModels()).toEqual([{ value: "openai/image", name: "Image", providerID: "openai" }])
+    expect(requests.find((request) => request.url.pathname === "/api/model")?.url.search).toContain("image")
+  }, 8_000)
+
+  test("loads a pluginless catalog when inventory becomes empty during a stalled plugin retry", async () => {
+    const location = { directory: "/repo/app" }
+    const provider = { id: "anthropic", name: "Anthropic" }
+    const variants = [{ id: "high", settings: { reasoningEffort: "high" } }]
+    const model = { id: "anthropic/claude", modelID: "claude", providerID: "anthropic", variants }
+    let releaseSecondPluginRead!: () => void
+    const secondPluginRead = new Promise<void>((resolve) => {
+      releaseSecondPluginRead = resolve
+    })
+    let pluginReads = 0
+    pluginList = () => {
+      if (++pluginReads === 1) return json({ location, data: [] })
+      releaseSecondPluginRead()
+      return HANG
+    }
+    const answer = async (request: CapturedRequest) => {
+      switch (request.url.pathname) {
+        case "/api/debug/location":
+          await secondPluginRead
+          return json([])
+        case "/api/model": return json({ location, data: [model] })
+        case "/api/model/default": return json({ location, data: model })
+        case "/api/provider": return json({ location, data: [provider] })
+        default: return json({}, 404)
+      }
+    }
+    responses.push(answer, answer, answer, answer)
+
+    expect(await opencodeClient.getProvidersForConfig(location.directory)).toEqual({
+      providers: [provider],
+      models: [model],
+      default: { id: "claude", providerID: "anthropic" },
+    })
+  }, 8_000)
 
   test("a fresh provider read waits out the one in flight and reads again", async () => {
     const answer = (request: CapturedRequest) =>

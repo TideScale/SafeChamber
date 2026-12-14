@@ -1,7 +1,11 @@
 import { create } from 'zustand';
+import { areChildSessionsWindowed, learnChildSessionsWindow } from './childSessionsWindow';
+export { areChildSessionsWindowed, learnChildSessionsWindow } from './childSessionsWindow';
+import { normalizeDirectorySet, replaceSessionsForDirectories, sortSessionsByUpdated } from './globalSessionsMerge';
 import type { Session } from '@/lib/opencode/model';
 import { opencodeClient } from '@/lib/opencode/client';
-import { addUnlistedLiveSessions, filterManagedChatsForRuntime, listGlobalSessionPages, splitGlobalSessionsByArchived, type SessionPageLister } from '@/stores/globalSessions';
+import { addUnlistedLiveSessions, applySpaceHeadMarks, filterManagedChatsForRuntime, listGlobalSessionPages, readClippedMachineHeads, readGlobalHead, reconcileGlobalList, sessionHeadMutations, splitGlobalSessionsByArchived, type SessionPageLister } from '@/stores/globalSessions';
+import type { NodeMark } from '@/lib/locations/nodes-store';
 import { getReviewTransferDirection, type ReviewTransferDirection } from '@/lib/reviewFlow';
 import { getOriginalSessionID, getReviewSessionID } from '@/lib/sessionReviewMetadata';
 import { normalizePath } from '@/lib/pathNormalization';
@@ -16,7 +20,7 @@ import {
 } from '@/sync/persist-cache';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { isVSCodeWithoutWorkspace } from '@/lib/vscodeBootstrap';
-import { spaceIdOfDirectory } from '@/lib/spaces/space-route';
+import { spaceIdOfLocation } from '@/lib/locations/location';
 import { useSpacesStore, type SpaceMark } from '@/lib/spaces/spaces-store';
 import { ensureChatsRootDirectory, hasConfirmedChatsRoot } from '@/lib/chatDirectories';
 import { countSyncPerformance } from '@/sync/performance-diagnostics';
@@ -57,7 +61,7 @@ type GlobalSessionsState = {
   status: GlobalSessionsStatus;
   rehydrateManagedChatSessions: () => void;
   loadSessions: (fallbackActive?: Session[]) => Promise<LoadResult>;
-  refreshSessionHead: () => Promise<boolean>;
+  refreshSessionHead: (options?: { machineId: string }) => Promise<boolean>;
   refreshRecentSessions: () => Promise<boolean>;
   refreshSessionsForDirectories: (directories: Iterable<string>, fallbackActive?: Session[]) => Promise<LoadResult>;
   applySnapshot: (activeSessions: Session[], archivedSessions: Session[], status?: GlobalSessionsStatus) => void;
@@ -113,7 +117,9 @@ const withDirectorySessionRefreshSlot = async <T>(task: () => Promise<T>): Promi
 };
 
 let inflightLoad: Promise<LoadResult> | null = null;
+let firstGlobalPage: Promise<void> | null = null;
 let inflightHead: Promise<boolean> | null = null;
+let headMachine: string | undefined;
 let inflightRecent: Promise<boolean> | null = null;
 let mergingSessionPage = false;
 let loadGeneration = 0;
@@ -225,58 +231,6 @@ const sameSessionList = (prev: Session[], next: Session[]): boolean => {
   return true;
 };
 
-const getSessionUpdatedAt = (session: Session): number => {
-  const updatedAt = session.time?.updated;
-  if (typeof updatedAt === 'number' && Number.isFinite(updatedAt)) {
-    return updatedAt;
-  }
-  const createdAt = session.time?.created;
-  return typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : 0;
-};
-
-const sortSessionsByUpdated = (sessions: Session[]): Session[] => {
-  return [...sessions].sort((left, right) => {
-    const timeDelta = getSessionUpdatedAt(right) - getSessionUpdatedAt(left);
-    if (timeDelta !== 0) return timeDelta;
-    return right.id.localeCompare(left.id);
-  });
-};
-
-const normalizeDirectorySet = (directories: Iterable<string>): Set<string> => {
-  const next = new Set<string>();
-  for (const directory of directories) {
-    const normalized = normalizePath(directory);
-    if (normalized) next.add(normalized);
-  }
-  return next;
-};
-
-const replaceSessionsForDirectories = (
-  existing: Session[],
-  incoming: Session[],
-  directories: Set<string>,
-): Session[] => {
-  if (directories.size === 0) {
-    return existing;
-  }
-
-  const existingById = new Map(existing.map((session) => [session.id, session]));
-  const incomingById = new Map<string, Session>();
-
-  for (const session of incoming) {
-    if (!session?.id) continue;
-    incomingById.set(session.id, mergeSessionDirectoryMetadata(session, existingById.get(session.id)));
-  }
-
-  const kept = existing.filter((session) => {
-    if (incomingById.has(session.id)) return false;
-    const directory = resolveGlobalSessionDirectory(session);
-    return !directory || !directories.has(directory);
-  });
-
-  return sortSessionsByUpdated([...incomingById.values(), ...kept]);
-};
-
 type DirectoryPageResult = {
   directories: Set<string>;
   sessions: Session[];
@@ -304,7 +258,7 @@ const fetchDirectoryPages = async (
           directory,
           sessions: await withDirectorySessionRefreshSlot(() => {
             if (!isCurrent()) throw new Error('Runtime instance changed');
-            return listGlobalSessionPages(listSessionPage, { directory, pageSize: PAGE_SIZE });
+            return listGlobalSessionPages(listSessionPage, { directory, pageSize: PAGE_SIZE, rootsOnly: areChildSessionsWindowed() });
           }),
         },
       };
@@ -718,6 +672,7 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
   resetForRuntimeSwitch: () => {
     loadGeneration += 1;
     inflightLoad = null;
+    firstGlobalPage = null;
     inflightHead = null;
     inflightRecent = null;
     getDirectoryRefreshEpoch();
@@ -745,6 +700,8 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
 
     const generation = loadGeneration;
     const baselineRevision = get().mutationRevision;
+    let releaseFirstPage = () => {};
+    firstGlobalPage = new Promise<void>((resolve) => { releaseFirstPage = resolve; });
     const loadPromise = (async () => {
       let rootsReady = false;
       try {
@@ -752,11 +709,16 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
         if (generation !== loadGeneration) return { activeSessions: [], archivedSessions: [] };
         rootsReady = true;
         get().rehydrateManagedChatSessions();
+        const windowed = await learnChildSessionsWindow();
+        if (generation !== loadGeneration) return { activeSessions: [], archivedSessions: [] };
         let firstPageMerged = false;
         let spaceMarks: SpaceMark[] = [];
+        let nodeMarks: NodeMark[] | null = null;
         const allSessions = await listGlobalSessionPages(listSessionPage, {
           pageSize: PAGE_SIZE,
+          rootsOnly: windowed,
           onSpaces: (spaces) => { spaceMarks = spaces ?? []; },
+          onNodes: (nodes) => { nodeMarks = nodes; releaseFirstPage(); readClippedMachineHeads(nodes, get().refreshSessionHead); },
           onPage: (page) => {
             if (firstPageMerged || generation !== loadGeneration) return;
             firstPageMerged = true;
@@ -773,10 +735,10 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
         if (generation !== loadGeneration) {
           return { activeSessions: [], archivedSessions: [] };
         }
-        const { active, archived } = splitGlobalSessionsByArchived(allSessions);
         useSpacesStore.getState().applyMarks(spaceMarks);
         set((state) => {
-          const reconciled = overlayMutationsSince(state, active, archived, baselineRevision);
+          const withChildren = reconcileGlobalList(allSessions, state, nodeMarks, windowed);
+          const reconciled = overlayMutationsSince(state, withChildren.active, withChildren.archived, baselineRevision);
           return applySnapshot(state, reconciled.activeSessions, reconciled.archivedSessions, 'ready');
         });
         const committed = get();
@@ -809,53 +771,45 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
     inflightLoad = loadPromise;
     set({ status: 'loading' });
     const clearInflightLoad = () => {
+      releaseFirstPage();
       if (inflightLoad === loadPromise) {
         inflightLoad = null;
+        firstGlobalPage = null;
       }
     };
     void loadPromise.then(clearInflightLoad, clearInflightLoad);
     return loadPromise;
   },
 
-  refreshSessionHead: async () => {
-    if (inflightLoad) {
+  refreshSessionHead: async (options) => {
+    const generation = loadGeneration;
+    if (options && firstGlobalPage) await firstGlobalPage;
+    if (generation !== loadGeneration) return false;
+    if (!options && inflightLoad) {
       await inflightLoad;
       return get().status === 'ready';
     }
-    if (inflightHead) return inflightHead;
-    if (!get().hasLoaded) {
-      await get().loadSessions();
-      return get().status === 'ready';
+    if (inflightHead) {
+      if (!options && !headMachine) return inflightHead;
+      await inflightHead;
+      return generation === loadGeneration && get().refreshSessionHead(options);
     }
-    const generation = loadGeneration;
+    if (!options && !get().hasLoaded) {
+      await get().loadSessions();
+      return generation === loadGeneration && get().status === 'ready';
+    }
     const baselineRevision = get().mutationRevision;
     const known = get().entityById;
     const headPromise = (async () => {
       try {
-        let spaceMarks: SpaceMark[] = [];
-        const sessions = await listGlobalSessionPages(listSessionPage, {
-          pageSize: HEAD_PAGE_SIZE,
-          onSpaces: (spaces) => { spaceMarks = spaces ?? []; },
-          stopAfterPage: (page) => page.some((session) => {
-            const existing = known.get(session.id);
-            return existing && isSameSessionRecord(existing, mergeSessionDirectoryMetadata(session, existing));
-          }),
-        });
+        const { sessions, spaceMarks, completeNodes } = await readGlobalHead(listSessionPage, HEAD_PAGE_SIZE, areChildSessionsWindowed(), (session) => {
+          const existing = known.get(session.id);
+          return !!existing && isSameSessionRecord(existing, mergeSessionDirectoryMetadata(session, existing));
+        }, options?.machineId);
         if (generation !== loadGeneration) return false;
-        const spacesState = useSpacesStore.getState();
-        if (spacesState.spaces.size !== spaceMarks.length || spaceMarks.some((mark) => {
-          const existing = spacesState.spaces.get(mark.id);
-          return !existing || existing.name !== mark.name || existing.state !== mark.state
-            || existing.projectDirectory !== mark.projectDirectory || existing.directory !== mark.directory;
-        })) spacesState.applyMarks(spaceMarks);
+        if (!options) applySpaceHeadMarks(spaceMarks);
         set((state) => {
-          const mutations: GlobalSessionMutation[] = [];
-          for (const session of sessions) {
-            if ((state.mutationRevisionBySessionId.get(session.id) ?? 0) > baselineRevision) continue;
-            const existing = state.entityById.get(session.id);
-            const merged = mergeSessionDirectoryMetadata(session, existing);
-            if (!existing || !isSameSessionRecord(existing, merged)) mutations.push({ type: 'upsert', session: merged });
-          }
+          const mutations = sessionHeadMutations(sessions, completeNodes, baselineRevision, state, isSameSessionRecord);
           return mutations.length > 0 ? applySessionMutations(state, mutations) : state;
         });
         raiseSessionOrderingBaselines(sessions.flatMap((session) => {
@@ -869,6 +823,7 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
       }
     })();
     inflightHead = headPromise;
+    headMachine = options?.machineId;
     void headPromise.finally(() => { if (inflightHead === headPromise) inflightHead = null; });
     return headPromise;
   },
@@ -886,6 +841,7 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
         let spaceMarks: SpaceMark[] = [];
         const sessions = await listGlobalSessionPages(listSessionPage, {
           pageSize: RECENT_PAGE_SIZE,
+          onNodes: (nodes) => readClippedMachineHeads(nodes, get().refreshSessionHead),
           onSpaces: (spaces) => { spaceMarks = spaces ?? []; },
           stopAfterPage: () => true,
         });
@@ -946,7 +902,7 @@ export const useGlobalSessionsStore = create<GlobalSessionsState>((set, get) => 
       console.warn('[GlobalSessions] Failed to refresh sessions for some directories:', fetched.errors[0]);
     }
     for (const directory of fetched.directories) {
-      const spaceId = spaceIdOfDirectory(directory);
+      const spaceId = spaceIdOfLocation(directory);
       if (spaceId !== null) useSpacesStore.getState().noteReachable(spaceId);
     }
 

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { z } from 'zod';
-import { requestedDirectories } from './dispatcher.js';
+import { requestedDirectories } from '../upstreams/forwarder.js';
 
 import { SpaceError } from './errors.js';
 import { archivedChatOf, chatIdSchema } from './space-opencode.js';
@@ -59,7 +59,6 @@ const CHAT_ROUTES = [
   /^\/api\/openchamber\/sessions\/([^/]+)\/.+$/i,
   /^\/api\/message-queue\/sessions\/([^/]+)(\/.*)?$/i,
   /^\/api\/goals\/objective\/([^/]+)$/i,
-  /^\/api\/permission-auto-accept\/sessions\/([^/]+)$/i,
 ];
 const READ_METHODS = new Set<string | undefined>(['GET', 'HEAD', 'OPTIONS']);
 const SESSION_DELETE = /^\/api\/session\/[^/]+$/i;

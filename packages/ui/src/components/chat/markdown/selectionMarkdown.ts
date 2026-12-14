@@ -1,4 +1,5 @@
 import { MESSAGE_IMAGE_EXPORT_EXCLUDE_ATTRIBUTE } from '../message/imageExport';
+import { wholeBareLinkUrl } from './remarkBareLinks';
 import { cloneSelectionAncestor, cloneSelectionContent } from './selectionRange';
 
 
@@ -254,7 +255,9 @@ const serializeInlineElement = (element: Element, format: RenderedCopyFormat): s
       if (media?.getAttribute('data-oc-media-source') === href && Array.from(element.childNodes).every((node) =>
         node === media || (isElement(node) && node.contains(media)) || !node.textContent?.trim())) return text;
       if (plain || !href || element.getAttribute('data-openchamber-file-link') === 'true') return text;
-      if (text.trim() === href) return href;
+      const label = text.trim();
+      if (label === href) return href;
+      if (wholeBareLinkUrl(label) === href) return text;
       return `[${text}](${href})`;
     }
     default:
@@ -313,6 +316,7 @@ export const renderedMarkdownHtmlToPlainText = (html: string, doc: Document): st
 
 export const normalizeMarkdownCopyContent = (root: HTMLElement): void => {
   if (root.isConnected) throw new Error('Markdown copy normalization requires a detached root');
+  for (const host of root.querySelectorAll('[data-oc-island]')) host.replaceWith(...Array.from(host.childNodes));
   const doc = root.ownerDocument;
   for (const diagram of Array.from(root.querySelectorAll('[data-streamdown="mermaid-block"]'))) {
     const pre = doc.createElement('pre');

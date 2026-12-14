@@ -18,7 +18,12 @@ terminal has no session to deliver into.
 
 - `runtime.ts` — `createDispatchResultsRuntime(...)`: pending entries,
   persistence, the delivery loop, event handling; plus the pure
-  `readDispatchOutcome` and `buildDispatchResultMessage`. The runtime returns
+  `readDispatchOutcome`. `message.ts` holds `buildDispatchResultMessage`, the
+  one builder of the `<openchamber-session>` block for a local child and for a
+  machine's (`machine="<name>"` and `metadata.origin` when a hub delivers it),
+  `createMessageId` and `escapeAttribute`; `runtime.ts` re-exports them.
+  `remote-owner.ts` is the owner key and the outbox write for a child another
+  machine's hub owns (*Children a hub on another machine owns*). The runtime returns
   `pending()` (entries oldest first) and `flush()` (the queued write) for tests
   and diagnostics. Workflow runs
   (`../workflows`) reuse `readDispatchOutcome` to tell when an agent's turn
@@ -27,11 +32,35 @@ terminal has no session to deliver into.
   `readDispatchOutcome(..., { withText: true })`, which takes the text from
   the newest reply of the turn that has any, and mints its ids with
   `createMessageId`.
-- `runtime.test.js` — delivery, waiting on running sessions, not waiting on
+
+Remote followers created with ownership are registered as followers before
+their first tick. An ownership change schedules a check that survives busy
+events, so Take over can send its final cancellation during the user's next
+turn. The follower persists the cancellation ID and payload before writing
+the outbox. Deletion and a standalone one-turn result also mark the outbox
+entry final so the hub can stop collecting.
+When no follower exists, the metadata write detects the removed remote owner
+and writes the same final cancellation after OpenCode accepts the change.
+This lets the hub close its delegation without waking the parent that opted
+out of results.
+- `report.ts` — the status a child states (`metadata.openchamber.report`): its
+  schema and limits. The tool that writes it is
+  `../openchamber-control/session-report.ts`.
+- `status-delivery.ts` — `createStatusDelivery(...)`: what a follower does with
+  a reported status, the watch over a wait, the messages sent into the
+  child (*Delivery by status*), and the report tool for a child made before it
+  (*Children made before the report tool*).
+- `result-text.ts`, `own-work.ts`, `store.ts` — message bodies, what a session
+  still runs, and the locked file store.
+- `bound-wait.ts` — what a waiting report is bound to: binding the ids a child
+  names to what it runs, and what became of an item that ended (*Bound
+  waits*).
+- `runtime.test.js` — delivery, bound waits, waiting on running sessions, not waiting on
   their children,
   archived and deleted parents, a deleted dispatched session, idempotent
   retries, one result for several sends into one run, unknown versus idle,
-  restart, a corrupt file.
+  restart, a corrupt file, delivery by status, check-ins and the upgrade of
+  older children.
 
 Wiring: created in `server/index.js` after the message queue, handed to the
 control service as `dispatchResults`, stopped by
@@ -42,8 +71,9 @@ comes from the agent tool (`contextSessionId`).
 ## Invariants
 
 - Raw JSON from the results file, from OpenCode and from hub events is parsed
-  only through the boundary schemas at the top of `runtime.ts`; the rest of the
-  module branches on what those schemas return.
+  only through the boundary schemas at the top of `runtime.ts`, the status
+  fields of an entry in `status-delivery.ts` and the report in `report.ts`; the
+  rest of the module branches on what those schemas return.
 - Public entry, registration, outcome, message and dependency types belong to
   `runtime.ts`. Entry types derive from the persistence schema, including its
   optional and nullable fields. Relative imports retain `.js` specifiers.
@@ -70,19 +100,49 @@ its optional runtime behavior; passing `undefined` preserves the existing timeou
 
 ## Entry and persistence
 
-`{ id, parentSessionId, sessionId, dispatchedAt, afterIdleId?, messageId?, follow?, targetIdleId?, held?, watching?, outgoing? }` in
+`{ id, parentSessionId, sessionId, dispatchedAt, afterIdleId?, messageId?, follow?, awaitingTurn?, targetIdleId?, held?, watching?, outgoing?, reportAt?, silent?, waiting?, checkIn?, reminded?, unreported?, statusNote? }` in
 `<data-dir>/dispatch-results.json`, written atomically through a serialized
-write chain, owner-readable only. `register` resolves once the entry is on
+write chain, owner-readable only. A file lock serializes writers across server
+processes. Each write updates only the entries changed by that operation and
+compares their previous values with the current file. A conflict restores the
+authoritative entries so the next delivery attempt starts from the saved cursor,
+hold, watch or outgoing message. `register` resolves once the entry is on
 disk, so a restart right after the tool answers still delivers; when the write
 fails it rejects and drops the entry, and the tool tells the agent no result is
 coming. A failed write leaves the chain running for the next one. A missing file
 is nothing pending; a file that is not JSON or has no `entries` array is moved
 aside as `dispatch-results.json.corrupt-<timestamp>`; a failed read keeps writes off
 until a load succeeds; one malformed entry is dropped alone. At most 200
-entries, oldest dropped with a warning.
+entries. A registration that finds 200 frees the place of the follower that
+has been idle longest (oldest cursor, `afterIdleId`; message ids rise with
+time) and owes nothing: its answer went out (`awaitingTurn` is set at registration
+and on every new prompt to the pair, and cleared when a turn is delivered),
+nothing of it is held, minted or waiting, a check-in is not out, OpenCode does
+not list it as running, and no timer or tick of this server is on it. With no
+such follower, or when the running sessions cannot be read, the registration
+is refused (*Why only an idle follower that answered gives its place*). Every
+field after `dispatchedAt` is optional, so a file an older server wrote still
+loads; its followers have no `awaitingTurn`, so the live checks alone decide
+for them.
 
 Timers, retry counts and the in-flight guard are memory only: after a restart
 `start()` re-arms every watched session from a fresh tick.
+
+### Why only an idle follower that answered gives its place
+
+Every entry in the file stands for a parent that was told its result will
+arrive, and a parent that was told so ends its turn and waits. Dropping one to
+make room broke that promise in silence: the parent never heard again, and
+only a server log said why (#7802). A follower whose answer already went out
+and that runs nothing has kept that promise; freeing its place lets the new
+dispatch work, at a price the maintainer accepted: a later turn of that
+session no longer reaches its parent on its own, and the `pending` note the
+agent gets says so. The follower idle longest goes first because a worker the
+parent keeps prompting is the one most likely to end another turn soon. A one-answer entry, a
+follower that still owes an answer and one that still runs never give their
+place. When only those are left the registration is refused, a promise not
+yet made: the tool answers `not-scheduled` and tells the agent to read the
+answer itself, so no agent waits for a message that cannot come.
 
 ## When the turn is over
 
@@ -96,7 +156,12 @@ is never "over": a failed status read, a message page that does not parse, and
 a malformed record all leave the entry waiting.
 
 1. `/api/session/active` lists it → running; its next idle event re-arms.
-2. The newest page of its records (`order: desc`, 50): OpenCode appends an
+2. The newest page of its records (`order: desc`, 50), then the session
+   record: a report is written before the idle record that ends its turn, so
+   a page that shows the turn comes with a record that has its report. When
+   the report names an idle record the page does not have (a turn ended and
+   the next one reported between the two reads), the page is read once more,
+   so one tick works on one consistent pair. OpenCode appends an
    `idle` record with `outcome` (`succeeded`, `failed`, `interrupted`) when a
    run ends. The dispatch route reads the newest one before the prompt goes
    out (`afterIdleId`, null when the session has none); a newer idle record
@@ -127,7 +192,7 @@ work, and their results arrive later as messages that start a new turn.
 Waiting on them, as `hasWorkingChildren` does for goals and notifications,
 kept a question to an orchestrating session from coming back for hours while
 its workflow ran, though the session had answered in 36 seconds. A session the
-parent runs is held for a bounded time instead (*Held answers*).
+parent runs says itself whether it is done or waiting (*Delivery by status*).
 
 ## Delivery
 
@@ -136,20 +201,30 @@ parent runs is held for a bounded time instead (*Held answers*).
 
 - `text`: `<openchamber-session sessionID="…" state="…" title="…">answer</openchamber-session>`,
   the answer cut at 50 000 characters with a pointer to `session.messages`.
+  A message delivered by a reported status also has `status="…"` after
+  `state`, and its body opens with `Status: <state>` (*Delivery by status*).
   A failure or stop says so ("The session failed: …", "stopped before it
   finished") and keeps any last reply; an empty completed answer says it had
   no text, never silence.
-- `metadata`: `{ source: 'openchamber-session', sessionID, state, title? }`,
-  `state` one of `completed`, `error`, `cancelled`. The UI reads it in
+- `metadata`: `{ source: 'openchamber-session', sessionID, state, status?, title?, origin?, chosenByAuto?, wakesLead? }`,
+  `state` one of `completed`, `error`, `cancelled`: how the turn ended.
+  `status` is what the child reported (`done`, `waiting`, `needs-decision`,
+  `failed`) and is absent when it reported nothing. The UI reads it in
   `packages/ui/src/lib/opencode/dispatched-session.ts` and renders a compact
-  "Session finished: <title>" row that opens to the answer.
+  "Session finished: <title>" row that opens to the answer. Its separate
+  place label uses `origin` for a named machine and `chosenByAuto` to show
+  how the placement was picked. `wakesLead: true` marks a `waiting` note sent
+  to wake the parent (a blocker it must answer, a wait check-ins could not
+  end); the chat draws only those waiting notes and hides the quiet ones. It
+  rides the outbox to the hub like `chosenByAuto`.
 - `delivery: 'steer'`: a parent that is busy reads it at its next step, the
   way OpenCode delivers a subagent report; an idle one is woken by `resume`.
   A parent waiting on a page or a secret card reads it right after the user's
   answer, and the chat shows the row only then (`../openchamber-control/`,
   *Why a background message waits behind a page*).
-- `resume: false` for an archived parent: the answer is recorded, nothing
-  runs behind the user's back. A failed archive lookup counts as not archived
+- `resume: false` for an archived parent, and for a waiting note (`silent` on
+  the entry, persisted with the message so a retry stays quiet): the answer is
+  recorded, nothing runs behind the user's back. A failed archive lookup counts as not archived
   and wakes the parent: the agent asked for this result. The lookup is awaited
   before that decision; `isSessionArchived` returns a Promise, and a Promise
   read as a value is truthy, which would record every answer without waking
@@ -171,7 +246,9 @@ prompt: a turn its own subagents' reports, a wait or a pull request event
 started reaches the parent the same way. Every tick reads the session's
 record first, running or not; while its link names the entry's parent and it
 is not archived, the entry is marked `follow`, so a session taken over or
-archived before its first turn ended is already known as followed. One
+archived before its first turn ended is already known as followed. How each
+turn is delivered depends on the status the session states (*Delivery by
+status*). One
 follower per parent and session carries the cursor (`afterIdleId`); other
 entries of the pair fold into it. The tick delivers every turn that ended
 after the cursor: turns that ended before one read go out together in one
@@ -180,24 +257,269 @@ idle record it covers (`targetIdleId`); a retry after a crash resends exactly
 those turns under that id, so OpenCode's 409 acknowledges them, and newer
 turns follow under a new id in the same tick. When the link goes (the user
 took the session over) or the session is archived, the follower is dropped
-without sending what came after; a parent that answers 404 drops it too; a
+without sending what came after. An archived session starts no turn, so its
+`session.archived` event ticks it at once, and its entry leaves the file
+without waiting for a restart. A parent that answers 404 drops it too; a
 deleted session still reports that it stopped. A session record that does
 not parse is a failed read and retries, never a lost link. A hand-over
 registers the session whether or not it is running, without a baseline when
 the last idle record could not be read (then the time taken before the hand-over
-began is the baseline). Over 200 entries, one-answer entries, the new one
-included, are evicted before followers; a registration that does not survive
-that is refused and the tool says no result is coming. An entry stored before
+began is the baseline). A registration for a pair that already has a follower
+folds into it, marks it `awaitingTurn` again and takes no new place, so it is
+accepted at 200 too. An entry stored before
 `targetIdleId` existed settles its delivery and keeps following from the newest
 idle record. A session the parent only sent a prompt to, one
 the user talks to, keeps the one-answer entry.
 
+## Children a hub on another machine owns
+
+A session a hub started here (`metadata.openchamber = { kind: 'operator-child', remoteOwner: { hub, hubLabel, sessionId } }`, no `parentID`) is followed the same way; its entry carries `remoteOwner: { hub, hubLabel }` and `parentSessionId` is the hub's session id. Its owner is compared by key (`remote:<hub>:<session>`), never as a local session id, so a local session with the same id deleted here drops nothing and a local delivery never reaches it. Only delivery differs: the minted message goes to the outbox (`../node-self/outbox.ts`) under the entry's `messageId`, with `recipient: { kind: 'session', sessionId }`, `wake` (not for a silent entry) and the hub's server id. The crash order is the local one: the follower persists the minted id and the exact outgoing message, then writes the outbox entry (a repeated id changes nothing), and only then advances its cursor and clears `outgoing`, so a server stopped before or after the outbox write sends the result once. A metadata change that removes the owner schedules reconciliation even when the session is idle. Take over writes one last `cancelled` entry marked `final`, then stops; archiving drops the follower without that notice. Registration happens before prompt admission, and a failed admission unregisters the follower. Known residual: when the user takes the child over and starts a turn at once, the busy turn postpones the takeover notice until that turn ends.
+
+### Why writers merge entry changes under a lock
+
+The same data directory can be opened by two servers during development or a
+service replacement. Writing one server's full in-memory snapshot can move an
+unrelated follower's cursor backward or forget an outgoing message ID that the
+parent already accepted. Registration also uses that snapshot, and
+a server that finds an existing follower uses its cursor. When concurrent
+registrations are promoted, the oldest pending registration wins unless a
+registration is already following or has an in-flight message. The lock
+covers the local read, compare and atomic write only. Requests to OpenCode
+stay outside it: a full file's registration reads what runs before it joins
+the write chain, then frees a place under the lock, and only a follower whose
+copy in this server matches the file, so a change not yet written cannot
+bring it back. A fold marks `awaitingTurn` through the same per-entry write
+as every other change, so a write of that entry already queued is not taken
+for a change by another server. Once a server has persisted a message ID, retries reuse
+that same ID.
+
+## Delivery by status
+
+A session the parent runs ends every turn by calling `openchamber_report`
+(`../openchamber-control/session-report.ts`), which writes
+`metadata.openchamber.report = { state, summary, waitingFor?, waitingOn?, minutes?, question?, at, afterIdleId? }`
+on that session; `afterIdleId` is the session's newest idle record at the
+call. The tick reads it with the session record. When there was no preceding
+idle record, the schema reads the stored empty string as `null`, since writing
+`null` in a metadata patch would delete the key. A report is unused while its
+`at` is newer than the last report this entry used (`reportAt`) and newer than
+`dispatchedAt`; both are this server's clock, and they only tell one report
+from the next. Which turn it belongs to is decided by record order: the turn
+whose preceding idle record is `afterIdleId`.
+
+- That turn is among the turns after the cursor: it and the turns before it go
+  out with the report; later turns follow without it.
+- `afterIdleId` is the newest idle record: the report's turn still runs. The
+  turns are left for it and go out with it once it ends.
+- The cursor already passed that turn (it went out without a status, or was
+  kept for a reminder): the report goes out now, by its status, with the turns
+  kept for it or with the status alone, and the turns after the cursor follow.
+- A report stored without `afterIdleId` (the records could not be read at the
+  call) belongs to the turns being delivered, by its time.
+
+A report speaks only for its own turn. The session keeps one report, so a
+child that ends two turns before a tick has replaced the first turn's report
+with the second. Turns the report does not belong to, and turns kept for a
+reminder, go out as turns without a status: full answers, waking the parent.
+Under a `done`, `needs-decision` or `failed` report they share its message;
+before a `waiting` report they go in a message of their own, so the silent
+waiting note only ever stands for the waiting report's own turn.
+
+The follower then delivers by `state`:
+
+- A failed or stopped turn goes at once and wakes the parent, with or without a
+  report, and ends a wait the child was in.
+- `done`, `needs-decision`, `failed`: at once, `resume: true`, whatever the
+  child still runs. The body is `Status: <state>`, the summary, `Question: …`
+  for a decision, then the full answer of every turn delivered.
+- `waiting`: a short note with `resume: false`, sent only while the parent is
+  idle (rechecked every few seconds while it runs): a steered item that lands
+  in a running parent, even in the last milliseconds of its turn, is drained by
+  that run and starts another turn, which `resume: false` does not prevent. A
+  busy lead answered such notes with a turn of "nothing new" dozens of times an
+  hour. The note carries `Status: waiting`, the summary,
+  `Waiting for: <waitingFor> (about <minutes> min)` and a pointer to
+  `session.messages` in place of the answer. The parent reads it with whatever
+  wakes it next. When something the child runs waits on an answer or an
+  approval at that moment, the note says so and wakes the parent, because
+  nobody else can answer it.
+- No report in the turns: the turns are kept (`held`, as below), the child gets
+  one reminder to call the tool, and `reminded` is set. When its next turn
+  reports, the kept turns go out with it. When that turn has no report either,
+  `unreported` is set and the session is delivered as *Held answers* describes,
+  with no more reminders, until a turn of it reports.
+
+While a child is `waiting` (`waiting` on the entry: when the wait began, the
+last report or check-in, the estimate, what it waits for, the summary, how many
+check-ins it got, and `on`, the work it is bound to), the server watches the
+wait and talks to the child:
+
+- once an item of `on` ended or is gone without waking the child (*Bound
+  waits*), it sends the child a check-in that says what became of it;
+- for a wait stored without `on` (one an older server bound to nothing), once
+  nothing the child runs is left to wake it (`own-work.ts`, after the same
+  30 seconds a wake gets to start a turn), it sends the child a check-in;
+- once the wait is older than `max(minutes * 1.5, minutes + 10)` minutes, it
+  sends the child a check-in;
+- once something the child runs (itself, a subagent, a child or a workflow
+  run) waits on an answer or an approval, checked on every poll of the wait,
+  it wakes the parent (`resume: true`) with the note and that line. It does so
+  once per blocker because the parent is the one that can answer; `blocked`
+  on the wait holds until a poll sees nothing
+  waiting, and a later blocker wakes it again.
+
+A check-in is a synthetic message into the child (`delivery: 'steer'`,
+`resume: true`, metadata `{ source: 'openchamber-check-in', reason, parentSessionID }`,
+`reason` one of `overdue`, `nothing-runs`, `no-status`, `ended`). Its id and text are
+persisted on the entry (`checkIn`) before it is sent, and a 409 counts as
+delivered, so a restart resends the same message once. A check-in counts
+toward the two once OpenCode admitted it (delivered, or 409 on its saved id),
+not when it is saved; saving moves the wait's clock and keeps the clock it
+replaced (`waitAt`) on the check-in. A saved check-in goes
+out only from a tick that read the child idle with no unused report and no
+turn after the cursor; when the child reported or ended a turn since it was
+minted, it is dropped, since the child already said where it stands; a
+dropped check-in counts for nothing and puts the wait's clock back. The turn it starts is an
+ordinary turn of the child, delivered by the rules above. After a check-in only
+the estimate, counted again from the check-in, can trigger the next one, so a
+child that has not answered yet is not asked twice. A wait keeps its count of
+check-ins across the waiting reports that answer them. In place of a third
+check-in the parent is woken (`resume: true`) with the note and how long the
+child has been waiting on what; the watch then stops until the child reports
+again. Any other report, or a failed turn, ends the wait and its count.
+
+## Bound waits
+
+A `waiting` report names what will wake the child in `waitingOn`: ids of a
+background shell (`sh_…`), another background job, a subagent (its session id,
+or its job id), a session the child sent a prompt to or runs (`ses_…`), a wait
+(`wait.start`, a pull request) or a workflow run. Left out, the wait is bound
+to everything the child runs at that moment. The report tool reads what the
+child runs (`own-work.ts`) and refuses, with how to bind it, a wait on nothing
+that runs and an id that does not run. When that cannot be read (an OpenCode
+before 2.2.6 has no job list) the wait is accepted unbound and watched as an
+unbound one. A bound shell
+carries its output file and its directory. The items are copied into the
+entry's `waiting.on`.
+
+On each poll of the wait every item that has not ended is checked against what
+OpenCode and the server list: a shell or job whose job OpenCode lists as
+running, a subagent whose session is busy or owns a running job, a pending
+session result, a listed wait, a workflow run that has not ended. Once per
+connection to OpenCode (start and every hub reconnect) a bound shell is also
+asked of OpenCode's shell route itself. An item that ended is reported to the
+child once, after the same 30 seconds a wake gets to start a turn, counted
+per item (`ended` on
+the item, persisted), in a check-in that says per item what became of it:
+
+- OpenCode's notice about it is in the child's inbox (an idle child, a notice
+  admitted without a wake): it arrives with the check-in;
+- the notice is in its history after the wait's turn: the result is there;
+- OpenCode lists the job as finished but has not delivered it: so it says;
+- nothing is left: a shell is gone (with its output file), a subagent stopped
+  without reporting, a session, wait or workflow run no longer runs.
+
+When OpenCode woke the child itself, the child's new turn replaces the wait
+with its next report before the 30 seconds are up, so nothing is sent. A read
+that fails (the job list, the shell route, the inbox) leaves the item unknown
+and the wait is polled again; it never counts as ended, and the other items
+and the overdue check go on. The check-in does not
+count toward the two check-ins before the parent hears. Items persist with the
+entry, so a restart, or a crash of the app, checks them again from the start.
+
+### Why the wait is bound to items and not to "anything still runs"
+
+The server used to check only whether the child ran anything at all. A job
+that had nothing to do with the wait kept it quiet, and after a restart
+OpenCode went on listing a shell whose process died with it as running, so a
+wait on a finished or lost build never woke its session. Bound to ids, each
+item has its own place that says whether it runs, and the child learns about
+the one it waited for.
+
+### Why a bound shell is asked of the shell route once per connection
+
+OpenCode's job list is authoritative while the OpenCode that started the shell
+runs; a shell that dies with OpenCode stays listed as running until something
+recovers its session, which needs a wake nobody sends. The shell route is
+directory-scoped and starts the session's location, so it is asked once per
+connection, the only time the job list can be stale this way, not on every
+poll.
+
+### Why the child states its status and the server does not guess it from jobs
+
+A running background job says nothing about whether the answer is final: a dev
+server kept for later held finished results for 30 minutes, and each hold that
+ran out woke the parent with a notice that changed nothing. Only the child
+knows whether it is done, stuck or waiting, and on what. Its report also gives
+the parent a question as a question, which no job list can.
+
+### Why a check-in goes to the child and not the parent
+
+The child holds the context of the wait: it knows whether a slow build is
+normal and can look at what happened to it. A parent woken for the same
+question spends a full turn of a larger context to ask the child anyway. The
+parent hears only when two check-ins did not end the wait. The check-in offers
+"report waiting again with a new estimate" first, because a message that reads
+as "you are late" makes an agent stop work it still needs.
+
+### Why a waiting note is recorded without waking the parent
+
+"Still waiting" asks nothing of the parent. Recorded with `resume: false`, it
+is in the parent's history the next time something real wakes it, and a parent
+that wants the state sooner reads `session.list` with `mine`, which carries
+each child's report.
+
+### Why a report is tied to its turn by record order and not by time
+
+The tick reads what runs, the records and the session record one after the
+other. A child that reported and went idle between those reads had its turn
+handled without the report, and the report then found no turn; a child that
+reported in its next turn before the read had that report attached to the
+turn before. The idle record that preceded the call is fixed when the tool
+runs, so it names the turn whatever the reads see and whatever the clocks say.
+
+### Why a missing report gets one reminder and then the old rules
+
+A model can forget the call, and an agent whose permissions exclude the tool
+never has it. One reminder recovers the first; a second turn without a report
+means reminders will not help, so the session is delivered by what it runs, as
+before the tool existed, and is not reminded again until it reports once.
+
+## Children made before the report tool
+
+A session made an operator child before the report tool existed has no allow
+rule for it and got the older standing note. On start, on a hub reconnect and
+when a tick first makes a row a follower (its ownership confirmed), each
+follower whose child is still the parent's operator child and lacks the rule
+gets the status part of the standing note (`OPERATOR_CHILD_STATUS_NOTE`,
+`resume: false`, so it is read on the child's next turn and starts nothing)
+and then the rule. `statusNote` on the entry holds the note's id from before
+the post, so a retry lands it once (409), and `true` once both are done; a
+child that already has the rule is marked done without a note. A failure for
+one child is logged and retried on the next start; the others go on.
+
+The rule is added from a fresh read of the session taken right before the
+write, adding only the allow rule, and only while the session is still this
+parent's operator child. After the write the session is read once more; when
+the owner link is gone by then, the allow rule is taken out again and the rest
+of the list is left as that read shows it.
+
+### Why the rule is written with a re-read and a self-heal and not under a lock
+
+The user takes a child over in the UI, which writes the session's metadata and
+permissions through OpenCode's own session update. There is no lock both sides
+share, so the write is narrowed to the moment after a fresh read, and a
+takeover that still lands in that moment is undone by the read that follows.
+
 ## Held answers
+
+This is how a followed session is delivered once it is marked `unreported`,
+and what keeps the turns a reminded child has not reported on.
 
 When the turns after the cursor all completed and the session still has work of
 its own that will wake it (`own-work.ts`: OpenCode's running background jobs of
-the session and its subagents, a wait, a running workflow run, its own running
-or held `ownWork` children), the follower sends nothing yet. The decision reads
+the session and its subagents, a wait, a running workflow run, its own running,
+held or waiting `ownWork` children, sessions whose answer to it is still owed), the follower sends nothing yet. The decision reads
 state only, never the answer's text. The held turns go out, all of them, with
 the next turn that ends with nothing running, or earlier:
 
@@ -223,13 +545,14 @@ count while a later turn runs too. Texts sent together share the 50 000
 characters, each cut to its share, so no later failure is cut off. A hold is
 re-checked every minute and on every idle event.
 
-### Why a session the parent runs is held and others are not
+### Why a session without a status is held and others are not
 
 A lead with a child on a long build was woken by every "waiting for the run",
-each time for a full turn that changed nothing. The text is not what decides,
-because a short answer can be the one that matters; the price is that an answer
-or a question a child gives while its own work runs can be up to 30 minutes
-late. A session the user talks to has the one-answer entry and is never held.
+each time for a full turn that changed nothing. Without a status the text is
+not what decides, because a short answer can be the one that matters; the price
+is that an answer or a question such a child gives while its own work runs can
+be up to 30 minutes late. A session the user talks to has the one-answer entry
+and is never held.
 
 ### Why every turn and not only the answer to a prompt
 

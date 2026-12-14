@@ -7,7 +7,7 @@ export type RenderEntry = TimelineEntry;
 export type RenderRow = TimelineRowRecord;
 export type TurnEntry = Extract<RenderEntry, { kind: 'turn' }>;
 
-export type ToggleTurnActivity = (turnId: string) => void;
+export type ToggleTurnActivity = (key: string, options?: { open?: boolean; deep?: boolean }) => void;
 
 export type RetryOverlay = {
     sessionId: string;
@@ -28,16 +28,16 @@ export type TimelineScrollContainerProps = {
     onClick?: React.MouseEventHandler<HTMLDivElement>;
     'data-scrollbar'?: string;
     'data-scroll-shadow'?: string;
+    'data-orientation'?: string;
 };
 
 export interface MessageListHandle {
-    resolveUiPageMessageId: (messageId: string, partId: string) => string;
-    scrollToUiPageRow: (messageId: string) => boolean;
     scrollToTurnId: (turnId: string, options?: { behavior?: ScrollBehavior }) => boolean;
     scrollToMessageId: (messageId: string, options?: { behavior?: ScrollBehavior }) => boolean;
     captureViewportAnchor: () => MessageViewportAnchor | null;
     restoreViewportAnchor: (anchor: MessageViewportAnchor) => boolean;
     alignViewportAnchor: (anchor: MessageViewportAnchor) => ViewportAnchorAlignment;
+    unreadReplyStart: () => { readonly anchor: Omit<MessageViewportAnchor, 'offsetTop'>; readonly index: number } | null;
     hasMessageRow: (messageId: string) => boolean;
     holdViewportAnchor: (anchor: { messageId: string; offsetTop: number }) => void;
     isHistoryVirtualized: () => boolean;

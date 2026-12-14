@@ -1,6 +1,7 @@
 import type { I18nKey } from './en';
 import { settingsDict } from './pt-BR.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
+import { machineWorkI18n } from './machine-work.i18n';
 import { referencePickerI18n } from './reference-picker.i18n';
 import { repositoryDiscussionsI18n } from './repository-discussions.i18n';
 import { sessionMenuHintsI18n } from './session-menu-hints.i18n';
@@ -11,15 +12,22 @@ import { pluginPanelI18n } from './plugin-panel.i18n';
 import { surfacePanelI18n } from './surface-panel.i18n';
 import { fileArtifactsI18n } from './file-artifacts.i18n';
 import { fileContentSearchI18n } from './file-content-search.i18n';
+import { fileDownloadsI18n } from './file-downloads.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
+import { mcpAppsI18n } from './mcp-apps.i18n';
+import { browserAuthI18n } from './browser-auth.i18n';
+import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { connectLinkHeadersI18n } from './connect-link-headers.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
+import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
+import { folderGoneI18n } from './folder-gone.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
 import { sessionNoticesI18n } from './session-notices.i18n';
 import { settingsHintsI18n } from './settings-hints.i18n';
@@ -28,27 +36,39 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { machineUsageI18n } from './machine-usage.i18n';
+import { openCodeProxyI18n } from './opencode-proxy.i18n';
+import { workStatusAccountsI18n } from './work-status-accounts.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
+import { usageAccountSourceI18n } from './usage-account-source.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
 import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
+import { accountPagesI18n } from './account-pages.i18n';
 import { memoryDreamingI18n } from './memory-dreaming.i18n';
 import { usageToolI18n } from './usage-tool.i18n';
 import { externalOpenCodePluginI18n } from './external-opencode-plugin.i18n';
+import { enterpriseAgentPolicyI18n } from './enterprise-agent-policy.i18n';
 import { openchamberToolsLayoutI18n } from './openchamber-tools-layout.i18n';
 import { openchamberToolOutputI18n } from './openchamber-tool-output.i18n';
 import { opencodeToolOutputI18n } from './opencode-tool-output.i18n';
 import { agentStatusI18n } from './agent-status.i18n';
 import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
+import { pendingSteerI18n } from './pending-steer.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
+import { machinesInWindowI18n } from './machines-in-window.i18n';
+import { machineDelegationI18n } from './machine-delegation.i18n';
+import { machineSatellitesI18n } from './machine-satellites.i18n';
+import { machinesUnifiedI18n } from './machines-unified.i18n';
 import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
 import { isolatedSpacesI18n } from './isolated-spaces.i18n';
@@ -59,19 +79,24 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
 import { integrationsCatalogI18n } from './integrations-catalog.i18n';
 import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
+import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
 import { chatExchangeI18n } from './chat-exchange.i18n';
 import { integrateConflictI18n } from './integrate-conflict.i18n';
 import { workflowsI18n } from './workflows.i18n';
+import { workflowsPanelI18n } from './workflows-panel.i18n';
+import { workflowWebhooksI18n } from './workflow-webhooks.i18n';
 import { subagentsI18n } from './subagents.i18n';
 import { sessionReferencesI18n } from './session-references.i18n';
 import { guestStatusViewI18n } from './guest-status-view.i18n';
@@ -86,6 +111,12 @@ import { tooltipsPanelI18n } from './tooltips-panel.i18n';
 import { tooltipsChatI18n } from './tooltips-chat.i18n';
 
 export const dict: Record<I18nKey, string> = {
+  'agents.builtin.build': 'Desenvolvimento',
+  'agents.builtin.plan': 'Planejamento',
+  'agents.builtin.general': 'Generalista',
+  'agents.builtin.explore': 'Exploração',
+  'settings.appearance.font.system': 'Fonte do sistema',
+  'settings.appearance.font.systemMono': 'Fonte monoespaçada do sistema',
   'quota.family.zen': 'Modelos Zen',
   'quota.value.requests': 'Solicitações: {count}',
   'quota.value.spent': '{spent} gastos',
@@ -145,6 +176,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.projectAction.active': 'Ação do projeto em execução',
   ...settingsDict,
   ...selectionApprovalI18n['pt-BR'],
+  ...pendingSteerI18n['pt-BR'],
   'gitView.context.configure': 'Configurar repositório',
   'gitView.context.description': 'Remotos que a identidade do repositório não alcança e acesso para submódulos e Git LFS. As identidades ficam nas configurações do Git.',
   'gitView.context.needsAttention': 'Requer atenção',
@@ -184,7 +216,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.hydration.identity': 'Identidade para este servidor',
   'gitView.hydration.authorizationNeeded': 'Alguns submódulos ou arquivos LFS estão em servidores que o OpenChamber ainda não alcança. Escolha uma identidade para cada um e baixe de novo.',
   'gitView.hydration.chooseEndpoint': 'Escolha um servidor',
-  'gitView.hydration.lfsMissing': 'O Git LFS não está instalado. Instale o git-lfs e baixe de novo.',
+  'gitView.hydration.lfsMissing': 'Se necessário, instale o Git LFS no servidor. Execute git lfs install com a conta que executa o OpenChamber e tente baixar de novo.',
   'gitView.hydration.kind.submodule': 'Submódulo',
   'gitView.hydration.kind.lfs': 'Git LFS',
   'gitView.hydration.status.succeeded': 'Concluído',
@@ -192,7 +224,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.hydration.status.cancelled': 'Cancelado',
   'gitView.hydration.status.authorization-required': 'Autorização necessária',
   'gitView.hydration.status.invalid': 'Configuração inválida',
-  'gitView.hydration.status.client-missing': 'Git LFS não instalado',
+  'gitView.hydration.status.client-missing': 'É preciso configurar o Git LFS',
   'gitView.hydration.status.not-needed': 'Não necessário',
   'gitView.publish.title': 'Publicar',
   'gitView.publish.pushTo': 'Push para…',
@@ -217,6 +249,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.publish.cancelled': 'Push cancelado. Nada foi enviado.',
   'gitView.publish.succeeded': 'Push feito',
   ...linearIssuePickerI18n['pt-BR'],
+  ...machineWorkI18n['pt-BR'],
   ...referencePickerI18n['pt-BR'],
   ...repositoryDiscussionsI18n['pt-BR'],
   ...sessionMenuHintsI18n['pt-BR'],
@@ -227,15 +260,22 @@ export const dict: Record<I18nKey, string> = {
   ...surfacePanelI18n['pt-BR'],
   ...fileArtifactsI18n['pt-BR'],
   ...fileContentSearchI18n['pt-BR'],
+  ...fileDownloadsI18n['pt-BR'],
   ...fileEditorAidsI18n['pt-BR'],
   ...htmlRenderI18n['pt-BR'],
+  ...mcpAppsI18n['pt-BR'],
+  ...browserAuthI18n['pt-BR'],
+  ...accountLoginI18n['pt-BR'],
   ...documentToolbarI18n['pt-BR'],
   ...uiBlocksI18n['pt-BR'],
-  ...updateDialogCanaryI18n['pt-BR'], ...updateIdleI18n['pt-BR'],
+  ...updateDialogCanaryI18n['pt-BR'], ...updateIdleI18n['pt-BR'], ...connectLinkHeadersI18n['pt-BR'], ...machineUpdateI18n['pt-BR'],
   ...aboutReleaseNotesI18n['pt-BR'],
+  ...themePackageI18n['pt-BR'],
   ...connectionUnavailableI18n['pt-BR'],
+  ...partLoadFailedI18n['pt-BR'],
   ...updateCheckErrorsI18n['pt-BR'],
   ...secretRequestI18n['pt-BR'],
+  ...folderGoneI18n['pt-BR'],
   ...questionsInChatI18n['pt-BR'],
   ...sessionNoticesI18n['pt-BR'],
   ...settingsHintsI18n['pt-BR'],
@@ -244,15 +284,21 @@ export const dict: Record<I18nKey, string> = {
   ...sessionWarmingI18n['pt-BR'],
   ...sessionCostI18n['pt-BR'],
   ...connectionHeartbeatI18n['pt-BR'],
+  ...machineUsageI18n['pt-BR'],
+  ...openCodeProxyI18n['pt-BR'],
+  ...workStatusAccountsI18n['pt-BR'],
   ...compactionSettingsI18n['pt-BR'],
+  ...usageAccountSourceI18n['pt-BR'],
   ...heapSnapshotI18n['pt-BR'],
   ...consoleBudgetsI18n['pt-BR'],
   ...imageToolI18n['pt-BR'],
   ...sharePagesI18n['pt-BR'],
   ...receivedPagesI18n['pt-BR'],
+  ...accountPagesI18n['pt-BR'],
   ...memoryDreamingI18n['pt-BR'],
   ...usageToolI18n['pt-BR'],
   ...externalOpenCodePluginI18n['pt-BR'],
+  ...enterpriseAgentPolicyI18n['pt-BR'],
   ...openchamberToolsLayoutI18n['pt-BR'],
   ...openchamberToolOutputI18n['pt-BR'],
   ...opencodeToolOutputI18n['pt-BR'],
@@ -260,10 +306,15 @@ export const dict: Record<I18nKey, string> = {
   ...androidWidgetsI18n['pt-BR'],
   ...snippetsI18n['pt-BR'],
   ...sidebarWorkI18n['pt-BR'],
+  ...machinesInWindowI18n['pt-BR'],
+  ...machineDelegationI18n['pt-BR'],
+  ...machineSatellitesI18n['pt-BR'],
+  ...machinesUnifiedI18n['pt-BR'],
   ...sidebarSectionsI18n['pt-BR'],
   ...worktreeArchiveI18n['pt-BR'],
   ...operatorChildrenI18n['pt-BR'],
   ...leadI18n['pt-BR'],
+  ...syncedItemsI18n['pt-BR'],
   ...omniSearchI18n['pt-BR'],
   ...overviewI18n['pt-BR'],
   ...isolatedSpacesI18n['pt-BR'],
@@ -274,19 +325,24 @@ export const dict: Record<I18nKey, string> = {
   ...projectActionsI18n['pt-BR'],
   ...gitIdentityEditorI18n['pt-BR'],
   ...environmentI18n['pt-BR'],
+  ...projectRepositoryI18n['pt-BR'],
   ...providersI18n['pt-BR'],
   ...mcpGridI18n['pt-BR'],
   ...pluginsGridI18n['pt-BR'],
   ...integrationsCatalogI18n['pt-BR'],
   ...diffFindI18n['pt-BR'],
   ...diffReviewedI18n['pt-BR'],
+  ...gitRepositoriesI18n['pt-BR'],
   ...contextWindowI18n['pt-BR'],
+  ...usageHistoryI18n['pt-BR'],
   ...markdownOutlineI18n['pt-BR'],
   ...markdownGithubI18n['pt-BR'],
   ...autocompleteScopeI18n['pt-BR'],
   ...chatExchangeI18n['pt-BR'],
   ...integrateConflictI18n['pt-BR'],
   ...workflowsI18n['pt-BR'],
+  ...workflowsPanelI18n['pt-BR'],
+  ...workflowWebhooksI18n['pt-BR'],
   ...subagentsI18n['pt-BR'],
   ...sessionReferencesI18n['pt-BR'],
   ...guestStatusViewI18n['pt-BR'],
@@ -354,7 +410,9 @@ export const dict: Record<I18nKey, string> = {
   "common.language.turkish": "Turco",
   "common.language.arabic": "Árabe",
   "common.language.hebrew": "Hebraico",
+  "common.language.italian": "Italiano",
   "common.language.dutch": "Holandês",
+  "common.language.galician": "Galego",
   "common.revealPath.finder": "Mostrar no Finder",
   "common.revealPath.fileExplorer": "Abrir no File Explorer",
   "common.revealPath.fileManager": "Abrir no gerenciador de arquivos",
@@ -386,9 +444,9 @@ export const dict: Record<I18nKey, string> = {
   "mobile.connect.notice.unreachable": "Não foi possível conectar a {label}. Verifique se o servidor está em execução.",
   "mobile.connect.notice.relayLimit": "O Relay recusou a conexão com {label}: dispositivos ou reconexões demais. Feche o OpenChamber em outro dispositivo ou aguarde um minuto e toque em {label} para tentar de novo.",
   "mobile.connect.notice.authExpired": "O acesso a {label} expirou ou foi revogado. Entre novamente.",
-  "mobile.connect.recovery.description": "Não foi possível conectar ao servidor salvo. Verifique se ele está em execução ou escolha outra instância.",
+  "mobile.connect.recovery.description": "Não foi possível conectar ao servidor salvo. Verifique se ele está em execução ou escolha outra máquina.",
   "mobile.connect.scanQr": "Ler código QR",
-  "mobile.connect.welcome.scanHint": "No seu computador, abra «Adicionar um dispositivo» para mostrar um código QR e escaneie aqui.",
+  "mobile.connect.welcome.scanHint": "No seu computador, abra «{computer}» e escolha «{phone}». Crie um código QR e escaneie aqui.",
   "mobile.connect.advanced": "Avançado",
   "mobile.connect.manual.toggle": "Conectar por endereço",
   "mobile.connect.scan.permissionDenied": "O acesso à câmera está desativado. Ative-o nos Ajustes para ler um código QR.",
@@ -397,7 +455,6 @@ export const dict: Record<I18nKey, string> = {
   "mobile.connect.scan.unsupported": "A leitura de QR só está disponível no app móvel instalado.",
   "mobile.connect.firstRun.title": "Seus agentes, onde você estiver.",
   "mobile.connect.firstRun.description": "Conecte-se ao OpenChamber no seu computador.",
-  "mobile.connect.firstRun.scanHint": "Em «Adicionar dispositivo»",
   "mobile.connect.firstRun.addressHint": "URL e token",
   "mobile.connect.lastConnected": "Última conexão",
   "mobile.connect.saved.other": "Outros",
@@ -410,16 +467,16 @@ export const dict: Record<I18nKey, string> = {
   "mobile.connect.error.relayLimit": "O Relay recusou a conexão: dispositivos ou reconexões demais. Feche o OpenChamber em outro dispositivo ou aguarde um minuto e tente de novo.",
   "mobile.connect.error.authRequired": "Este servidor requer uma senha ou token do cliente.",
   "mobile.connect.error.passwordFailed": "Não foi possível desbloquear esse servidor. Verifique a senha.",
-  "mobile.instances.addTitle": "Adicionar instância",
+  "mobile.instances.addTitle": "Adicionar máquina",
   "mobile.instances.addManual": "Adicionar por endereço",
-  "mobile.instances.editTitle": "Editar instância",
+  "mobile.instances.editTitle": "Editar máquina",
   "mobile.instances.edit": "Editar",
   "mobile.instances.delete": "Excluir",
   "mobile.instances.confirmDeleteAria": "Confirmar exclusão de {label}",
   "mobile.instances.cancelEdit": "Cancelar",
   "mobile.instances.label.label": "Nome",
   "mobile.instances.label.placeholder": "Nome de exibição opcional",
-  "mobile.instances.saveNew": "Salvar instância",
+  "mobile.instances.saveNew": "Salvar máquina",
   "mobile.connectionDebug.title": "Registro de conexão",
   "mobile.connectionDebug.copy": "Copiar",
   "mobile.connectionDebug.copied": "Copiado",
@@ -441,7 +498,7 @@ export const dict: Record<I18nKey, string> = {
   "mobile.menu.files": "Arquivos",
   "mobile.menu.git": "Git",
   "mobile.menu.terminal": "Terminal",
-  "mobile.menu.instances": "Instâncias",
+  "mobile.menu.instances": "Máquinas",
   "mobile.menu.update": "Atualizar",
   "mobile.menu.settings": "Configurações",
   "mobile.sessions.newChatCta": "Novo chat em {project}",
@@ -486,6 +543,7 @@ export const dict: Record<I18nKey, string> = {
   "mobile.sessions.showMore": "Mostrar mais {count}",
   "mobile.sessions.search.section.archived": "Arquivadas",
   "mobile.sessions.clearSearchAria": "Limpar busca",
+  "mobile.sessions.showAllAria": "Mostrar todas as sessões",
   "mobile.header.noProject": "Selecione um projeto",
   "mobile.header.activeSession": "Sessão ativa",
   "mobile.header.noSession": "Nenhuma sessão ativa",
@@ -533,7 +591,7 @@ export const dict: Record<I18nKey, string> = {
   "layout.rightSidebar.git": "Git",
   "layout.rightSidebar.files": "Arquivos",
   "layout.rightSidebar.context": "Contexto",
-  "layout.services.instance": "Instância",
+  "layout.services.instance": "Máquina",
   "layout.services.usage": "Uso",
   "sessions.sidebar.header.actions.closeSessions": "Fechar sessões",
   "sessions.sidebar.header.actions.addProject": "Adicionar projeto",
@@ -969,6 +1027,7 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.group.issue.status.open": "Issue aberta",
   "sessions.sidebar.group.issue.status.completed": "Concluída",
   "sessions.sidebar.group.issue.status.notPlanned": "Não planejada",
+  "sessions.sidebar.group.issue.status.duplicate": "Duplicada",
   "sessions.sidebar.group.pr.status.draft": "PR de rascunho",
   "sessions.sidebar.group.mr.status.draft": "MR de rascunho",
   "sessions.sidebar.group.pr.status.closed": "Fechada",
@@ -1032,11 +1091,13 @@ export const dict: Record<I18nKey, string> = {
   "sessions.sidebar.sessionDialogs.worktree.label": "Worktree",
   "sessions.sidebar.sessionDialogs.worktree.pathUnavailable": "Caminho de worktree não disponível.",
   "sessions.sidebar.sessionDialogs.worktree.uncommittedWarning": "As alterações sem commit serão perdidas.",
+  "sessions.sidebar.sessionDialogs.worktree.uncommittedCheckFailedWarning": "Não foi possível verificar as alterações sem commit. Elas serão perdidas.",
   "sessions.sidebar.sessionDialogs.actions.deleteRemoteBranch": "Excluir branch remota",
   "sessions.sidebar.sessionDialogs.actions.remoteBranchInfoUnavailable": "Informações de branch remota indisponíveis",
   "sessions.sidebar.sessionDialogs.actions.deleteLocalBranch": "Excluir branch local",
   "sessions.sidebar.sessionDialogs.actions.deleting": "Excluindo…",
   "sessions.sidebar.sessionDialogs.actions.deleteWorktree": "Excluir worktree",
+  "sessions.sidebar.sessionDialogs.actions.deleteAnyway": "Excluir mesmo assim",
   "gitView.branch.branchToMergeInto": "Branch de destino do merge",
   "gitView.branch.branchToRebaseOnto": "branch de destino do rebase",
   "gitView.branch.create": "Criar nova branch...",
@@ -1274,7 +1335,7 @@ export const dict: Record<I18nKey, string> = {
   "gitView.stashes.actions.pop": "Pop",
   "gitView.stashes.actions.stashCurrent": "Stash current changes",
   "gitView.stashes.actions.stashCurrentWithCount": "Stash {count} files",
-  "gitView.stashes.confirm.drop": "Drop {ref}?",
+  "gitView.stashes.confirm.drop": "Drop {name}?",
   "gitView.stashes.description": "Save, restore, and clean up Git stashes for this repository.",
   "gitView.stashes.empty.list": "No stashes yet.",
   "gitView.stashes.empty.search": "No matching stashes.",
@@ -1338,7 +1399,7 @@ export const dict: Record<I18nKey, string> = {
   "worktree.bootstrap.toast.failed": "Falha na configuração do worktree",
   "worktree.bootstrap.toast.failedDescription": "O worktree foi criado, mas a configuração em segundo plano não terminou.",
   'worktree.bootstrap.toast.authorizationRequired': 'O OpenChamber não alcança o repositório ou seus submódulos. Configure o acesso em Configurar repositório e tente de novo.',
-  "worktree.bootstrap.toast.lfsClientMissing": "Instale o Git LFS no servidor e tente configurar o worktree novamente.",
+  "worktree.bootstrap.toast.lfsClientMissing": "Se necessário, instale o Git LFS no servidor. Execute git lfs install no servidor com a conta que executa o OpenChamber e tente configurar o worktree novamente.",
   "worktree.bootstrap.toast.invalidConfiguration": "Revise a configuração de submódulos e do Git LFS do repositório e tente novamente.",
   "worktree.bootstrap.toast.repositoryTooManyFiles": "O repositório tem arquivos demais.",
   "worktree.bootstrap.toast.branchNameConflict": "O nome do branch conflita com um branch existente: o mesmo nome, ou um aninhado dentro do outro. Renomeie o branch e crie o worktree novamente.",
@@ -1692,6 +1753,7 @@ export const dict: Record<I18nKey, string> = {
   "contextPanel.browser.annotate.commentPlaceholder": "Descreva a mudança...",
   "contextPanel.browser.annotate.submit": "Anexar",
   "contextPanel.tab.closeTabAria": "Fechar aba {label}",
+  "contextPanel.tab.menu.openInMainChat": "Abrir no chat principal",
   "contextPanel.tab.menu.close": "Fechar",
   "contextPanel.tab.menu.closeOthers": "Fechar outras",
   "contextPanel.tab.menu.closeToLeft": "Fechar abas à esquerda",
@@ -1735,6 +1797,7 @@ export const dict: Record<I18nKey, string> = {
   "sidebarFilesTree.toast.revealFailed": "Não foi possível revelar o caminho",
   "sidebarFilesTree.toast.filenameRequired": "O nome de arquivo é obrigatório",
   "sidebarFilesTree.toast.writeNotSupported": "A escrita não é compatível",
+  "sidebarFilesTree.toast.createNotSupported": "Este servidor não consegue criar arquivos com segurança. Atualize o OpenChamber nele para usar Novo arquivo",
   "sidebarFilesTree.toast.fileCreated": "Arquivo criado",
   "sidebarFilesTree.toast.operationFailed": "Não foi possível completar a operación",
   "sidebarFilesTree.toast.uploaded": "Arquivos enviados",
@@ -1918,6 +1981,7 @@ export const dict: Record<I18nKey, string> = {
   "planView.actions.implement": "Implementar",
   "planView.actions.sendToNewSession": "Enviar a nova sessão",
   "planView.actions.sendToNewWorktreeSession": "Enviar a nova sessão de worktree",
+  "planView.actions.runOnSeveralModels": "Executar em vários modelos",
   "planView.actions.copyPlanContents": "Copiar conteúdo do plano",
   "planView.state.loading": "Carregando...",
   "diffView.binary.unavailable": "O conteúdo deste arquivo não pode ser visualizado.",
@@ -2064,7 +2128,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.extensionWait.actions.stop': 'Parar de esperar',
   'chat.extensionWait.toast.stopFailed': 'Não foi possível contatar o servidor para parar de esperar. Tente novamente.',
   'chat.draftDirtyNotice.tooltip': 'Você tem alterações sem commit nesta branch.\nUma nova sessão pode entrar em conflito com elas. Talvez seja melhor fazer commit delas primeiro ou usar outro worktree.',
-  'chat.draftDirtyNotice.indicatorAria': 'Alterações sem commit neste diretório',
+  'chat.draftDirtyNotice.label': 'Alterações sem commit',
+  'chat.draftDirtyNotice.shortLabel': 'Sem commit',
   "diffView.hunk.label": "Trechos",
   "diffView.hunk.stage": "Preparar",
   "diffView.hunk.unstage": "Remover",
@@ -2162,7 +2227,7 @@ export const dict: Record<I18nKey, string> = {
   "inlineComment.actions.deleteComment": "Excluir comentário",
   "inlineComment.toast.selectSessionToSave": "Selecione uma sessão para salvar o comentário",
   "inlineComment.toast.noRoom": "Não foi possível salvar o comentário: os comentários não enviados ocuparam todo o espaço disponível. Envie ou exclua alguns, nesta sessão ou em outra, e tente novamente.",
-  "header.services.openWithCurrent": "Abrir instância, uso e MCP (atual: {current})",
+  "header.services.openWithCurrent": "Abrir máquina, uso e MCP (atual: {current})",
   "header.services.open": "Abrir serviços, uso e MCP",
   "header.services.title": "Serviços",
   "header.services.viewAria": "Ver serviços",
@@ -2172,11 +2237,11 @@ export const dict: Record<I18nKey, string> = {
   "header.services.noRateLimits": "Não há limites de taxa disponíveis.",
   "header.services.noRateLimitsReported": "Nenhum limite de taxa foi informado.",
   "header.services.usageRefreshFailedStale": "Exibindo os dados de uso recebidos anteriormente. Falha ao atualizar: {error}",
-  "header.services.remoteUpdate.title": "Atualização da instância remota",
+  "header.services.remoteUpdate.title": "Atualização da máquina",
   "header.services.remoteUpdate.checking": "Procurando atualizações...",
-  "header.services.remoteUpdate.upToDate": "Esta instância está atualizada.",
-  "header.services.remoteUpdate.available": "A versão {version} está disponível para esta instância.",
-  "header.services.remoteUpdate.error": "Não foi possível verificar atualizações da instância remota",
+  "header.services.remoteUpdate.upToDate": "Esta máquina está atualizada.",
+  "header.services.remoteUpdate.available": "A versão {version} está disponível para esta máquina.",
+  "header.services.remoteUpdate.error": "Não foi possível verificar atualizações da máquina",
   "header.services.remoteUpdate.actions.open": "Atualizar",
   "header.services.used": "Usado",
   "header.services.remaining": "Restante",
@@ -2205,6 +2270,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.goal.dialog.evaluationModelLabel": "Modelo de avaliação",
   "chat.goal.status.active": "Ativo",
   "chat.goal.status.evaluating": "Avaliando…",
+  "chat.goal.status.waitingForSubagents": "Aguardando subagentes…",
   "chat.goal.status.paused": "Pausado",
   "chat.goal.status.blocked": "Bloqueado",
   "chat.goal.status.budgetLimited": "Orçamento atingido",
@@ -2512,6 +2578,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.promptNavigator.aria": "Navegação de prompts",
   "chat.promptNavigator.currentPrompt": "Prompt atual",
   "chat.promptNavigator.loadMore": "Carregar mais prompts",
+  "chat.promptNavigator.searchPlaceholder": "Buscar prompts...",
+  "chat.promptNavigator.emptySearch": "Nenhum prompt correspondente",
   "chat.timeline.relative.justNow": "agora mesmo",
   "chat.timeline.relative.minutesAgo": "há {count}m",
   "chat.timeline.relative.hoursAgo": "há {count}h",
@@ -2554,6 +2622,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.revert.toast.redo": "Refeito",
   "chat.revert.toast.restored": "Todas as mensagens restauradas",
   "chat.revert.toast.filesUnchanged": "Chat revertido. Os arquivos não foram alterados.",
+  "chat.revert.toast.failed": "Não foi possível reverter para essa mensagem",
   "chat.toast.opencodeRestartInterrupted.title": "Conversa interrompida",
   "chat.toast.opencodeRestartInterrupted.description": "O OpenCode foi reiniciado enquanto uma resposta ainda estava em andamento. Envie uma mensagem para continuar.",
   "chat.toast.opencodeRestartInterrupted.autoResumeDescription": "O OpenCode foi reiniciado enquanto uma resposta ainda estava em andamento. O chat será retomado automaticamente; envie uma mensagem se não for.",
@@ -2672,7 +2741,6 @@ export const dict: Record<I18nKey, string> = {
   "chat.textSelection.toast.addToNotesFailed": "Não foi possível adicionar às notas",
   "chat.textSelection.toast.addToNotesSuccess": "Texto selecionado adicionado às notas",
   "chat.textSelection.toast.addToNotesSummaryFailed": "Não foi possível resumir a seleção; o texto selecionado foi adicionado às notas",
-  "chat.textSelection.actions.addToInput": "Citar",
   "chat.textSelection.actions.read": "Ler",
   "chat.textSelection.actions.stopReading": "Parar",
   "chat.textSelection.actions.comment": "Comentar",
@@ -2682,7 +2750,6 @@ export const dict: Record<I18nKey, string> = {
   "chat.textSelection.comment.save": "Salvar comentário",
   "chat.textSelection.comment.attachFailed": "Não foi possível anexar o comentário. Encurte-o ou remova outro contexto anexado e tente novamente.",
   "chat.textSelection.actions.addToNotes": "Adicionar às notas",
-  "chat.textSelection.title.addToCurrentChat": "Adicionar ao chat atual",
   "chat.textSelection.title.saveInsightToNotes": "Salvar texto selecionado em notas",
   "chat.messageBody.actions.revertAria": "Voltar para esta mensagem",
   "chat.messageBody.actions.revert": "Voltar daqui",
@@ -2720,7 +2787,6 @@ export const dict: Record<I18nKey, string> = {
   "chat.messageBody.actions.startNewSession": "Iniciar nova sessão a partir desta resposta",
   "chat.messageBody.actions.startNewMultiRun": "Iniciar novo multi-run a partir desta resposta",
   "chat.messageBody.actions.branchMenu": "Continuar a partir desta resposta",
-  "chat.messageBody.footer.reasoningTooltip": "Raciocínio: {effort}",
   "chat.messageBody.forkDialog.instructions.label": "Instruções",
   "chat.messageBody.forkDialog.instructions.placeholder": "Adicione instruções para a nova sessão…",
   "chat.messageBody.forkDialog.createWorktree": "Criar worktree",
@@ -2746,12 +2812,15 @@ export const dict: Record<I18nKey, string> = {
   "chat.messageBody.toast.generateImageFailed": "Não foi possível gerar a imagem",
   "chat.chatInput.actions.commands": "Comandos",
   "chat.chatInput.actions.attachFiles": "Anexar arquivos",
+  "chat.chatInput.actions.takePhoto": "Tirar foto",
   "chat.chatInput.actions.addAttachment": "Adicionar adjunto",
   "chat.chatInput.actions.modelAgentSettings": "Configurações de modelo e agente",
   "chat.chatInput.actions.sendMessageAria": "Enviar mensagem",
   "chat.chatInput.actions.queueMessageAria": "Colocar mensagem na fila",
   "chat.chatInput.actions.stopGeneratingAria": "Parar geração",
   "chat.chatInput.placeholder.shell": "Digite um comando de shell...",
+  "chat.chatInput.agentStatus.nextMessage": "A próxima mensagem vai para {agent}",
+  "chat.chatInput.agentStatus.selected": "Agente selecionado: {agent}",
   "chat.chatInput.placeholder.chat": "Planeje, construa ou pergunte. @ para mencionar, $ para habilidades, / para comandos",
   "chat.chatInput.placeholder.chatCompact": "Planeje, construa ou pergunte",
   "chat.chatInput.placeholder.selectSession": "Selecione ou crie uma sessão para começar a conversar",
@@ -2778,6 +2847,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.toast.skillLoadFailed": "A habilidade \"{skill}\" não carregou do servidor MCP dela. Verifique nas Configurações se o servidor está conectado e envie novamente.",
   "chat.chatInput.toast.noModelSelected": "Selecione um provedor e um modelo antes de enviar.",
   "chat.chatInput.toast.clipboardAttachFailed": "Não foi possível anexar a imagem da área de transferência",
+  "chat.chatInput.toast.photoAttachFailed": "Não foi possível ler a foto",
   "chat.chatInput.toast.clipboardTextAttachFailed": "Não foi possível anexar o texto colado como arquivo",
   "chat.chatInput.largeTextPaste.title": "Texto grande detectado",
   "chat.chatInput.largeTextPaste.attach": "Anexar como arquivo",
@@ -2814,6 +2884,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.draftPicker.searchBranches": "Buscar branches...",
   "chat.chatInput.draftPicker.noProjectsFound": "Nenhum projeto encontrado.",
   "chat.chatInput.draftPicker.addProject": "Adicionar projeto…",
+  "chat.chatInput.draftPicker.noBranchesFound": "Nenhuma branch ou worktree encontrada.",
   "chat.chatInput.worktrees": "Worktrees",
   "chat.chatInput.worktreeQuick": "Worktree rápido",
   "chat.chatInput.worktreeCustom": "Novo worktree…",
@@ -3128,9 +3199,9 @@ export const dict: Record<I18nKey, string> = {
   "openInApp.actions.refreshApps": "Atualizar aplicativos",
   "openInApp.toast.pathCopied": "Caminho copiado para a área de transferência",
   "openInApp.toast.sshOpenFailed": "Não foi possível abrir o {app}. Verifique se ele está instalado neste computador.",
-  "openInApp.toast.sshInstanceChanged": "Esta janela mudou para outra instância antes de o {app} abrir. Tente novamente.",
-  "openInApp.toast.sshSettingsMismatch": "O {app} não se conectaria como esta instância: o comando SSH dela define {settings}, que o {app} não lê. Mova essas configurações para a entrada do host em ~/.ssh/config.",
-  "openInApp.toast.sshUnresolved": "Não foi possível ler as configurações SSH desta instância, então o {app} não foi aberto. Verifique o comando SSH dela.",
+  "openInApp.toast.sshInstanceChanged": "Esta janela mudou para outra máquina antes de o {app} abrir. Tente novamente.",
+  "openInApp.toast.sshSettingsMismatch": "O {app} não se conectaria como esta máquina: o comando SSH dela define {settings}, que o {app} não lê. Mova essas configurações para a entrada do host em ~/.ssh/config.",
+  "openInApp.toast.sshUnresolved": "Não foi possível ler as configurações SSH desta máquina, então o {app} não foi aberto. Verifique o comando SSH dela.",
   "openInApp.toast.sshUnsupported": "O {app} não consegue abrir este projeto via SSH.",
   "projectActions.actions.addActionAria": "Adicionar ação",
   "projectActions.actions.addAction": "Adicionar ação",
@@ -3211,7 +3282,7 @@ export const dict: Record<I18nKey, string> = {
   "sessionAuth.password.placeholder": "Digite senha",
   "sessionAuth.toast.passkeyAdded": "Chave de acesso adicionada",
   "sessionAuth.toast.passkeySetupCanceled": "Configurações de chave de acesso cancelada",
-  "desktopHostSwitcher.title": "Instância",
+  "desktopHostSwitcher.title": "Máquina",
   "desktopHostSwitcher.description": "Alterne entre Local e o servidor remoto do OpenChamber",
   "desktopHostSwitcher.header.current": "Atual",
   "desktopHostSwitcher.header.default": "Padrão",
@@ -3227,7 +3298,7 @@ export const dict: Record<I18nKey, string> = {
   "desktopHostSwitcher.status.relayLimit": "Limite do Relay atingido",
   "desktopHostSwitcher.status.unknown": "Desconhecido",
   "desktopHostSwitcher.status.ping": " · {ms}ms ping",
-  "desktopHostSwitcher.statusAria": "Status da instância",
+  "desktopHostSwitcher.statusAria": "Status da máquina",
   "desktopHostSwitcher.sshPhase.ready": "Pronto",
   "desktopHostSwitcher.sshPhase.error": "Erro",
   "desktopHostSwitcher.sshPhase.reconnecting": "Reconectando",
@@ -3241,38 +3312,38 @@ export const dict: Record<I18nKey, string> = {
   "desktopHostSwitcher.sshPhase.startingServer": "Iniciando servidor",
   "desktopHostSwitcher.sshPhase.forwardingPorts": "Redirecionando portas",
   "desktopHostSwitcher.sshPhase.idle": "Inativo",
-  "desktopHostSwitcher.ssh.needInstancesHint": "Precisa de instâncias SSH? Gerencie-as em Configurações.",
-  "desktopHostSwitcher.ssh.instanceFallback": "Instância SSH",
+  "desktopHostSwitcher.ssh.needInstancesHint": "Precisa de máquinas SSH? Gerencie-as em Configurações.",
+  "desktopHostSwitcher.ssh.instanceFallback": "Máquina SSH",
   "desktopHostSwitcher.ssh.connectingTo": "Conectando a {host}",
   "desktopHostSwitcher.actions.refresh": "Atualizar",
-  "desktopHostSwitcher.actions.refreshInstancesAria": "Atualizar instâncias",
+  "desktopHostSwitcher.actions.refreshInstancesAria": "Atualizar máquinas",
   "desktopHostSwitcher.actions.remoteSsh": "SSH remoto",
-  "desktopHostSwitcher.actions.instanceActionsAria": "Ações de instância",
+  "desktopHostSwitcher.actions.instanceActionsAria": "Ações de máquina",
   "desktopHostSwitcher.actions.edit": "Editar",
   "desktopHostSwitcher.actions.delete": "Excluir",
   "desktopHostSwitcher.actions.connect": "Conectar",
-  "desktopHostSwitcher.actions.defaultInstanceAria": "Instância padrão",
+  "desktopHostSwitcher.actions.defaultInstanceAria": "Máquina padrão",
   "desktopHostSwitcher.actions.setAsDefaultAria": "Definir como padrão",
   "desktopHostSwitcher.actions.setAsDefault": "Definir como padrão",
   "desktopHostSwitcher.actions.openInNewWindowAria": "Abrir em nova janela",
   "desktopHostSwitcher.actions.openInNewWindow": "Abrir em nova janela",
-  "desktopHostSwitcher.actions.addInstance": "Adicionar instância",
+  "desktopHostSwitcher.actions.addInstance": "Adicionar máquina",
   "desktopHostSwitcher.actions.cancel": "Cancelar",
   "desktopHostSwitcher.actions.save": "Salvar",
   "desktopHostSwitcher.actions.add": "Adicionar",
   "desktopHostSwitcher.actions.switchToLocal": "Alternar para Local",
   "desktopHostSwitcher.actions.retry": "Tentar novamente",
-  "desktopHostSwitcher.actions.switchInstanceAria": "Alternar instância",
-  "desktopHostSwitcher.actions.switchInstance": "Alternar instância",
+  "desktopHostSwitcher.actions.switchInstanceAria": "Trocar de máquina",
+  "desktopHostSwitcher.actions.switchInstance": "Trocar de máquina",
   "desktopHostSwitcher.actions.switchToAria": "Alternar para {instance}",
   "desktopHostSwitcher.field.labelPlaceholder": "Etiqueta",
   "desktopHostSwitcher.field.labelOptionalPlaceholder": "Etiqueta (opcional)",
   "desktopHostSwitcher.field.urlPlaceholder": "https://host:port",
-  "desktopHostSwitcher.state.limitedOnPage": "O seletor de instâncias está limitado nesta página. Use Local para recuperar.",
+  "desktopHostSwitcher.state.limitedOnPage": "O seletor de máquinas está limitado nesta página. Use Local para recuperar.",
   "desktopHostSwitcher.state.loading": "Carregando...",
-  "desktopHostSwitcher.state.instanceUnreachable": "Instância inacessível",
-  "desktopHostSwitcher.edit.title": "Editar instância",
-  "desktopHostSwitcher.add.title": "Adicionar instância",
+  "desktopHostSwitcher.state.instanceUnreachable": "Máquina inacessível",
+  "desktopHostSwitcher.edit.title": "Editar máquina",
+  "desktopHostSwitcher.add.title": "Adicionar máquina",
   "desktopHostSwitcher.error.failedToSave": "Não foi possível salvar",
   "desktopHostSwitcher.error.failedToLoad": "Não foi possível carregar",
   "desktopHostSwitcher.error.invalidUrl": "URL inválida (deve ser http/https)",
@@ -3282,18 +3353,19 @@ export const dict: Record<I18nKey, string> = {
   "desktopHostSwitcher.error.failedToOpenNewWindow": "Não foi possível abrir nova janela",
   "desktopHostSwitcher.instance.local": "Local",
   "tray.instance.local": "OpenChamber local",
-  "tray.instance.fallback": "Instância",
-  "desktopHostSwitcher.instance.fallback": "Instância",
-  "desktopHostSwitcher.startup.title": "Instância SSH padrão não disponível",
+  "tray.instance.fallback": "Máquina",
+  "desktopHostSwitcher.instance.fallback": "Máquina",
+  "desktopHostSwitcher.startup.title": "Máquina SSH padrão não disponível",
   "desktopHostSwitcher.startup.connectingTo": "Conectando a {host}...",
-  "desktopHostSwitcher.startup.failed": "Não foi possível conectar com a instância padrão de SSH.",
-  "desktopHostSwitcher.toast.sshConnected": "Instância SSH \"{host}\" conectada",
-  "desktopHostSwitcher.toast.sshFailedToConnect": "Não foi possível conectar com a instância SSH \"{host}\"",
-  "desktopHostSwitcher.toast.instanceUnreachable": "Instância \"{host}\" não está disponível",
+  "desktopHostSwitcher.startup.failed": "Não foi possível conectar com a máquina padrão de SSH.",
+  "desktopHostSwitcher.toast.sshConnected": "Máquina SSH \"{host}\" conectada",
+  "desktopHostSwitcher.toast.sshFailedToConnect": "Não foi possível conectar com a máquina SSH \"{host}\"",
+  "desktopHostSwitcher.toast.instanceUnreachable": "A máquina \"{host}\" está inacessível",
   "desktopHostSwitcher.toast.relayLimit": "O Relay recusou a conexão com \"{host}\": dispositivos ou reconexões demais. Feche o OpenChamber em outro dispositivo ou aguarde um minuto e tente de novo.",
   "relayConnection.limitReached.title": "O Relay recusou a conexão",
-  "relayConnection.limitReached.description": "Dispositivos ou reconexões demais para esta instância. Feche o OpenChamber em outro dispositivo ou aguarde um minuto e tente de novo.",
+  "relayConnection.limitReached.description": "Dispositivos ou reconexões demais para esta máquina. Feche o OpenChamber em outro dispositivo ou aguarde um minuto e tente de novo.",
   "relayConnection.limitReached.retry": "Tentar de novo",
+  "miniChat.window.title": "Minichat",
   "miniChat.header.newSession": "Nova sessão",
   "miniChat.header.session": "Sessão",
   "miniChat.header.defaultAgent": "Agente padrão",
@@ -3421,7 +3493,7 @@ export const dict: Record<I18nKey, string> = {
   "onboarding.remoteConnection.actions.chooseDifferentServer": "Escolher outro servidor",
   "onboarding.remoteConnection.actions.useLocalInstead": "Usar Local no lugar",
   "onboarding.remoteConnection.probe.authMessage": "O servidor exige autenticação. Você ainda pode se conectar, mas talvez precise fornecer credenciais.",
-  "onboarding.remoteConnection.probe.updateRecommendedMessage": "Esta instância está executando uma versão diferente do OpenChamber. Você pode se conectar, mas atualize os dois apps se algo não funcionar.",
+  "onboarding.remoteConnection.probe.updateRecommendedMessage": "Esta máquina está executando uma versão diferente do OpenChamber. Você pode se conectar, mas atualize os dois apps se algo não funcionar.",
   "onboarding.remoteConnection.probe.incompatibleMessage": "O servidor está executando OpenChamber, mas não é compatível com esta versão do app. Atualize o OpenChamber no servidor e tente novamente.",
   "onboarding.remoteConnection.probe.wrongServiceMessage": "O servidor respondeu, mas não está executando OpenChamber. Verifique se o endereço aponta para um servidor OpenChamber.",
   "onboarding.remoteConnection.probe.unreachableMessage": "O servidor não está disponível. Revise sua conexão de rede e verifique o endereço do servidor.",
@@ -3494,6 +3566,8 @@ export const dict: Record<I18nKey, string> = {
   "updateDialog.status.waitingForServer": "Aguardando o servidor...",
   "updateDialog.status.autoReloadHint": "A página será recarregada automaticamente quando a atualização terminar.",
   "updateDialog.fallback.updateViaTerminal": "Ou atualize pelo terminal:",
+  "updateDialog.fallback.runAsRoot": "Execute no servidor como root:",
+  "updateDialog.error.npmPermissionDenied": "Não é possível gravar em {directory}.",
   "updateDialog.desktopHostInstall": "OpenChamber {version} está disponível. Atualize no computador em que ele roda.",
   "updateDialog.openCodeTooOld": "O OpenChamber {version} precisa do OpenCode {required}. Este servidor tem a {current}. Atualize o OpenCode primeiro.",
   "updateDialog.actions.copyCommand": "Copiar comando",
@@ -3507,6 +3581,7 @@ export const dict: Record<I18nKey, string> = {
   "updateDialog.actions.openMobileUpdate": "Abrir atualização",
   "updateDialog.status.updating": "Atualizando...",
   "updateDialog.error.updateFailed": "Não foi possível atualizar",
+  "updateDialog.error.installFailed": "A atualização falhou. O OpenChamber {version} continua em execução.",
   "updateDialog.error.takingLonger": "A atualização está demorando mais do que o esperado. Aguarde um pouco e atualize, ou execute: openchamber update",
   "updateDialog.error.signatureRejected": "A atualização baixada foi rejeitada: a assinatura de código não corresponde a esta instalação. Isso costuma significar que a cópia em execução não foi instalada a partir de uma versão oficial assinada. Instale o OpenChamber a partir de uma versão oficial e atualize novamente.",
   "updateDialog.error.updaterDisabled": "O atualizador parou após uma instalação com falha. Feche o OpenChamber, abra-o de novo e tente atualizar outra vez.",
@@ -3670,13 +3745,15 @@ export const dict: Record<I18nKey, string> = {
   "common.duration.secondsCompact": "{seconds}s",
   "common.duration.minutesSecondsCompact": "{minutes}m {seconds}s",
   "common.duration.hoursMinutesCompact": "{hours}h {minutes}m",
+  "common.duration.daysHoursCompact": "{days} d {hours} h",
   "contextFileOpen.failure.tooLarge": "{name} é grande demais para abrir",
   "contextFileOpen.failure.tooLargeDetail": "Mais de {count} linhas · {size}",
   "contextFileOpen.failure.tooLargeSize": "Mais de {limit} · {size}",
   "contextFileOpen.failure.missing": "{name} não foi encontrado",
   "contextFileOpen.failure.unreadable": "Não foi possível abrir {name}",
   "quota.window.5h": "5 horas",
-  "quota.window.7d": "Limite de 7 dias",
+  "quota.reset.inDuration": "em {duration}",
+  "quota.reset.lessThanMinute": "menos de um minuto",
   "quota.window.extraUsage": "Uso adicional",
   "quota.window.weekly": "Semanal",
   "quota.window.daily": "Diário",
@@ -3747,6 +3824,21 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.action.openMr': 'Abrir merge request',
   'chat.workStatus.action.openSubagent': 'Abrir {name}',
   'chat.workStatus.section.usage': 'Uso',
+  'chat.workStatus.usage.limitReset.session': 'Redefinições de 5 horas disponíveis',
+  'chat.workStatus.usage.limitReset.weekly': 'Redefinições semanais disponíveis',
+  'chat.workStatus.usage.limitReset.model': 'Redefinições de {model} disponíveis',
+  'chat.workStatus.usage.limitReset.general': 'Redefinições de limite disponíveis',
+  'chat.workStatus.usage.limitReset.until': 'até {date}',
+  'chat.workStatus.usage.limitReset.use': 'Usar uma redefinição agora',
+  'chat.workStatus.usage.limitReset.confirm.title': 'Usar uma redefinição de limite?',
+  'chat.workStatus.usage.limitReset.confirm.session': '{provider} devolve seu limite de 5 horas ao máximo na hora. Isso gasta uma redefinição e não pode ser desfeito.',
+  'chat.workStatus.usage.limitReset.confirm.weekly': '{provider} devolve seu limite semanal ao máximo na hora. Isso gasta uma redefinição e não pode ser desfeito.',
+  'chat.workStatus.usage.limitReset.confirm.model': '{provider} devolve o uso semanal gasto com {model}. Isso gasta uma redefinição e não pode ser desfeito.',
+  'chat.workStatus.usage.limitReset.confirm.general': '{provider} devolve seus limites ao máximo na hora. Isso gasta uma redefinição e não pode ser desfeito.',
+  'chat.workStatus.usage.limitReset.confirm.action': 'Usar redefinição',
+  'chat.workStatus.usage.limitReset.used': 'Redefinição de limite usada',
+  'chat.workStatus.usage.limitReset.useFailed': 'Não foi possível usar a redefinição de limite',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'Não foi possível confirmar a redefinição de limite',
   'chat.workStatus.section.telemetry': 'Estatísticas do turno',
   'chat.workStatus.telemetry.previousTurn': 'Turno anterior',
   'chat.workStatus.telemetry.previousTurnRate': 'Turno anterior · {rate}',
@@ -3820,7 +3912,7 @@ export const dict: Record<I18nKey, string> = {
   'header.workStatusPanel.show': 'Mostrar status do trabalho',
   'chat.workStatus.mcp.authorizeOpenFailed': 'Não foi possível abrir a página de autorização',
   'chat.workStatus.mcp.authorizeFailed': 'Falha na autorização',
-  'header.services.tooltip.currentInstance': 'Instância atual: {current} ({toggle})',
+  'header.services.tooltip.currentInstance': 'Máquina atual: {current} ({toggle})',
   'header.workStatusPanel.showOverlay': 'Mostrar status sobre o chat',
   'settings.mcp.page.connection.title': 'Como acessar',
   'settings.mcp.page.connection.description': 'Cole o comando que o inicia ou o link de um servidor hospedado.',
@@ -3876,6 +3968,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.formDock.linkInfo': 'Abra o link e depois continue.',
   'chat.permissionCard.title': 'Permissão necessária',
   'chat.permissionCard.summary.externalDirectory': "Acessar arquivos fora do projeto",
+  'chat.permissionCard.summary.anyFolderOutsideProject': "Qualquer pasta fora do projeto",
   'chat.permissionCard.summary.read': "Ler um arquivo",
   'chat.permissionCard.summary.edit': "Editar arquivos",
   'chat.permissionCard.summary.shell': "Executar um comando",
@@ -3906,6 +3999,10 @@ export const dict: Record<I18nKey, string> = {
   'chat.dispatchedSession.completedUntitled': 'Sessão concluída',
   'chat.dispatchedSession.failedUntitled': 'A sessão falhou',
   'chat.dispatchedSession.cancelledUntitled': 'Sessão interrompida',
+  'chat.dispatchedSession.waiting': 'Sessão aguardando: {title}',
+  'chat.dispatchedSession.waitingUntitled': 'Sessão aguardando',
+  'chat.dispatchedSession.needsDecision': 'A sessão precisa de uma decisão: {title}',
+  'chat.dispatchedSession.needsDecisionUntitled': 'A sessão precisa de uma decisão',
   'chat.dispatchedSession.showAnswer': 'Mostrar resposta',
   'chat.dispatchedSession.hideAnswer': 'Ocultar resposta',
   'chat.dispatchedSession.open': 'Abrir sessão',
@@ -3969,6 +4066,8 @@ export const dict: Record<I18nKey, string> = {
   'multirun.overview.keep.confirmSingle': 'Manter {name}? A outra execução é arquivada e seu worktree removido. O trabalho dela continua recuperável.',
   'multirun.overview.keep.done': '{name} mantido',
   'multirun.overview.keep.failed': 'Não foi possível limpar as outras execuções.',
+  'multirun.overview.keep.inUsePlural': '{name} mantido. {count} worktrees continuam: ainda há chats abertos neles.',
+  'multirun.overview.keep.inUseSingle': '{name} mantido. O worktree de {other} continua: ainda há um chat aberto nele.',
   'multirun.overview.keep.partialPlural': '{name} mantido. {count} execuções não puderam ser limpas e ficaram como estavam.',
   'multirun.overview.keep.partialSingle': '{name} mantido. Uma execução não pôde ser limpa e ficou como estava.',
   'multirun.overview.keep.working': 'Limpando…',
@@ -4061,6 +4160,8 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.editor.useDefaults.hint': 'Cada execução usa, ao começar, o modelo, o nível de raciocínio e o agente padrão de Configurações → Sessões (ou os padrões do projeto).',
   'sessions.scheduledTasks.editor.worktree.label': 'Executar cada execução em um worktree novo',
   'sessions.scheduledTasks.editor.worktree.hint': 'Cada execução ganha seu próprio worktree e branch.',
+  'sessions.scheduledTasks.editor.check.label': 'Executar só se',
+  'sessions.scheduledTasks.editor.check.hint': 'Executa este comando na pasta do projeto antes de cada execução. Se ele não imprimir nada ou sair com código 1, a execução é pulada. Caso contrário, a saída dele é adicionada ao prompt.',
   'sessions.scheduledTasks.editor.worktree.baseBranch.label': 'Branch de origem',
   'sessions.scheduledTasks.editor.worktree.cleanup.label': 'Limpar o worktree após a execução',
   'sessions.scheduledTasks.editor.worktree.cleanup.hint': 'O worktree e seu branch são removidos quando a execução termina.',
@@ -4081,7 +4182,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.trustPaused.action': 'Revisar e confiar',
   'chat.worktreeSetup.running': 'Preparando o worktree: executando os comandos de configuração do projeto…',
   'chat.draft.creatingSession': 'Criando a sessão…',
-  'desktopHostSwitcher.startup.fellBackToLocal': 'A conexão não abriu, então o OpenChamber iniciou no Local. Conecte-a pelo seletor de instâncias quando estiver acessível.',
+  'desktopHostSwitcher.startup.fellBackToLocal': 'A conexão não abriu, então o OpenChamber iniciou no Local. Conecte-a pelo seletor de máquinas quando estiver acessível.',
   'desktopSafeStart.title': 'O OpenChamber travou várias vezes seguidas',
   'desktopSafeStart.description': 'Os painéis foram fechados e as pastas, recolhidas.',
   'chat.chatInput.contextPreview.cancelEdit': 'Cancelar edição',

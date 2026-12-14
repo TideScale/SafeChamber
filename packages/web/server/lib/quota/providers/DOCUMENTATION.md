@@ -30,12 +30,25 @@ result construction; `../credentials` owns managed credential storage.
 
 ## Decisions
 
+### Why Codex picks the alias that carries a token
+
+OpenCode can store Codex credentials under `openai`, `codex` or `chatgpt`. An
+`openai` API key carries only `key`, which the usage endpoint cannot use, so the
+first alias that merely exists would hide a ChatGPT OAuth sign-in stored beside
+it. `codex-credential.ts` takes the first alias with a nonblank `access` or
+`token`, and the server and the VS Code extension both use it. The bearer it
+sends is that entry's first nonblank `access`, else `token`, so a blank
+`access` beside a usable `token` is skipped instead of sent as the credential.
+
 ### Why Codex reads the CLI token fields separately
 
 The CLI's ChatGPT sign-in is usable when `auth.json` contains a nonblank
 `tokens.access_token`. A missing account ID stays null. A signed-out CLI or
 an API-key sign-in without `tokens` provides no fallback login. JWT claims
 provide an optional display email only; decoding them does not verify the token.
+
+The CLI fallback is exclusive to the compact reading. The account reader has
+only the selected stored OAuth token and can never display CLI usage for it.
 
 ### Why Copilot fields remain unknown
 
@@ -133,7 +146,9 @@ positive-balance filter needs only the null check. OpenRouter retains its
 own-property period lookup after converting the JSON field to its property key;
 inherited names remain unsupported. Mistral retains dictionary fallback and
 truthiness checks. DeepInfra interprets a negative Stripe balance as spendable
-funds and a positive balance as money owed, as documented by its account API.
+funds and a positive balance as money owed, as documented by its account API,
+and adds the usage since the most recent invoice (`recent`) before negating,
+because the balance does not include that usage until the invoice is cut.
 
 ### Why coding plan readers keep coercion and gift resets stay optional
 

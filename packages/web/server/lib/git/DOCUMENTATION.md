@@ -15,8 +15,10 @@ This module provides Git repository operations for the web server runtime, inclu
   - `network-operation-plan.js`: strict, immutable plans for push, fetch, pull, clone, and checkout hydration.
   - `network-operation-registry.js`: bounded process-local operation state, execution joining, progress steps, cancellation, and terminal retention.
   - `network-operations.js`: transport resolution, Git process ownership, redaction, deadlines, clone checkout copying, cleanup, and execution.
+  - `managed-transport.ts`: the environment, config resets and SSH key wiring of a managed transfer, shared by planned operations and `remote-credential.ts`.
    - `transport-config.js`: bounded effective Git transport and checkout-hydration configuration hashing for repository authority.
    - `submodule-discovery.js`, `lfs-discovery.js`, and `discovery-endpoint.js`: bounded pure parsers for committed checkout metadata and endpoint resolution.
+   - `lfs-publication-scan.ts`: the pre-push LFS pointer scan, narrowed past its limits only by tips the push endpoint lists (*Managed LFS publication*).
   - `contributor-provenance-storage.js`: strict bounded persistence for contributor-fork worktree identity and push-safety authority.
   - `worktree-creation.js`: worktree creation with the server's authority checks, including the change-request pipeline (resolve, exact account, managed head transfer, contributor remote and provenance). `POST /api/git/worktrees` and the session service (`session.create` with `pullRequest`) both create through it; `registerGitRoutes` returns its `createWorktree` for that.
   - `contributor-remote.js`: the `forkRemoteName` rule shared by change-request source construction and contributor transfer. It preserves the `pr-<owner>` normalization and `pr-head` fallback.
@@ -24,9 +26,21 @@ This module provides Git repository operations for the web server runtime, inclu
    - `ssh-host-alias.js`: reads the server user's SSH configuration with `ssh -G`, passing the remote's explicit user through `-l` so `Match user` evaluates the same destination as Git. It answers whether a remote's host reaches an instance's host name (`sshHostReaches`, `sshRemoteUrlsReaching` for a list of remote addresses) and which host an alias names (`sshHostNameOf`), so a remote written with an alias (`forgejo:owner/repo.git`, `git@gh-work:owner/repo.git`) can be matched to the origin it reaches. Answers are cached for a minute by lowercase host and case-sensitive user; the configuration is only read for hosts that are not already the instance's own. Resolver instances can select an isolated SSH configuration with `configFile`; the server singleton uses the server user's normal configuration.
   - `redaction.js`: bounded Git output and error redaction.
   - `helper-launch.js`: how Git reaches this module's helper scripts through `sh`, telling Electron to run as Node inside the command itself.
+  - `simple-git-loader.js`: the one runtime import of simple-git. It loads simple-git so that its git processes start in the helper process of `../git-process`; import `simpleGit` from here, never from `simple-git`. `execFileAsync` in `reachable-disk.js` and the untracked-file listing start git through the same helper.
   - `repository-credential-runtime.js` and `repository-credential-helper.js`: the credential helper a repository's own `.git/config` names, so `git push` from any shell acts as the identity the repository was given.
 
 ## Invariants
+
+- `ssh-auth-sock.js` asks `gpgconf` for the gpg-agent SSH socket path once per
+  process and then only checks that the path is a socket. A server started
+  without `SSH_AUTH_SOCK`, such as a systemd unit, otherwise started `gpgconf`
+  from the server's own thread before every git command, which on Linux costs
+  as much as starting git there (#7872). A `gpgconf` that timed out is asked
+  again next time. The answer is kept per home, `GNUPGHOME` and `PATH`, the
+  inputs that decide it, so a `PATH` the login shell fills in after startup is
+  asked again. One lookup takes a copy of the environment when it starts and
+  runs every `gpgconf` of it, the launch and the reread after it, with that
+  copy, so a `PATH` that changes meanwhile cannot mix two answers.
 
 - Source TypeScript retains `.js` import specifiers. The Git helper bootstraps
   register the source resolver before loading their runtime modules; emitted
@@ -258,7 +272,7 @@ An identity is one repository's complete answer: signature, provider account (`a
 - `getPathsWithoutChanges(directory, paths)`: Named paths with no uncommitted changes or which Git cannot resolve. Each path is checked literally with `status --porcelain --untracked-files=all` in the supplied directory, including staged, unstaged, deleted and untracked files.
 - `isAncestorOfHead(directory, sha)`: Check whether a commit is reachable from the checked-out `HEAD`.
 - `isPatchEquivalentOfHead(directory, sha)`: Check whether a commit has a patch-equivalent commit reachable from `HEAD`, for terminal PR history after a rebase. It runs a short bounded `git cherry` probe. Missing old objects cannot prove an association.
-- `getDiff(directory, { path, staged, contextLines, previousPath })`: Get diff output for files or entire working tree with full Git blob identities. Untracked symbolic links are represented as link entries without following their targets. `previousPath` names a rename's source; see the pathspec note below.
+- `getDiff(directory, { path, staged, contextLines, previousPath })`: Get diff output for files or entire working tree with full Git blob identities. Untracked symbolic links are represented as link entries without following their targets. `previousPath` names a rename's source; see the pathspec note below. A path with a merge conflict (unmerged index entries) reads, on both the staged and the working side, as its working file, conflict markers included, against `HEAD`: Git's own answer there is a combined `diff --cc` with `@@@` hunks (working side) or the line `* Unmerged path <file>` (staged side), neither a unified patch, and the UI parser reads both as zero hunks, which showed as an empty diff that replaced the file-versions view a moment after it appeared. The whole-tree read without a path keeps Git's output.
 - `getPathDiff(directory, { path, staged, contextLines, previousPath })`: `getDiff` for one path, returning `{ diff, submodule }`. `submodule` is `null` for ordinary paths. For a gitlink it is `{ headCommit, indexCommit, worktreeCommit, hasTrackedChanges, hasUntrackedFiles, hasConflict }`, because a submodule that only gained untracked files shows as modified in status while its patch is empty. `worktreeCommit` is `null` when the submodule is not checked out. An unmerged gitlink has no single index commit, so it reports `hasConflict: true` with `indexCommit: null`. Exposed as `GET /api/git/diff`.
 - `getPathDiffs(directory, { paths, staged, contextLines, concurrency })`: `getPathDiff` for many paths of one side, resolving the repository once and running a bounded number of reads at a time. Returns one entry per input path in order, `{ path, diff, submodule }` or `{ path, error, code }` with `code` one of the path error codes below or `null`; one failed path never fails the others. Exposed as `POST /api/git/diffs` (body `{ paths, staged, context }`, at most 1000 paths per request), which the Changes find bar uses to read a working-tree changeset in one request.
 - Paths come from an earlier status listing and can stop resolving. Per-path operations reject with `error.code`: `path_not_found` when the path is absent from the working tree, index, and HEAD (for example, a file removed after the listing), `nested_repository` when the path is a directory holding its own `.git` that is not a submodule (status lists it as `dir/`), and `untracked_directory` when the path is a directory status kept as one `dir/` entry because it holds more untracked files than the expansion bound. Staging and committing take such a `dir/` entry as it is (`git add -- dir/`; a commit selection expands it to the status files under it), so Stage all and Commit work on a directory the listing never expanded, unless it holds another repository (`nested_repository`, which `git add` would take as a gitlink); diff reads still reject it. `GET /api/git/diff` and `GET /api/git/file-diff` answer these with 404, 422 and 422 and a `{ error, code }` body instead of 500. Entry existence is read from `ls-files --stage` and `ls-tree` modes, not `cat-file -e`: a gitlink's commit is not in the parent's object store, and simple-git reports that silent exit 1 as success.
@@ -275,14 +289,19 @@ An identity is one repository's complete answer: signature, provider account (`a
 - `listUntrackedPaths(directory)`: List individual untracked file paths honoring ignore rules. Much cheaper than `getStatus` when that is all a caller needs. Deliberately not `--directory`: collapsed directory entries end in a slash and are rejected by the per-file diff helpers, so a caller would silently lose every file inside a new directory.
 - `getUntrackedDiffs(directory, filePaths, { concurrency, contextLines })`: Diffs for untracked files against an empty tree. Resolves the repository context once instead of per file (`getDiff` re-resolves every call, costing an extra `rev-parse` each time) and bounds how many diff processes run at once. Returns one entry per input path in order; unreadable paths yield `''` rather than failing the batch.
 - `collectDiffs(directory, files)`: Collect diff output for multiple files.
-- `revertFile(directory, filePath, options)`: Revert a file. Default scope `all` discards staged and working-tree changes; scope `working` discards only unstaged/working-tree changes.
+- `revertFile(directory, filePath, options)`: Revert a file. Default scope `all` discards staged and working-tree changes; scope `working` discards only unstaged/working-tree changes. Scope `unstaged` reads the live index for that path under the index mutation queue: a still-unmerged path is reverted as `all`, any other as `working`, and an unreadable index fails before anything is written. The mobile Changes row sends it because its cached status can predate a staged conflict resolution.
 - `stageFile(directory, filePath)`: Add one file path to the index.
 - `unstageFile(directory, filePath)`: Remove one file path from the index while preserving working-tree content.
-- `applyHunk(directory, filePath, options)`: Apply a single-hunk patch via `git apply`. `options.action` is `stage` (`git apply --cached`), `unstage` (`git apply --cached --reverse`), or `discard` (`git apply --reverse` in the working tree). Inside the index mutation queue, the server verifies that the complete patch exactly matches one current three-context-line hunk for that file and scope, then runs `--check` before applying. Applicability alone cannot prove an unstaged change: old staged or committed hunks can reverse cleanly too. Stale, historical and multi-file patches fail with a refresh error. Temporary patch files are removed on success and failure; hunk content retains CRLF bytes.
+- Revert, stage, unstage and `commit` name every path to Git as `:(literal)<path>`, so Git matches each name exactly, including names with `[`, `*`, `?`, `\` or a leading `:`. Turning a requested path into a repository path (`resolveGitFileContext`) treats `\` as a separator only on Windows; on other systems it is a character of the name, so `dir\file.ts` never resolves to `dir/file.ts`. `buildGitEnv` drops an inherited `GIT_LITERAL_PATHSPECS`: in that mode Git reads the `:(literal)` prefix as part of the name, and stage and revert would match nothing.
+- `applyHunk(directory, filePath, options)`: Apply a single-hunk patch via `git apply`. `options.action` is `stage` (`git apply --cached`), `unstage` (`git apply --cached --reverse`), or `discard` (`git apply --reverse` in the working tree). Inside the index mutation queue, the server verifies that the complete patch exactly matches one current three-context-line hunk for that file and scope, then runs `--check` before applying. Applicability alone cannot prove an unstaged change: old staged or committed hunks can reverse cleanly too. Stale, historical and multi-file patches fail with a refresh error. Temporary patch files are removed on success and failure; hunk content retains CRLF bytes. A path with a merge conflict is refused before any check: its patch is the conflict view against `HEAD`, not an index-relative change, so staging, unstaging or discarding a hunk of it would act on the wrong base. The diff view hides hunk actions on conflicted files.
 
 #### Why non-repository diffs fail explicitly
 
 A stale status row can outlive its repository. Returning empty contents would replace a real comparison with an apparently successful empty diff and poison the client cache. A quiet 409 preserves the distinction and lets the existing error views explain why the comparison is unavailable.
+
+#### Why per-file actions mark each path `:(literal)` and not `--literal-pathspecs`
+
+`git --literal-pathspecs` sets `GIT_LITERAL_PATHSPECS=1` for everything the command runs, hooks included. A pre-commit hook that picks its files with a pattern, such as `git diff --cached --name-only -- '*.ts'`, then matches nothing and passes without checking anything. The `:(literal)` prefix applies to the one path it marks. simple-git's `commit` also builds its own arguments, so a global flag cannot go before the subcommand there.
 
 ### Branch Operations
 - `getBranchBase(directory, branch)`: The branch's recorded parent, `branch.<name>.gh-merge-base` (the key `gh pr create` also reads as its default base), while it still names a ref; else a named creation source from the reflog. `createWorktree` records the parent when a new branch starts from another branch, and `rebase` records the branch it lands on (a local or remote-tracking branch; a commit, the branch's own remote copy or a detached HEAD leave the record alone), so a stacked branch keeps its lower layer as its base through a rebase. A rebase made outside OpenChamber (a terminal restack, `rebase --onto`) leaves the record behind, so when the branch's latest rebase landed on a commit the parent never pointed at, the one branch at that commit answers instead (see *Why the latest rebase outranks the record*). Otherwise either answer moves up to a nearer stack layer when one exists (see *Why a stale parent moves up to the nearest stack layer*). After a rebase onto a commit no branch names, the creation source is no longer a current parent record, so return `null` and let the user choose a base. A source that is the branch's own remote copy (`git switch feat` records `Created from refs/remotes/origin/feat`) is not a parent either and also returns `null`. Explicit per-runtime, directory, and branch choices in the shared UI outrank detection.
@@ -291,10 +310,11 @@ A stale status row can outlive its repository. Returning empty contents would re
 - Commit integration is local-only: it may fast-forward to an existing local upstream ref, but never fetches implicitly. Refresh remote-tracking refs through an explicit planned Fetch operation before integration when current remote state is required.
 - Commit integration cherry-picks in a detached temporary worktree and moves the target branch once, at the end, only if it is still at the commit the integration started from. It never claims a branch, resets a checkout, or removes a worktree it did not create. A conflict, or a publish that is refused while continuing, keeps the temporary worktree: the resolved commits exist only there until `continueIntegrate` publishes them or `abortIntegrate` drops them. `isIntegrateInProgress` therefore stays true after a pick is committed.
 - Ordinary worktree validation and creation from a remote branch that has no local remote-tracking ref fetch that single branch first (`git fetch <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>`), because the branch list offers never-fetched remote branches. A failed fetch reports `Remote branch not found`. Upstream setup is local-only. Contributor worktrees retain their dedicated managed transfer and checkout-hydration operations and never take this fetch.
+- A satellite's default worktree carries a server-only resolved commit because its own fetch already verified the source. Worktree validation checks that commit locally, and creation uses it without another source fetch or a local-branch fallback. The tracking ref remains available for branch parent and upstream metadata.
 - `getUnpushedBranchCounts(directory, branchNames)`: Count commits ahead of each locally known upstream for up to five supplied local branches. This reads local refs only and omits branches without an upstream.
 - `createBranch(directory, branchName, options)`: Create and checkout a new branch.
-- `checkoutBranch(directory, branchName)`: Checkout an existing branch. A remote-tracking name (`origin/main`, or the `remotes/`-prefixed form) resolves to the local branch of that name, created with `--track` when it does not exist yet, because the branch selector offers remote branches as places to work rather than commits to inspect — a literal checkout of the remote ref would detach HEAD. A local branch whose own name looks like a remote ref wins over that resolution, and anything unresolvable is checked out as requested. The returned `branch` is the branch that was actually checked out, which callers should report instead of the requested name.
-- `deleteBranch(directory, branch, options)`: Delete a branch (supports force flag). Scheduled cleanup uses `ifExists: true` so recovery after a completed branch deletion succeeds; only a confirmed missing ref is ignored, while operational Git failures still throw.
+- `checkoutBranch(directory, branchName)`: Checkout an existing branch. A remote-tracking name (`origin/main`, or the `remotes/`-prefixed form) resolves to the local branch of that name, created with `--track` when it does not exist yet, because the branch selector offers remote branches as places to work rather than commits to inspect — a literal checkout of the remote ref would detach HEAD. A local branch whose own name looks like a remote ref wins over that resolution. Any other name goes to git as a ref only (`git checkout <name> --`): git still creates a tracking branch for a name that only one remote has, and fails with `invalid reference` when nothing matches. Without the `--`, git reads such a name as a path and restores that file or folder from the index, discarding its unstaged edits while the checkout reports success. A name starting with `-` is rejected before git runs: git never names a branch that way, and `--` would become the separator and turn the next `--` into a path. The returned `branch` is the branch that was actually checked out, which callers should report instead of the requested name.
+- `deleteBranch(directory, branch, options)`: Delete a branch (supports force flag). The name must be a literal local branch: a leading `-` is refused outright (`refs/heads/-D` is a valid ref, but the bare `-D` is an option to `git branch`), and the rest must pass `git check-ref-format refs/heads/<name>`. `--branch` is not used because it expands checkout shorthand such as `@{-1}` into another branch's name. A refused name throws `statusCode: 400` before any branch command runs and `DELETE /api/git/branches` answers it as 400; a check that could not run (a timeout or a failed launch) stays a server error. Scheduled cleanup uses `ifExists: true` so recovery after a completed branch deletion succeeds; only a confirmed missing ref is ignored, while operational Git failures still throw.
 - `renameBranch(directory, oldName, newName)`: Rename a branch and preserve upstream tracking.
 - `getRemotes(directory)`: Get list of configured remotes.
 
@@ -308,7 +328,7 @@ Whether publishing worked is read from the branch tip, because a failing post-me
 
 `integrate-checkouts.ts` writes `openchamber-integrate` into the checkout's Git administration folder, and `getWorktrees` (and the VS Code listing) reports such a checkout with `integrateCheckout: true`. A match on the name or location would also hide a worktree the user made there. A list of paths in the data folder would outlive the checkout and hide a later worktree at the same path; Git deletes the file together with the checkout. The path counts as marked while the checkout is being created, so no listing sees it bare. Callers that resolve a path to its checkout (file access, session naming) need the row, so it is flagged and clients leave it out.
 
-The file is also the conflict itself: everything Continue and Abort need, so any client restores it (`POST /api/git/integrate/conflicts`) and the browser keeps nothing. A row is hidden exactly when that list offers its conflict. A record that does not parse, a missing checkout or repository folder, or a run that died before its first conflict leaves the row visible, because nothing else in the app could remove the checkout then. A disk that does not answer is none of those: the row stays hidden, the list offers the conflict with the reason as its message, Continue and Abort refuse, and the file stays. A list that could not be read fails instead of answering empty, and the next status read that finds everything reachable announces a worktree change so clients read it again. A running pick counts while its process lives, for at most ten minutes. When Git refuses to remove the checkout, the file goes and the row appears.
+The file is also the conflict itself: everything Continue and Abort need, so any client restores it (`POST /api/git/integrate/conflicts`) and the browser keeps nothing. Every integrate request also names its folder in `?directory=` (the repository root, or the folder the list is for): the hub's dispatcher routes by the query, not the body, so without it a machine's or a space's folder would run git on the hub. A row is hidden exactly when that list offers its conflict. A record that does not parse, a missing checkout or repository folder, or a run that died before its first conflict leaves the row visible, because nothing else in the app could remove the checkout then. A disk that does not answer is none of those: the row stays hidden, the list offers the conflict with the reason as its message, Continue and Abort refuse, and the file stays. A list that could not be read fails instead of answering empty, and the next status read that finds everything reachable announces a worktree change so clients read it again. A running pick counts while its process lives, for at most ten minutes. When Git refuses to remove the checkout, the file goes and the row appears.
 
 #### Why Continue and Abort trust the record and not the client
 
@@ -334,9 +354,9 @@ A restack that does not stack upwards (a branch made on a feature branch and mov
 
 ### Worktree Operations
 - `resolveWorktreeTopLevel(directory)`: `{ root, prefix }` from one `git rev-parse --show-toplevel --show-prefix`: the checkout root and where `directory` sits inside it (`''` at the root, `ai` for `<root>/ai`). When git fails the answer is `{ root: directory }` without `prefix`, so a failed read is never taken for "at the repository root"; `GET /api/git/toplevel` passes that through and callers of `prefix` treat its absence as unknown.
-- `getWorktrees(directory)`: List all git worktrees for a repository. A directory outside any repository (or one that does not exist) is an authoritative empty list; any other git failure throws so callers keep their last known topology instead of clearing it. `GET /api/git/worktrees` answers such a failure with 500. A bare repository has no `--show-toplevel` answer, so the listing runs from the directory itself; the bare entry git lists for the repository's own directory is not a checkout and is left out of the result.
+- `getWorktrees(directory)`: List all git worktrees for a repository. A C-locale probe with Git tracing off distinguishes "not a repository" from an unreadable repository. A directory outside any repository (or one that does not exist) is an authoritative empty list; any other git failure throws so callers keep their last known topology instead of clearing it. `GET /api/git/worktrees` answers such a failure with 500. A bare repository has no `--show-toplevel` answer, so the listing runs from the directory itself; the bare entry git lists for the repository's own directory is not a checkout and is left out of the result.
 - Task titles: a worktree's task title is its branch's description (`branch.<name>.description`, the first line, at most 120 characters), so every client reads it, `git branch -m` carries it and deleting the branch drops it. `getWorktrees` returns it as `title` from one `git config --get-regexp` read; a failed read lists the worktrees without titles. `setWorktreeTaskTitle(directory, { title, by })` writes it: `by: 'user'` always (an empty title clears it) and forgets the agent's copy; `by: 'agent'` only while the description is empty or still the one the agent set (`branch.<name>.openchamberAgentTitle`), otherwise it answers `applied: false` with the user's title. An agent title copied from a session's own title goes through `setLinkedTaskTitle` (`task-title-session.ts`), which also records that session and the copied title in `branch.<name>.openchamberTitleSession`. When OpenCode reports that session renamed, `followRenamedSession` reads the session's current title and directory and `followSessionTaskTitle` gives the task that title, while the description still equals the copied title and the title is still the agent's. Any other write (`work.name`, a seed from an issue or pull request, the user's rename) changes the description, so the link ends without being cleared. Renames are applied one at a time, in the order they arrive. A detached worktree has no branch and is refused with 409. A worktree made for a pull request or an issue starts with that item's title: `POST /api/git/worktrees` takes it as `taskTitle` and, once the worktree exists, `seedBranchTaskTitle` writes it as the agent's (so the agent may replace it with a short name, and a user's title is never overwritten). A branch whose name OpenChamber generated (Quick worktree's `agile-chipmunk`; the client sends it as `generatedBranchName`) is recorded with `markGeneratedBranchName` (`branch.<name>.openchamberGeneratedName` holds that very name, so a rename, which carries the record along, ends it). The dialog's branch for an issue, discussion or tracker item is generated too (`issue-180-merry-salamander`); the client sends the item part as `generatedBranchPrefix`, recorded in `branch.<name>.openchamberGeneratedPrefix`, and the rename keeps its item key, the way trackers name an issue's branch: the key goes in front of the last path segment of the agent's name (`fix/docs-catalog` → `fix/180-docs-catalog`, Linear's `issue-ENG-12-` → `fix/eng-12-docs-catalog`; a discussion keeps `discussion-12-` whole), and a name that already carries the key stays as it is. The issue number survives, and so does the repository's naming the agent followed. These records are written while a worktree made with `returnAfterDirectoryCreated` is still being set up by git in the background, which locks `.git/config` for its own writes; `writeGitConfigValue` therefore tries a write that hits that lock again for about a second and a half before giving up, else the record was silently lost and the branch never counted as generated. `readRenameableGeneratedBranch` returns the worktree's branch only while that record matches and the branch was never pushed (no upstream, no remote branch of that name): then the session context asks the agent to rename it after the task (`../session-knowledge`), which `work.name` does through `renameGeneratedWorktreeBranch`: it renames only such a branch, to a name `git check-ref-format --branch` accepts and no other branch holds, and answers null for any other branch. A write publishes a topology change so clients list again. `PUT /api/git/worktrees/title` is the user's rename, and the sidebar's Quick worktree move also seeds the agent title with it (`by: 'agent'`, `session`); it calls `setLinkedTaskTitle`.
-- Pinned worktrees: the user pins a worktree's task to the top of the sidebar, kept beside its title in the branch's config (`branch.<name>.openchamberPinned`, the time it was pinned), for the same reasons. `getWorktrees` returns it as `pinnedAt` from one more `git config --get-regexp` read; a failed read pins nothing. A pin filed in one of the user's pin lists stores the list's id after the time (`<at> <list>`) and is returned as `pinList`; a build that knows no lists reads that value as no pin, so the worktree stays in its project there. `setWorktreePinned(directory, pinned, list)` (`PUT /api/git/worktrees/pin`, body `{ pinned, list? }`) writes or clears it and publishes the topology change; pinning a pinned worktree, or moving it to another list, keeps the first time. A detached worktree is refused with 409.
+- Pinned worktrees: the user pins a worktree's task to the top of the sidebar, kept beside its title in the branch's config (`branch.<name>.openchamberPinned`, the time it was pinned), for the same reasons. `getWorktrees` returns it as `pinnedAt` from one more `git config --get-regexp` read. That read and the title read take Git's exit 1 (no matching key) as none; any other failure fails the listing, so clients keep their last topology instead of dropping every pinned worktree from its list until the next read. A rebase or bisect leaves the worktree on a detached HEAD, which `git worktree list` shows without a branch; for such a row the branch comes from the worktree's own `rebase-merge/head-name`, `rebase-apply/head-name` or `BISECT_START`, and is used only for the title and pin lookups (`branch` stays empty, as Git reports it). `setWorktreePinned` falls back to the same branch, so a pin can be removed mid-rebase. A pin filed in one of the user's pin lists stores the list's id after the time (`<at> <list>`) and is returned as `pinList`; a build that knows no lists reads that value as no pin, so the worktree stays in its project there. `setWorktreePinned(directory, pinned, list)` (`PUT /api/git/worktrees/pin`, body `{ pinned, list? }`) writes or clears it and publishes the topology change; pinning a pinned worktree, or moving it to another list, keeps the first time. A detached worktree is refused with 409.
 - `worktree-registry.ts` runs every `git worktree list` and `add` of the server and the VS Code host; nothing else may start them, and nothing runs `git worktree prune` (a project's own create command is the user's). See *Why the worktree list can come from Git's own records*.
 - `observeWorktreeTopology(directory)`: Compare the repository's registered linked-worktree set with the last one seen for it and notify `subscribeWorktreeTopologyChanges` listeners when it changed. The set is fingerprinted from the `worktrees` directory under the common Git directory (mtime, entry names and each entry's HEAD, so renaming a checked-out branch from a terminal counts as a change), so the check is a stat and a readdir; the common directory is resolved with `git rev-parse --git-common-dir` once per requested directory and cached. The first observation only records a baseline. Never throws.
 - `subscribeWorktreeTopologyChanges(listener)`: Listener receives `{ directories, at }`, where `directories` are every directory of that repository the server has observed, so clients can map them onto registered projects. Returns an unsubscribe function.
@@ -346,11 +366,11 @@ A restack that does not stack upwards (a branch made on a feature branch and mov
 - A failed worktree bootstrap keeps the cause it knows: a stale source control binding, repository or configuration, a changed remote, a timeout, a cancellation. A hydration operation that ends without a result hands its error code to the bootstrap (`runHydrationOperation`), so a plan that went stale reads as `STALE_CONFIG`. `UNKNOWN` means Git failed with a message that stays in the server log, because Git's own text can carry private paths and never enters the bootstrap record. `OUTCOME_UNKNOWN` is only for a bootstrap whose end nobody saw (a restart mid-setup, an unreadable or unwritable record), the one case where completion is truly unknown.
 - Every new branch (`mode: 'new'`) records the branch it starts from as its parent in `branch.<name>.gh-merge-base`: a local or remote-tracking `startRef`, or, without one, the branch the primary checkout has checked out. Every creation path (the New worktree dialog, the agent tool's `session.create` and `session.moveToWorktree`, multi-run, extensions, scheduled tasks) goes through `createWorktree`, so this record is the one place the base is kept; the UI's in-memory `createdFromBranch` only fills in where a runtime cannot read it. A start at a commit or tag records nothing. A write that fails leaves the reflog to answer and never fails the creation; deleting the branch removes the key with the rest of its config.
 - `createWorktree(directory, input)`: Create a new worktree (supports 'new' and 'existing' modes, upstream setup). Population never runs repository hooks or executable content filters. Contributor-fork worktrees also skip stored project setup and request setup commands during creation; they remain Git-ready and require a later exact-checkout digest-bound trust operation before executable checkout content may run. A trusted hook runs only from an operation-private mode-`0700` directory as a verified mode-`0500` content snapshot. The executor never reopens the repository hook pathname after approval, preserves `GIT_DIR`, `GIT_WORK_TREE`, arguments, and working directory in the trust digest, and removes the snapshot under a fresh bounded cleanup deadline even after cancellation.
-- `createWorktree(directory, input)`: Create a new worktree (supports 'new' and 'existing' modes, upstream setup). When the current tracked branch has no unpublished commits, the UI supplies its remote-tracking ref and this operation fetches that branch once before creating the worktree. A failed fetch falls back to the local branch and reports `sourceFetchFailed`; other remote start refs still require an existing local ref when their fetch fails. After populating the worktree, the repository's `post-checkout` hook runs once with git's standard arguments (null ref as previous HEAD, the checked-out HEAD, and flag `1`) from the worktree directory, mirroring `git worktree add` without `--no-checkout`; a missing or non-executable hook is skipped and a failing hook is logged as a warning, never failing worktree creation or the session bootstrap.
-- `removeWorktree(directory, input)`: Remove a worktree (optionally delete local branch). The local branch is kept, and the removal still succeeds, when another checkout holds it or a remote's `refs/remotes/<remote>/HEAD` names it as the default branch; the delete dialogs (`canDeleteWorktreeBranch`, `packages/ui/src/lib/worktrees/worktreeStatus.ts`) do not offer the branch toggles for such a branch. `--force` discards uncommitted work, so callers that must keep it snapshot first. A directory that is not a registered worktree is deleted only when it sits inside the data-dir worktree root (`<opencode data>/worktree/<projectID>`), never inside a configured `worktree.directory`, which can be shared with other projects (`".."`); inside a configured folder only a registered worktree that git failed to delete is removed; the VS Code runtime (`packages/vscode/src/gitService.ts`) applies the same guard. A registered linked worktree is released through the caller-injected `input.disposeInstance` hook after the match is confirmed and before `git worktree remove`, while the directory path still resolves; disposal is best-effort, so a failing hook is logged as a warning and never fails the removal. `DELETE /api/git/worktrees` builds that hook from the OpenCode URL/auth helpers injected into `registerGitRoutes`. The hook evicts the worktree root and every running location inside it from `GET /api/debug/location`, because a project opened on a folder of its repository runs its sessions in `<worktree>/ai`, a location of its own; when the list cannot be read it still evicts the root and rethrows the list error. The VS Code bridge does the same. The primary workspace and the orphan fallback never dispose, because neither is a registered linked worktree. From the release until the removal settles the worktree counts as being removed (see *Worktree removal and the folder's OpenCode location*), and a busy failure releases the instance again before the next attempt. A failed `git worktree remove` (run with `-c core.longpaths=true`) that got as far as deleting is followed by a registration check: git drops the registration once it starts deleting, whatever stops it then, a busy folder or a path too long for git even with long paths on (#5734). A worktree git no longer registers is finished as an orphan through `fs.rm`, which handles paths past git's limit; only a still-registered worktree with a busy failure is retried. A refusal before any deletion (a locked worktree) exits 128, as every git `die` does, and is reported as it is without the check: a registration that vanished meanwhile for another reason must not get the untouched folder deleted.
+- `createWorktree(directory, input)`: Create a new worktree (supports 'new' and 'existing' modes, upstream setup). When the current tracked branch has no unpublished commits, the UI supplies its remote-tracking ref and this operation fetches that branch once before creating the worktree. The fetch stops after 30 seconds and counts as failed, because an SSH agent or credential helper that asks in a dialog holds Git until someone answers it, and creation would wait with it (#7926). A failed fetch falls back to the local branch and reports `sourceFetchFailed`; other remote start refs still require an existing local ref when their fetch fails. After populating the worktree, the repository's `post-checkout` hook runs once with git's standard arguments (null ref as previous HEAD, the checked-out HEAD, and flag `1`) from the worktree directory, mirroring `git worktree add` without `--no-checkout`; a missing or non-executable hook is skipped and a failing hook is logged as a warning, never failing worktree creation or the session bootstrap.
+- `removeWorktree(directory, input)`: Remove a worktree (optionally delete local branch). The branch deleted is the one the worktree has checked out, unless `input.createdBranch` names one: then only that branch is deleted, so a rollback that made a branch leaves alone a different branch a setup command checked out in the worktree. The local branch is kept, and the removal still succeeds, when another checkout holds it or a remote's `refs/remotes/<remote>/HEAD` names it as the default branch; the delete dialogs (`canDeleteWorktreeBranch`, `packages/ui/src/lib/worktrees/worktreeStatus.ts`) do not offer the branch toggles for such a branch. `--force` discards uncommitted work, so callers that must keep it snapshot first. A directory that is not a registered worktree is deleted only when it sits inside the data-dir worktree root (`<opencode data>/worktree/<projectID>`), never inside a configured `worktree.directory`, which can be shared with other projects (`".."`); inside a configured folder only a registered worktree that git failed to delete is removed; the VS Code runtime (`packages/vscode/src/gitService.ts`) applies the same guard. A registered linked worktree is released through the caller-injected `input.disposeInstance` hook after the match is confirmed and before `git worktree remove`, while the directory path still resolves; disposal is best-effort, so a failing hook is logged as a warning and never fails the removal. `DELETE /api/git/worktrees` builds that hook from the OpenCode URL/auth helpers injected into `registerGitRoutes`. The hook evicts the worktree root and every running location inside it from `GET /api/debug/location`, because a project opened on a folder of its repository runs its sessions in `<worktree>/ai`, a location of its own; when the list cannot be read it still evicts the root and rethrows the list error. The VS Code bridge does the same. The primary workspace and the orphan fallback never dispose, because neither is a registered linked worktree. From the release until the removal settles the worktree counts as being removed (see *Worktree removal and the folder's OpenCode location*), and a busy failure releases the instance again before the next attempt. A failed `git worktree remove` (run with `-c core.longpaths=true`) that got as far as deleting is followed by a registration check: git drops the registration once it starts deleting, whatever stops it then, a busy folder or a path too long for git even with long paths on (#5734). A worktree git no longer registers is finished as an orphan through `fs.rm`, which handles paths past git's limit; only a still-registered worktree with a busy failure is retried. A refusal before any deletion (a locked worktree) exits 128, as every git `die` does, and is reported as it is without the check: a registration that vanished meanwhile for another reason must not get the untouched folder deleted.
 - `waitForWorktreeRemoval(directory)`: resolves once no removal of a worktree holding `directory` is in progress, at once when none is. The OpenCode proxy awaits it before forwarding a directory-scoped request.
-- `snapshotWorktree(directory, { ref })` (`POST /api/git/worktrees/snapshot`): Record the worktree's complete state (HEAD plus staged, unstaged and untracked-but-not-ignored files) as a commit whose parent is HEAD, stored at `ref`. Only `refs/openchamber/runs/<group>/<session>` refs are accepted, so snapshots never appear as branches or tags. A throwaway index (`GIT_INDEX_FILE`) keeps the real index, HEAD, branch and files untouched; the commit uses a fixed OpenChamber identity. Returns `{ ref, commit, head }`. Used by multi-run Keep and code fusion (`packages/ui/src/lib/multirun/DOCUMENTATION.md`); VS Code implements it in the bridge git runtime.
-- `isLinkedWorktree(directory)`: Check if directory is a linked worktree (not primary).
+- `snapshotWorktree(directory, { ref })` (`POST /api/git/worktrees/snapshot`): Record the worktree's complete state (HEAD plus staged, unstaged and untracked-but-not-ignored files) as a commit whose parent is HEAD, stored at `ref`. Only `refs/openchamber/runs/<group>/<session>` refs are accepted, so snapshots never appear as branches or tags. A throwaway index (`GIT_INDEX_FILE`) keeps the real index, HEAD, branch and files untouched; the commit uses a fixed OpenChamber identity. Returns `{ ref, commit, head }`. Used by code fusion and by multi-run Keep in runtimes without worktree archives (`packages/ui/src/lib/multirun/DOCUMENTATION.md`); VS Code implements it in the bridge git runtime.
+- `isLinkedWorktree(directory)`: Whether `directory` is in a linked worktree rather than the main checkout, at any depth. `worktree-type.ts` holds the Git calls and how their answers are read, for this and for the VS Code host's `isLinkedWorktree` in `packages/vscode/src/gitService.ts`. Two calls, `rev-parse --path-format=absolute --git-dir` and the same with `--git-common-dir`, give the checkout's two Git directories, one path per call so a path holding a newline stays whole; they differ only in a linked worktree. Without the flag, a folder below the checkout's top gets the Git directory as an absolute path and the common directory relative to the folder (`../../.git`). Git before 2.31 does not know the flag: it prints the flag back as a line of its own, then the path in that default form. The reader drops that line and resolves a relative path against the folder's real path, because Git counts from its physical working directory, so a folder of the main checkout reached through a symlink answers `false` on old Git too. A folder that is missing or that Git cannot read answers `false`.
 
 ### Worktree create command
 
@@ -378,8 +398,12 @@ reaches `createWorktree` as `input.createCommand` and replaces
 - Contributor-fork worktrees never use it: their population must run no
   repository hooks or content filters, which a command cannot promise.
 - The worktree's admin folder (`<common dir>/worktrees/<id>`) gets an
-  `openchamber-created-by-command` mark. `removeWorktree` passes git's second
-  `--force` for a locked worktree only when it carries the mark. The mark holds
+  `openchamber-created-by-command` mark. If the command left a Git lock,
+  a hard link records that specific lock. Removal lifts only the matching lock
+  and restores it if Git refuses. A replacement lock, or a lock from an older
+  installation whose ownership cannot be verified, stays in place. The checked
+  machine route requires a registered worktree and preserves uncommitted files
+  unless the caller explicitly confirms discarding them. The mark holds
   the path the command was given when the tool left a symlink there; removal
   deletes that symlink while it still names the removed worktree, so the name
   is free for the next worktree.
@@ -389,8 +413,10 @@ reaches `createWorktree` as `input.createCommand` and replaces
 `returnAfterDirectoryCreated` makes the folder before git runs, so the client
 can open the session at once. A command needs the path free, and a tool may put
 the checkout elsewhere, so the path is not known until it finishes. With a
-create command the request waits and answers with the real path; the VS Code
-webview sends that request without the bridge's 30 second timeout.
+create command the request waits and answers with the real path. The VS Code
+webview sends every create request without the bridge's 30 second timeout: the
+source-branch fetch alone may take 30 seconds before git starts, and the host
+bounds both the fetch and the command itself.
 
 #### Why the lock is overridden only for marked worktrees
 
@@ -589,9 +615,18 @@ are outside this guarantee.
 An archived worktree is gone from disk but restorable. `archiveWorktree` records
 the checkout under `refs/openchamber/archive/<id>`: a snapshot commit of every
 change git does not ignore (the run snapshot's throwaway index, so the real
-index is untouched), whose parent is the commit the branch stood on and whose
+index is untouched), whose first parent is the commit the branch stood on and whose
 message is `OpenChamber worktree archive` followed by a JSON record (old path,
-branch, task title, time, the session ids the client archived with it). It
+branch, task title, time, the session ids the client archived with it). When
+the worktree's index differs from that commit, a second parent holds the
+index's tree, written from a copy of the index file, and the files are recorded
+over the paths of both trees, so a file staged despite `.gitignore`, and one a
+staged removal left on disk, are kept. A worktree in the middle of a conflict
+has an index git cannot write as a tree, and the archive fails before anything
+is removed: archived without its staged side, the version only the index held
+would be gone. A submodule in that state fails the archive the same way, with
+`WORKTREE_ARCHIVE_SUBMODULE`. A worktree with no index file is read as git reads it, as an empty index, so
+every file of the commit is recorded as a staged deletion. It
 first waits for the checkout's background population, since a snapshot taken
 before the files land records them as deleted, and refuses a checkout whose
 files never all landed. A checkout that failed only while fetching submodules
@@ -614,21 +649,83 @@ drops its registration, and restoring it brings back the branch. A folder that
 lost only its `.git` file is prunable too, but its files are still there, so
 that archive fails and leaves no ref.
 
+The snapshot holds a submodule only as the commit id of its gitlink, and the
+submodule's own repository goes with the checkout (inside its folder, or under
+`.git/worktrees/<name>/modules`). So before writing the ref, the archive copies
+the work of every submodule it would lose into a bare repository of its own,
+`<git common dir>/openchamber/archive/<id>`: for each submodule repository in
+the worktree, nested ones included, and each repository git records as a gitlink
+(an embedded clone `git add` picked up), a snapshot commit of its uncommitted
+files (taken the same way, on top of its HEAD, with a staged parent when its
+index differs), its HEAD, every local branch,
+every tag and every stash entry. The snapshot's JSON record lists them under
+`submodules` (path, HEAD, checked-out branch, snapshot, branches with their
+upstream, tags, stash entries, remote URLs), parents before their nested ones; the
+listing does not return that key. A submodule that is clean, sits at the commit
+the branch records and has no commit its remote-tracking refs lack, with no
+saved nested one, is left out, because the next checkout fetches it again; a
+submodule that was never initialized has nothing to lose. When the work of a
+submodule cannot be copied completely, for example another ref (`git notes`,
+a tool's own refs) keeps a commit no remote has, or git fails reading it, the
+archive fails with `WORKTREE_ARCHIVE_SUBMODULE` naming the submodule and the
+ref, and deletes nothing: no ref, no copy, the worktree untouched. Files git
+ignores inside a submodule are not kept, as in the worktree itself; refs other
+than branches, tags and the stash whose commits a remote or a kept ref has are
+not kept either.
+
 `listWorktreeArchives` reads the refs (`GET /api/git/worktrees/archives`).
 `restoreWorktreeArchive` runs in a new checkout of the archive's branch (or of
 its head commit, when the branch is gone) that the client created through the
 normal worktree creation, so setup commands run. It first waits for that
 checkout's background population (`waitForActiveWorktreeBootstrap`) and refuses
-a failed one: changes applied while git still fills the folder raced the
-checkout. It then `cherry-pick --no-commit`s the snapshot, which applies it on
+a failed one with `WORKTREE_ARCHIVE_NOT_APPLIED`: changes applied while git
+still fills the folder raced the checkout. It then `cherry-pick --no-commit`s the snapshot, which applies it on
 top of whatever the branch gained since, and unstages it, and deletes the ref.
-A conflict leaves git's conflict state, which holds both sides, and deletes
-the ref too: kept, the archive would still claim sessions that are back at
-work. When git refuses to apply anything (files the setup commands wrote would
-be overwritten), the ref stays and the call fails with
+A snapshot with a second parent goes through `git stash apply --index`
+instead, which applies the staged side to the index and the rest to the files,
+so the worktree comes back staged as it was. When git cannot apply the staged
+side over the branch's newer commits, or applying it ends in a conflict (which
+drops the staged side, so the checkout is reset to the branch first), the paths the staged side changes are compared with the snapshot:
+when every staged path has the snapshot's entry or is staged as deleted, the
+snapshot is cherry-picked against its first parent and unstaged like the
+others, as with `git stash apply` without `--index`. A file whose removal was
+staged with `git rm --cached` therefore comes back on disk, and only its
+removal is no longer staged. Otherwise, as for a change staged and then put
+back on disk or edited again, the call fails with `WORKTREE_ARCHIVE_NOT_APPLIED`
+and the archive stays: its second parent is the only copy of that version, and
+a retry on a branch it applies to brings back both sides. After either way
+succeeds, each staged entry of a path the branch has not changed since must be
+in the index or on disk; one that is in neither is staged again. That covers
+what git leaves out (the pointer of a submodule `.gitmodules` marks
+`ignore = all`) and what the files cannot hold (the pointer of a submodule that
+is not checked out, an executable bit staged under `core.fileMode=false`), which
+the cherry-pick would otherwise unstage for good. A conflict of the cherry-pick
+leaves git's conflict state, which holds both sides, and deletes the ref too:
+kept, the archive would still claim sessions that are back at work. It loses
+nothing, because it runs only when the files hold every staged version. When git refuses to apply anything (files the setup
+commands wrote would be overwritten), the ref stays and the call fails with
 `WORKTREE_ARCHIVE_NOT_APPLIED`; the client then removes the checkout it made,
-so a retry finds the branch free. `deleteWorktreeArchive` deletes the ref and, with `deleteBranch`, the
-local branch unless a checkout uses it again.
+so a retry finds the branch free. After the snapshot is applied, each saved
+submodule is put back, parents first: a submodule the new checkout has not fetched gets
+a new repository with the recorded remotes. The saved commits are fetched from
+the archive's copy, missing branches and tags are created, a branch behind the
+archived tip is fast-forwarded, and one that moved past it keeps its place. A
+ref that diverged, or the checked-out branch when it moved past the archived
+commit, leaves the archived tip under `<name>-archived-<short sha>`. HEAD
+returns to the recorded commit, on that branch when there was one, the
+uncommitted files are applied, through `git stash apply --index` when the
+snapshot has a staged parent and unstaged otherwise, and the stash entries are
+stored again. A submodule that cannot be put back, or a missing copy, fails the call
+with `WORKTREE_ARCHIVE_NOT_APPLIED` naming it, and the archive stays. The copy
+is deleted after the ref, on restore and by `deleteWorktreeArchive` (which
+deletes the ref and, with `deleteBranch`, the local branch unless a checkout
+uses it again). A copy that cannot be deleted then, because another program
+holds a file in it, is logged and left: the restore or delete already
+happened.
+Every failure before the ref is deleted carries `WORKTREE_ARCHIVE_NOT_APPLIED`
+(or `WORKTREE_ARCHIVE_NOT_FOUND`), so these two are the answers that say the
+archive is still there. A successful reply comes after the ref is gone, so a
+client that never receives one must not treat the failure as a refusal.
 
 #### Why the ref is the record
 
@@ -637,8 +734,54 @@ nothing can drift from git when branches are cleaned up by hand, and the ref
 keeps the snapshot from `gc` until the archive is deleted. `git stash` was the
 obvious alternative and was rejected: the stash stack is shared by every
 worktree of the repository, so another session could pop or drop the entry.
-Files git ignores (`node_modules`, `.env`) are not kept; the project's setup
-commands bring them back on restore.
+Files git ignores (`node_modules`, `.env`) and nobody staged are not kept; the
+project's setup commands bring them back on restore.
+
+#### Why the staged changes are a second parent
+
+One tree holds one version of each file, so a version that was staged and then
+edited again, or staged and then deleted, needs a tree of its own. As a parent
+of the snapshot it stays reachable from the same ref and goes with it, and the
+commit has the layout `git stash` writes, so `git stash apply --index` puts
+both sides back with git's own merge. It runs with `apply.whitespace=nowarn`:
+the staged side goes back through `git apply --cached`, and the user's own
+`apply.whitespace` would otherwise strip or refuse a staged line with trailing
+spaces. Refusing to archive such a worktree was
+the alternative, and it would block every partly staged file. An archive with
+nothing staged keeps the single parent older archives have and the plain
+cherry-pick: `cherry-pick -m 1` refuses a commit with one parent before git
+2.21.
+
+The files are recorded in a fresh index that a three-way `read-tree` from the
+empty tree fills with the paths of HEAD and of the staged tree, so `git add -A`
+updates every file either one tracks. A path both trees hold starts from the
+staged side, so a submodule that is not checked out keeps its staged commit.
+`git add -A` never runs in the copy of the index file, because it would trust
+the copy's stat data and its skip-worktree and assume-unchanged bits. The copy
+is newer than every file, so git skips the content check it makes for a file
+written in the same second as the index, and an edit made right after a
+`git add`, or to a skipped file, would be left out. Run snapshots read only
+HEAD and the files, as the VS Code runtime's do, and never get the second
+parent: agents read them with `git show`, and git's combined diff of a merge
+leaves out every file that matches one of its parents.
+
+#### Why submodule work goes to a separate bare repository
+
+Submodule commits have no place in the project's history. Fetched into the
+project's own object database under a ref, they would be reachable from
+`--all`, so the history graph (`getLog` with `all`) and every `git log --all`
+would fill with the submodule's commits, and they would stay on disk until a
+`gc` after the archive is gone. Keeping them in the main checkout's
+`.git/modules/<name>` was rejected too: that copy may not exist, belongs to
+another checkout, and has no place for nested submodules. A bare repository
+per archive holds only that archive's submodule work, is invisible to the
+project's commands, and is deleted with the archive in one `rm`. The ref stays
+the record: the archive's message lists what was saved, and restore fails when
+the listed copy is missing instead of bringing the worktree back without it.
+The archive itself never contacts a remote, so a submodule whose remote is
+unreachable is archived like any other; restore depends on the remote only
+through the normal checkout setup, which fetches submodules before restore
+runs.
 
 ### Worktree topology change tracking
 There is no filesystem watcher and no polling. The server notices worktree changes in two ways, and both scale with what users are doing rather than with the number of registered projects:
@@ -732,10 +875,14 @@ then moves the uncommitted changes of the files the agent named over with
 `stashPush` (`paths`, resolved against the session directory to absolute literal pathspecs),
 `stashApply` by commit hash and `stashDrop`, and removes the worktree again
 with `removeWorktree` when a later step fails, deleting the local branch only
-when the move made it.
+when the move made it, as `createWorktree` reports in `branchCreated`, and only that branch (`createdBranch`).
+
+#### Why the move asks `createWorktree` whether it made the branch
+
+`existingBranch` comes in many spellings (`feature`, `heads/feature`, `refs/heads/feature`, `origin/feature`), and `createWorktree` resolves each to a local branch itself. A lookup of the raw request in the `git branch` list matches only the names that list prints, so a failed move with a spelling such as `refs/heads/feature` would delete the `feature` the user already had. `createWorktree` makes the branch, so it reports whether it did.
 
 ### Commit and Remote Operations
-- `commit(directory, message, options)`: Create a commit from the current index. An applied identity writes the repository's own `user.name` and `user.email`, and those decide. A repository on the System identity has none on purpose — it says no override applies — so the machine's own author answers, the way Git itself resolves it, and the panel names that author before the commit. With no author anywhere the commit is refused with the two ways to set one. `options.stageFiles` may be provided with `options.files` by older callers to stage only selected unstaged rows before committing, but the shared Git panel now stages/unstages explicitly before commit.
+- `commit(directory, message, options)`: Create a commit from the current index. An applied identity writes the repository's own `user.name` and `user.email`, and those decide. A repository on the System identity has none on purpose — it says no override applies — so the machine's own author answers, the way Git itself resolves it, and the panel names that author before the commit. With no author anywhere the commit is refused with the two ways to set one. `options.stageFiles` may be provided with `options.files` by older callers to stage only selected unstaged rows before committing, but the shared Git panel now stages/unstages explicitly before commit. With `stageFiles`, the other staged paths are set aside for the commit and put back after it (`index-snapshot.ts`): their index entries are read, they are set to their HEAD entries, and both lists go back to `git update-index` on stdin, so any number of paths stays under the argument limit. A path in neither the index nor HEAD, or one holding a NUL or a byte that is not UTF-8 (read back as U+FFFD), fails the commit before anything is written, as `git restore --staged` did for an unmatched pathspec: status paths come through simple-git, which trims a trailing space and joins a rename with a newline in its name into one string, and `update-index` would otherwise skip such a path silently and commit the file it should have set aside. Git matches every entry against every pathspec, so a listing narrowed by thousands of pathspecs costs their product (15,000 staged paths took seconds per command); past 64 paths the reads list the whole index or HEAD tree once and filter in the server.
 - `removeRemote(directory, options)`: Remove a configured remote (except `origin`).
 - `deleteRemoteBranch(directory, options)`: Delete a remote branch.
 
@@ -752,7 +899,7 @@ Public snapshots contain `operationId`, `runtimeIdentity`, transport verificatio
 
 ### Exact-ref transport authority
 
-Push, fetch, pull, remote-branch deletion, and sync accept only full refs. Sources are `refs/heads/*` or `refs/tags/*` (and a change host's `refs/changes/*` for a single-ref fetch, see *Review refs on a change host*); push destinations are heads or tags, deletion destinations are heads, fetch destinations are remote refs, heads, or tags, and pull destinations are heads. Sync narrows its fetch destination to `refs/remotes/*`, names its checked-out pull destination, and requires that destination to equal the exact push source. Planning accepts authoritative HTTPS, `ssh://`, and strict SCP endpoints only, under the same endpoint rule as Clone. Plain HTTP passes in one case: a loopback host (`localhost`, `127.0.0.0/8`, `::1`) when a registered provider allows loopback HTTP instances (Gitea's and Gerrit's local development sites); a managed credential additionally reaches it only when that loopback origin is its own provider's instance (`endpointIsInstanceOrigin`, `loopback-http.js`). The durable operation store accepts such an endpoint, and the terminal credential helper (`repository-credential-runtime.js`) answers shell Git for it under the same managed-credential rule; plain HTTP to any other host is refused everywhere. Anonymous transport stays HTTPS-only. A refused push's error leads with the remote's `! [remote rejected]` and `remote: error` lines, redacted, without the progress and hints around them. An `ssh://` endpoint may name its login user, and so may an HTTP(S) endpoint of a repository on System transport (*Why an HTTPS name passes only on System transport*); any other HTTP(S) userinfo, any password, and query or fragment data fail before plan registration or Git argv construction. A repository remote refused for userinfo on a non-SSH URL answers with its own public code, `REMOTE_URL_USERINFO`, so the client can tell the user to remove the name before `@`; the message never repeats the userinfo, which may be a token. Every other refused endpoint keeps the generic `INVALID_REQUEST` reason. The SSH user stays in the internal raw endpoint: display URLs and fingerprints drop it, and URL display endpoints with userinfo fail. Planning validates the repository ID, binding and config revisions, remote, redacted endpoint fingerprint and display URL, transport mode, and opaque credential reference against source-control authority before resolving refs. Execution repeats authority validation before any subprocess or credential resolution and again immediately before each transfer Git process starts. It also compares a server-internal transport revision derived from effective system, global, local, worktree, and included Git configuration. The revision covers credential helpers and URL-scoped credential settings, SSH commands, URL rewrites, HTTP settings, and remote proxies. Command-scope trace headers are left out (*Why the transport revision leaves trace headers out*). Values and origin paths never enter public plans or errors.
+Push, fetch, pull, remote-branch deletion, and sync accept only full refs. Sources are `refs/heads/*` or `refs/tags/*` (and a change host's `refs/changes/*` for a single-ref fetch, see *Review refs on a change host*); push destinations are heads or tags, deletion destinations are heads, fetch destinations are remote refs, heads, or tags, and pull destinations are heads. Sync narrows its fetch destination to `refs/remotes/*`, names its checked-out pull destination, and requires that destination to equal the exact push source. Planning accepts authoritative HTTPS, `ssh://`, and strict SCP endpoints only, under the same endpoint rule as Clone. Plain HTTP passes in two cases. A loopback host (`localhost`, `127.0.0.0/8`, `::1`) passes when a registered provider allows loopback HTTP instances (Gitea's and Gerrit's local development sites). A private-network host (`../source-control/private-network-host.js`) passes only when the endpoint's exact origin, scheme, host and port, is one the user allowed: the planner's `listConfirmedHttpOrigins`, which the server wires to the provider registry's `confirmedHttpOrigins`, the plain-HTTP private-network instances a built-in provider has stored (an instance is stored only after the user's allowance, `../source-control/DOCUMENTATION.md`). The list is read when each plan is made, for every transport mode, so an unconfirmed private host stays refused for System transport too. A managed credential additionally reaches a plain-HTTP endpoint only when that origin is its own provider's instance (`endpointIsInstanceOrigin`): a loopback one of a provider that allows loopback HTTP, or a private-network one the provider's normalizer accepts; every caller then reads the stored account of that exact instance, which is the confirmation. Managed transport turns redirects off, so the token never follows one. The durable operation store accepts both kinds of endpoint by shape. The terminal credential helper (`repository-credential-runtime.js`) answers shell Git for a loopback endpoint under the same managed-credential rule and never for a private-network one, so managed transport is the only way that token reaches Git over plain HTTP; plain HTTP to any other host, a public one included, is refused everywhere. Anonymous transport stays HTTPS-only. A refused push's error leads with the remote's `! [remote rejected]` and `remote: error` lines, redacted, without the progress and hints around them. An `ssh://` endpoint may name its login user, and so may an HTTP(S) endpoint of a repository on System transport (*Why an HTTPS name passes only on System transport*); any other HTTP(S) userinfo, any password, and query or fragment data fail before plan registration or Git argv construction. A repository remote refused for userinfo on a non-SSH URL answers with its own public code, `REMOTE_URL_USERINFO`, so the client can tell the user to remove the name before `@`; the message never repeats the userinfo, which may be a token. Every other refused endpoint keeps the generic `INVALID_REQUEST` reason. The SSH user stays in the internal raw endpoint: display URLs and fingerprints drop it, and URL display endpoints with userinfo fail. Planning validates the repository ID, binding and config revisions, remote, redacted endpoint fingerprint and display URL, transport mode, and opaque credential reference against source-control authority before resolving refs. Execution repeats authority validation before any subprocess or credential resolution and again immediately before each transfer Git process starts. It also compares a server-internal transport revision derived from effective system, global, local, worktree, and included Git configuration. The revision covers credential helpers and URL-scoped credential settings, SSH commands, URL rewrites, HTTP settings, and remote proxies. Command-scope trace headers are left out (*Why the transport revision leaves trace headers out*). Values and origin paths never enter public plans or errors.
 
 Push resolves and stores the source commit SHA while planning, rechecks it during both execution authority passes, and sends exactly `<pinned-sha>:<destination-ref>`. New-branch publication can request local upstream configuration; only after push success does the executor write the exact branch remote and merge ref, and a local configuration failure returns `partial`. An optional force lease is exactly `--force-with-lease=<destination-ref>:<expected-remote-sha>`. Remote deletion sends exactly `:<destination-ref>` and has the same uncertain-outcome rules as push. Fetch sends exactly `<source-ref>:<destination-ref>` with `--no-tags`. Pull pins the checked-out full HEAD ref and its commit SHA during planning, rechecks both before authentication, before fetch, and before merge, fetches to `refs/openchamber/network/<operationId>`, merges the fetched SHA with `--no-edit --no-verify`, then deletes the temporary ref. Remote names select authority; Git receives only the server-resolved raw endpoint.
 
@@ -783,6 +930,8 @@ Managed SSH records live separately in mode-`0600` `git-ssh-credentials.json` un
 `ssh-passphrases.js` owns passphrase storage through OpenCode's credential API under integration ID `openchamber-git-ssh`. Each key names an exact credential ID; creation uses `activate: false` and never changes provider accounts. The managed key copy remains encrypted. Passphrases have OpenCode's credential storage protections; this does not promise encryption at rest. Verification and app transfers use an operation-owned AskPass helper with the secret in the child environment only. Helper files and argv contain no secret, transfer diagnostics redact it, and snapshot cleanup also removes the helper. A missing credential makes the key unavailable; an API failure fails the read. Failed imports before record commit remove both the owned key copy and the new credential.
 
 ### Why keep the encrypted key and a separate OpenCode credential
+
+Account sync's `importCredential` compares the current record under the inventory lock and registers a verified key with its original ID. The importer prepares a private file and optional passphrase before registration, and cleans both up if registration fails. It leaves local key files in place when a synced registration is removed. `importProfile` checks the current profile under the identity lock, preserves its ID and local-only fields, and writes the portable fields through the normal atomic writer.
 
 OpenCode already owns persistent credentials. Keeping a reference avoids a second plaintext secret store in OpenChamber and preserves the original encrypted key bytes. Saved passphrases apply only to app-managed Git actions. Terminal and agent-run Git commands use the repository's persistent `core.sshCommand`, which does not retrieve saved passphrases. An encrypted managed key therefore cannot authenticate through that terminal path.
 
@@ -888,6 +1037,10 @@ Local worktree hydration first inspects local content. Git-route and OpenChamber
 
 Checkout discovery and publication preparation accept repeated effective Git filter entries only when each value is identical and canonical: `filter.lfs.clean=git-lfs clean -- %f`, `filter.lfs.smudge=git-lfs smudge -- %f`, `filter.lfs.process=git-lfs filter-process`, and `filter.lfs.required=true`. Conflicting values, all other duplicate effective keys, and duplicate committed `.lfsconfig` keys remain invalid.
 
+#### Why LFS hydration checks the clean filter before fetching
+
+`git lfs checkout` exits 0 without replacing pointers when the clean filter is absent. When the scan finds pointers, or cannot cover every file, checkout hydration checks for the filter before fetching and uses the existing missing-client repair path. Its failure keeps a safe endpoint so a retained clone can save the exact grant for repair. An endpoint outside the public limits cannot suppress the setup error.
+
 #### Why only submodule URLs allow a trailing slash
 
 Git accepts a single trailing slash in absolute HTTPS and SSH submodule URLs, so submodule discovery and resolution (the `trailingSlash` endpoint option, for the module URL and its parent remote) accept one. The check runs on the original URL before URL parsing can drop empty `?`/`#` delimiters, treat a backslash as a path separator, or resolve literal and encoded dot segments; only then is the slash removed from the pathname, so the endpoint and decoded path share one canonical form. Empty segments, multiple trailing slashes, delimiters, backslashes, and dot segments remain invalid. LFS endpoints and SCP paths keep the stricter rule: widening LFS endpoint policy is a separate decision. Git-relative resolution is unchanged; its join already skips empty segments, including the one after a trailing slash.
@@ -910,6 +1063,10 @@ Git LFS already reads an SSH checkout's objects from the same host over HTTPS; `
 
 Git LFS builds an HTTPS remote's endpoint by adding `.git` when the remote's path lacks it, then `/info/lfs`. GitHub answers the address without `.git` with 422 Unprocessable Entity, so a repository cloned from the URL in the browser bar failed every worktree setup and Sync once it used LFS (#7311). Downloads and uploads build the endpoint with one helper, so the two cannot drift apart again. An explicit LFS grant saved at the old `<remote>/info/lfs` address keeps serving the new one when discovery derived the endpoint from that remote (the checkout's own or a submodule's, never a configured endpoint) and the grant still holds: it is ready, and a managed credential still serves HTTPS. A saved grant that can't be carried over makes the new endpoint ask for a grant of its own (`GIT_AUXILIARY_AUTHORIZATION_REQUIRED`) instead of inheriting the parent remote's account, because silently swapping the account the person picked for LFS is worse than asking once. Saving a grant for the new endpoint in Settings replaces that record and deleting removes it, so a deleted choice never returns; for the checkout's own LFS endpoint Settings offers Delete for the carried-over record too. Without a saved grant the derived endpoint inherits its remote's grant as before. Configured and cross-host endpoints keep matching exactly.
 
+#### Why `git lfs checkout` gets the clean filter on its command line
+
+The checkout runs in the LFS download's transport. Every transport but System reads no system Git configuration and, of the global one, only `safe.directory`, while `git lfs install` puts the LFS filters in the global one. Without `filter.lfs.clean`, git-lfs takes itself for not installed: it prints "Git LFS is not installed", writes nothing and exits 0, so worktree setup reported ready with every LFS file still a pointer (#7723). Discovery reads the person's filter as their own Git sees it, and the checkout gets it with `-c filter.lfs.clean=git-lfs clean -- %f` when it is that canonical value. As in local integration, it is left out when an `lfs.extension.*` is configured, since git-lfs runs an extension's program while it cleans and smudges. Running the checkout in the person's own environment, like the other local hydration commands, was the alternative. It was rejected because the checkout has to read the objects from the storage the download wrote to, and a global `lfs.storage` would send it elsewhere. A person whose Git has no LFS filter gets the missing-client setup failure before any download (see the clean-filter check above), never a ready checkout of pointers.
+
 #### Why a `.gitmodules` entry without a gitlink is skipped and not rejected
 
 Git builds submodules from the gitlinks in the tree, so `git submodule` ignores an entry whose path has no gitlink. Replacing a submodule with its own files through `git rm --cached` leaves such an entry behind, and rejecting it failed every worktree setup, Pull, and Sync in that repository with `INVALID_REQUEST` (#7148). The parser looks up the gitlink first and skips an entry without one before any of its values are checked, because nothing reads that entry. An entry with a gitlink keeps every check, and a gitlink without an entry still fails, because there is no URL to clone it from.
@@ -920,13 +1077,17 @@ The child clone brings branches only. A project can pin a submodule to a commit 
 
 ### Managed LFS publication
 
-Before managed Git ref publication, the executor scans objects reachable from the pinned source commit, including historical pointers but excluding unrelated refs. Required LFS objects upload through `git lfs push --object-id openchamber-lfs <selected-oids>` in an operation-private bare repository. The HTTPS LFS endpoint is resolved independently from pinned committed configuration, effective LFS settings, and the exact selected Git push endpoint. It needs its own ready managed auxiliary grant and credential; an SSH parent key is never reused for HTTPS LFS.
+Before managed Git ref publication, the executor scans objects reachable from the pinned source commit, including historical pointers but excluding unrelated refs. When that scan exceeds its limits, it leaves out history under the branch and tag tips the exact push endpoint lists right then, and scans again. Required LFS objects upload through `git lfs push --object-id openchamber-lfs <selected-oids>` in an operation-private bare repository. The HTTPS LFS endpoint is resolved independently from pinned committed configuration, effective LFS settings, and the exact selected Git push endpoint. It needs its own ready managed auxiliary grant and credential; an SSH parent key is never reused for HTTPS LFS.
 
 Source, configuration, and grant authority are revalidated before upload. Missing client or grant blocks Git ref transfer. Cancellation and timeout retain the existing operation deadline, process ownership, credential cleanup, and private-directory cleanup. Parent Git credentials are acquired after LFS preparation to avoid expiring their lease during a long upload. LFS upload success followed by Git push failure is not operation success and reports the already-uploaded objects. Sync retains completed integration as a partial result when publication preparation fails.
 
 The upload path supports managed HTTPS Git and SSH Git with a separately configured HTTPS LFS endpoint. Pure SSH LFS, System auxiliary upload, and anonymous LFS are unsupported. Live git-lfs authentication and server-returned upload URL/redirect behavior require the real-client integration fixture; fake child responses do not establish those guarantees.
 
 Public hydration results contain one bounded record per discovered submodule and repository LFS scope. Statuses are `succeeded`, `authorization-required`, `invalid`, `client-missing`, `failed`, `cancelled`, or `not-needed`. Records contain only repository-relative paths, redacted endpoint metadata, and stable errors. Successful auxiliary credential resolution and child transfer advance the same durable operation steps as other network operations; a checkout that needs no transfer records neither `authenticated` nor `transferred`. A non-cancelled clone hydration failure publishes and binds the checked-out repository as `partial`; repair never reclones it. Worktree bootstrap receives hydration through an injected operation-owned callback, so `service.js` starts no hydration network process. It advances to `git-ready` only after hydration succeeds and retains the stable top-level error code plus bounded hydration result on failure. A later successful `checkout-hydration` operation atomically updates only a retained hydration-owned failure to `ready`/`setup-ready`; unrelated bootstrap failures remain unchanged.
+
+#### Why the publication scan leaves out history the push remote already has
+
+The scan listed every object the source commit reaches. Past its limits, 16 MiB of object IDs or 256 LFS objects, a push of one commit failed in any repository with a long enough history, with Git LFS or without (#8003). A scan within the limits still covers the whole history, so a push that fits needs no extra network request. Past the limits, `lfs-publication-scan.ts` runs `ls-remote --heads --tags` against the plan's exact push endpoint, through the same managed transport and under the push operation's own audit record, and scans again with the listed tips that exist locally excluded through `rev-list --stdin`. Local remote-tracking refs are never evidence: they may come from a separate fetch URL, from the remote's earlier URL, or name a branch the server has deleted since. When the listing fails, lists nothing usable, or the second scan still exceeds a limit, publication fails before any LFS upload or ref transfer. A first push to an empty remote therefore still fails past the limits. Like Git LFS's own pre-push scan, the exclusion assumes the LFS objects under commits the Git server already has were uploaded with them.
 
 ### Results and cancellation
 
@@ -987,6 +1148,24 @@ VS Code runs existing-repository network operations as plain Git commands on the
 - `stashPop(directory, options)`: Apply a stash by ref and drop it only after a successful apply.
 - `stashDrop(directory, options)`: Drop a stash by ref.
 
+#### Why the Stashes dialog names a stash by commit hash and not by `stash@{N}`
+
+All worktrees of a repository share one stash list, and `stash@{N}` is a position
+git resolves when the command runs. A stash pushed from another worktree while
+the dialog is open takes position 0, so Drop and Pop by position hit it (#7942).
+`ref` therefore also takes a full commit hash. `git stash drop` accepts only a
+position, so `stashDrop` looks it up by hash right before dropping and fails when
+the stash is no longer listed; `stashPop` checks that before applying, because
+git still applies a removed stash by hash. When `git stash store` has listed the
+same commit twice, the hash cannot say which row was picked, so both refuse
+before changing anything. A `ref` that is given must be a
+position or a full hash: a blank or malformed one fails with 400 and never falls
+back to `stash@{0}`, which only a missing `ref` means. `listStashes` reads the
+message as the last field, so a separator inside it cannot shift the ref or hash,
+and the dialog disables the actions of a row without a full hash. These
+operations and `listStashes` live in `stash.ts`. VS Code does not mount the Git view, so its bridge
+handlers still take positions only.
+
 ## Git from any shell
 
 Planned operations own every transfer OpenChamber starts, and they run with a
@@ -1043,6 +1222,41 @@ OpenChamber offers no managed transfer actions to the agent and does not
 intercept its shell; `gh` and `glab` are its own to run when they are
 installed.
 
+## Managed credential for a remote without a binding
+
+`remote-credential.ts` serves Git runs OpenChamber starts outside planned
+operations on a URL no repository binding names yet: a satellite's clone and
+fetch (`../nodes/satellites-git.ts`) and an extension install with a selected
+identity (`../guests/clone.ts`). `proposeRemoteIdentity` picks the identity the
+clone dialog proposes for that URL (`proposeIdentityForHost` in the shared UI):
+one whose account is on the URL's host, else the default identity
+(`defaultGitIdentityId`), counting only identities whose transport fits the URL
+(an account needs HTTPS, a managed key needs SSH). It does not read an
+instance's separate SSH address, so an account on a self-hosted instance whose
+SSH host differs is matched only as the default identity. No identity, or the
+System one, leaves the run to the person's own Git setup.
+
+A leased run is prepared the way a planned managed transfer is, from
+`managed-transport.ts`: the managed environment (no system or global config,
+no ambient askpass, SSH, proxy, TLS or trace variables), hooks, askpass and
+credential helpers off, no recursive submodule transfer, and for an account
+the isolated home and the reset of every `http.*` and `credential.*` key the
+working directory configures, URL-scoped ones included, so a repository's
+`http.<url>.sslVerify=false` cannot release the token over an unverified
+connection. A managed key runs SSH through `ssh-wrapper.js` with a snapshot of
+the key; an account gets a one-use broker lease. Both are resolved through the
+same credential resolver as planned operations and released after the run.
+These resets travel as `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`
+rather than `-c key=value`, because Git splits `-c` at the first `=` and a URL
+with `=` in its path would abort the run; planned operations keep their `-c`
+form (`managedHttpsConfigArgs`). A working directory that configures a `url.*`
+rewrite gets no managed credential at all, since the rewrite could send it to
+another host; the run falls back to the person's own Git setup. A satellite
+also refuses the lease when the person's Git (global or system config) rewrites
+the address, and transfers to the remote's configured URL rather than its name. The lease returns its secrets (the
+token, key paths, a stored passphrase, the broker nonce and URL), and the
+caller redacts the run's output with them before it reaches status or logs.
+
 ## Internal Helpers
 
 The following functions are internal helpers used by exported functions:
@@ -1082,15 +1296,19 @@ Every provider accepts an SSH alias only when its effective `HostName` directly 
 ### Status Response
 - `current`: Current branch name.
 - `tracking`: Upstream branch (e.g., 'origin/main').
-- `ahead`: Number of commits ahead of upstream. Without an upstream, a full read counts the commits missing from the base branch instead (`origin/HEAD`, then `origin/main`, `origin/master`, `main`, `master`).
+- `ahead`: Number of commits ahead of upstream. Without an upstream, a full read counts the commits missing from the base branch instead (`origin/HEAD`, then `origin/main`, `origin/master`, `main`, `master`). A full read counts the same way when the upstream's remote branch is gone, because Git then reports nothing ahead; with no base ref found, it counts the commits missing from every remote-tracking branch. When that count fails, the status read fails, because `ahead: 0` next to a `tracking` name reads as everything pushed.
 - `behind`: Number of commits behind upstream.
-- `aheadBase`: The base ref `ahead` was counted against when there is no upstream: the branch's parent from `getBranchBase` (the base Changes compares with, so a branch made on a feature branch does not count that branch's commits), else `origin/HEAD`, `origin/main`, `origin/master`, `main` or `master`; commits already on any remote-tracking branch are not counted either, so a contributor's PR checkout, whose head arrives as a fork remote branch, starts at `ahead: 0`. `null` when no such count was made (an upstream exists, light mode, detached HEAD, or no base ref found), so `ahead: 0` alone never means nothing is unpublished.
+- `aheadBase`: The base ref `ahead` was counted against when there is no upstream or its remote branch is gone: the branch's parent from `getBranchBase` (the base Changes compares with, so a branch made on a feature branch does not count that branch's commits), else `origin/HEAD`, `origin/main`, `origin/master`, `main` or `master`; commits already on any remote-tracking branch are not counted either, so a contributor's PR checkout, whose head arrives as a fork remote branch, starts at `ahead: 0`. `null` when no base ref was counted against (an upstream whose remote branch exists, light mode, or no base ref found). A branch without an upstream then has no count, so `ahead: 0` alone never means nothing is unpublished.
 - `upstreamComparison`: Optional comparison against `upstream/<current-branch>`, with `{ remote, branch, ahead, behind }`.
 - `files`: Array of file objects with `path`, `index`, `working_dir` status codes.
 - `isClean`: Boolean indicating if working tree is clean.
 - `diffStats`: Scope-aware per-file line stats, `{ staged, working }`. `staged` is HEAD → index (`git diff --cached --numstat -z`), `working` is index → working tree (`git diff-files -M --numstat -z`). A partially staged file appears in both maps with its own scope's counts; the two are never summed together. Untracked and working-tree-added files are counted into `working`; files added to the index are counted into `staged`.
 - `mergeInProgress`: Object with `{ head, message }` if merge in progress.
 - `rebaseInProgress`: Object with `{ headName, onto }` if rebase in progress.
+
+#### Why a gone upstream keeps its `tracking` name
+
+After its remote branch is deleted and pruned, Git still names the branch's upstream and reports 0 ahead and 0 behind, so that `ahead: 0` says nothing about what is pushed. Reporting `tracking: null` for such a branch would send it down the no-upstream path everywhere, but PR status polling and the Git panel's Push and Sync read that name (`getTrackingBranch` returns the same value). So `tracking` keeps the name, and only `ahead` and `aheadBase` are counted the no-upstream way. simple-git's status parser drops Git's `[gone]` mark, so a full read of a branch level with its upstream asks `rev-parse --verify --quiet @{upstream}^{commit}` to tell a gone upstream from one in sync: one more Git process for such a read.
 
 ### Branches Response
 - `all`: Local branches plus remote-tracking refs, formatted as `remotes/<remote>/<branch>`. Listing performs no remote query, so a branch deleted on the remote stays listed and a branch pushed elsewhere is absent until a Fetch or a live listing.
@@ -1134,13 +1352,15 @@ The branch list used to ask every remote by default, so a branch a collaborator 
 - `status.diffStats` is keyed by the exact path bytes `status.files[].path` reports. Both numstat reads run with `-z`, so Git keeps path bytes verbatim — no `core.quotepath` quoting for non-ASCII names, none for names with quotes or control characters — and a rename's old and new path arrive as their own fields, with the counts landing on the destination path, the one status reports. `core.quotepath=false` alone would cover neither the always-quoted names nor rename records, so the records are read NUL-terminated instead, the same shape `getCommitFiles` uses.
 - A file with both staged and unstaged changes can appear in both UI sections. Staged rows request diffs with `staged: true`; unstaged rows request normal working-tree diffs.
 - The shared Git panel exposes explicit staging actions. Unstaged rows use `stageFile`, staged rows use `unstageFile`, and commits operate on the current staged index.
-- `stageFiles` remains supported for callers that need to stage a selected unstaged subset as part of commit. In that mode the server temporarily unstages unrelated index entries, stages `stageFiles`, commits from the index, then restores temporarily unstaged entries.
+- `stageFiles` remains supported for callers that need to stage a selected unstaged subset as part of commit. In that mode the server temporarily unstages unrelated index entries, stages `stageFiles`, commits from the index, then puts the unrelated entries back exactly as they were staged (mode and blob read with `ls-files --stage` before unstaging, written back through `update-index -z --index-info` on stdin, since a mode, blob and path per entry on the command line overflows the argument limit with thousands of staged files), on success and on failure. Re-adding them from disk would stage unstaged edits made since. A rename's source path is unstaged and restored with its destination, so its deletion stays out of the commit, unless the source is itself a selected file.
+- A commit of selected `files` that Git cannot match (a selected new file whose staging was undone, a file ignored since the panel loaded) fails. It never falls back to committing the whole index, so HEAD stays and other staged files stay staged.
 ### Worktree Create/Remove Response
 - `head`: HEAD commit SHA.
 - `name`: Worktree name.
 - `branch`: Local branch name.
 - `path`: Absolute path to worktree directory.
 - `directoryCreated`: Present when create returned after the target directory exists while background Git/bootstrap work continues.
+- `branchCreated`: `true` when the create made the local branch (`new` mode, or `existing` mode from a remote branch), `false` when it checked out a local branch that already existed. A fast create, which returns before the branch exists, and a resumed change-request checkout leave it out.
 - `bootstrapStatus`: Background setup state. The legacy `status` remains `pending`, `ready`, or `failed`, while `phase` reports `directory-created`, `git-ready`, or `setup-ready`. Fast create starts at `pending`/`directory-created`; filter-neutral population, explicit checkout hydration, and upstream Git completion advance to `pending`/`git-ready` before setup/start scripts; completed setup is `ready`/`setup-ready`. Failed states retain a stable top-level `errorCode` and bounded per-submodule/LFS `hydration` results. A `worktree add -b` that fails while the new name clashes with an existing branch (the same name, one it sits inside, or one inside it) records `BRANCH_NAME_CONFLICT` with its fixed sentence. The clash is read from `for-each-ref`, not from Git's message, because Git translates its diagnostics with the user's locale. Durable state is authoritative. A directory with no record was never populated by this server and reads as `ready`/`setup-ready`, the same rule the OpenCode proxy's checkout gate applies; the Git panel asks this for every open repository, so treating an absent record as a repair blocker refused every ordinary one. A pending record without a matching active process, a crash mid-population, still becomes an `UNKNOWN` repair blocker, and an unreadable store fails closed the same way rather than reading as absent. A worktree whose record was lost, for example to capacity eviction, therefore reads as ready. Clients continue to accept legacy status responses that omit `phase`.
 - `bootstrapStatus`: Background setup state. The legacy `status` remains `pending`, `ready`, or `failed`, while `phase` reports `directory-created`, `git-ready`, or `setup-ready`. Fast create starts at `pending`/`directory-created`; population and upstream Git completion advances to `pending`/`git-ready` before setup/start scripts; completed setup is `ready`/`setup-ready`. A missing in-memory state falls back to `ready`/`setup-ready`; clients continue to accept legacy status responses that omit `phase`.
 - `sourceFetchFailed`: Present when the automatic source-branch fetch failed and creation fell back to the tracked local branch.
@@ -1177,13 +1397,13 @@ The store persists path fingerprints, so it cannot scan old records for missing 
 
 ### Why a gpg agent launch that leaves no SSH socket is not retried
 
-`buildGitEnv` runs for every Git command. Without `SSH_AUTH_SOCK`, on a machine with GnuPG whose agent does not serve SSH, `gpgconf --launch gpg-agent` took about a second and never produced the socket, so every status, stage and unstage paid it again. The server tries the launch once per socket path; the cheap `--list-dirs` check still runs each time, so an agent the user starts later is found.
+`buildGitEnv` runs for every Git command. Without `SSH_AUTH_SOCK`, on a machine with GnuPG whose agent does not serve SSH, `gpgconf --launch gpg-agent` took about a second and never produced the socket, so every status, stage and unstage paid it again. The server tries the launch once per socket path and environment; the cheap `--list-dirs` check still runs each time, so an agent the user starts later is found.
 
 ### Why gpgconf runs with a timeout
 
 The lookup is awaited before Git is spawned, so it sits inside no Git timeout. Where the agent socket accepts connections but never answers (a forwarded socket in a dev container, #7590), `gpgconf --launch gpg-agent` never returns, and without a limit every Git request hung with it. Each `gpgconf` call is bounded to 5 seconds, several times a healthy launch. It runs in a process group of its own, and the deadline kills that group with SIGKILL, so the stalled `gpgconf` and every child it started stop, even one that ignores SIGTERM; a `gpg-agent` that daemonized has left the group and keeps running. The deadline answers without waiting for the output pipe. A timeout counts as no socket: the remaining candidates are not tried, since they are usually the same binary, and the launch is recorded like any other launch that left no socket.
 
-Concurrent Git commands share one launch per socket path: the first one starts it and the rest await the same promise, so a cold burst of requests starts `gpgconf --launch` once and pays the deadline at most once.
+Concurrent Git commands share one launch per socket path and environment: the first one starts it and the rest await the same promise, so a cold burst of requests starts `gpgconf --launch` once and pays the deadline at most once.
 
 ### Working directory (simple-git)
 - Repository operations always pass an explicit `baseDir` (the opened project/directory path) into simple-git. Omitting `baseDir` would default to `process.cwd()`, which breaks when the server was launched from a neutral directory (e.g. `$HOME`) while the opened project lives elsewhere.

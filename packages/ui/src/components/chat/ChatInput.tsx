@@ -51,6 +51,8 @@ import { useComposerReferencePicker } from './composer/input/useComposerReferenc
 import { useComposerReferencePickerState } from './composer/input/useComposerReferencePickerState';
 import { useComposerReviewFlow } from './composer/input/useComposerReviewFlow';
 import { useComposerRows } from './composer/input/useComposerRows';
+import { useComposerTextValue } from './composer/state/composerText';
+import { findMagicPromptCommand, parseSlashCommand } from './composer/submit/slashCommands';
 import { useComposerRuntime } from './composer/input/useComposerRuntime';
 import { useComposerSelection } from './composer/input/useComposerSelection';
 import { useComposerSendActions } from './composer/input/useComposerSendActions';
@@ -60,9 +62,9 @@ import { useComposerSessionLifecycle } from './composer/input/useComposerSession
 import { useComposerSessionScope } from './composer/input/useComposerSessionScope';
 
 const ChatInputComponent: React.FC<ChatInputProps> = ({
-    onOpenSettings, scrollToBottom, scrollToLatest, active = true, draftPresentationExiting = false,
+    onOpenSettings, scrollToBottom, active = true, draftPresentationExiting = false,
 }) => {
-    const props = { onOpenSettings, scrollToBottom, scrollToLatest, active, draftPresentationExiting };
+    const props = { onOpenSettings, scrollToBottom, active, draftPresentationExiting };
     const column = useComposerColumn();
     const i18n = useI18n();
     const draftText = useComposerDraftText(column.chatColumnSession);
@@ -128,7 +130,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
     });
     const sendActions = useComposerSendActions({
         inlineContext, sendAvailability, sendHandlers: sending, sessionScope, sessionLifecycle,
-        queueState, queueActions: sending, editorState, draftText,
+        queueState, queueActions: sending, editorState, draftText, language,
     });
     const dictation = useComposerDictation({
         draftText, i18n, dictationState, editorState, draftHistory, sendHandlers: sending, sessionScope,
@@ -155,7 +157,7 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         referenceDrafts, editorActions, preferences, largePasteScope, fileIntake, mobileShell,
     });
     const completions = useComposerCompletions({
-        editorState, autocompleteState, draftText, i18n, mentionPaths, language, editorActions,
+        editorState, autocompleteState, draftText, i18n, mentionPaths, language,
         referenceDrafts, sessionScope, sendHandlers: sending,
     });
     useComposerFocus({ props, sessionScope, preferences, column, editorState, mobilePanels });
@@ -177,10 +179,16 @@ const ChatInputComponent: React.FC<ChatInputProps> = ({
         dictation, dictationState, autocompleteState, largePasteState, historySearchState, editorState, draftText,
         mobileShell, preferences, sessionScope, inlineContext, draftHistory,
     });
+    const isLocalPrompt = useComposerTextValue(draftText.composerText, (text) => {
+        const command = parseSlashCommand(text);
+        return command !== null && findMagicPromptCommand(command.name) !== null;
+    });
     const rows = useComposerRows({
         props, draftText, editorState, i18n, preferences, mobileShell, inlineContext, referenceActions,
         sendAvailability, sessionScope, queueState, draftTarget, selection, queueActions: sending,
         sessionLifecycle, editorActions, referencePicker,
+        showAgentStatus: (!sendActions.localCommand || isLocalPrompt) && !parallelRun.parallel.isActive,
+        isLocalPrompt,
     });
     const controls = useComposerControls({
         editorState, mobilePanels, draftText, i18n, preferences, expansion, permissionSettings,

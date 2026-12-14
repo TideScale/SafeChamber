@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { createStore } from "zustand/vanilla"
-import { opencodeClient } from "@/lib/opencode/client"
+import { OpencodeApiError, opencodeClient } from "@/lib/opencode/client"
 import type { FormRequest, Session } from "@/lib/opencode/model"
 import { bootstrapDirectory } from "./bootstrap"
+import { flushPendingSessionWrites, persistSessions, readDirCache } from "./persist-cache"
+import { setSessionLineageLoaders } from "./session-lineage-loader"
 import { INITIAL_STATE, type State } from "./types"
 import { getBackgroundNetworkState, runBackgroundNetworkTask } from "../lib/background-network"
 import { resetRecoverableQuestions, useRecoverableQuestionsStore } from "./recoverable-questions"
@@ -69,6 +71,24 @@ const sessionRecord = (id: string): Session => ({
 })
 
 describe("bootstrapDirectory", () => {
+  test("an older paired machine opens its sessions without importing the hub config", async () => {
+    const input = { ...inputFor(), directory: "/nodes/f0f00f5875a1/repo" }
+    input.global.config = { default_agent: "hub-only" }
+    config.mockRejectedValue(new OpencodeApiError("config.get", "Not found", { status: 404 }))
+    expect(await bootstrapDirectory(input).environment).toBe("complete")
+    expect(input.store.getState().config).toEqual({})
+  })
+  test("a folder of another machine keeps its key; the machine's own paths in its answer become keys of that machine", async () => {
+    const key = "/nodes/f0f00f5875a1/home/me/app/src"
+    location.mockImplementation(async () => ({
+      directory: "/home/me/app/src",
+      project: { id: "project-a", directory: "/home/me/app", canonical: "/home/me/app" },
+    }))
+    const input = { ...inputFor(), directory: key }
+    expect(await bootstrapDirectory(input).environment).toBe("complete")
+    expect(input.store.getState().path).toMatchObject({ directory: key, worktree: "/nodes/f0f00f5875a1/home/me/app" })
+  })
+
   test("finishes session loading while the config read is unresolved", async () => {
     const blocked = deferred<void>()
     config.mockImplementation(async () => { await blocked.promise; return {} })
@@ -132,6 +152,35 @@ describe("bootstrapDirectory", () => {
     list.resolve()
     expect(await bootstrap.environment).toBe("complete")
     expect(input.store.getState().session_status).toEqual({ own: { type: "busy" } })
+  })
+
+  test("a child restored from the saved list without its usage takes the record the child window loaded", async () => {
+    const values = new Map<string, string>()
+    const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+      get length() { return values.size },
+      clear: () => values.clear(),
+      getItem: (key: string) => values.get(key) ?? null,
+      key: (index: number) => [...values.keys()][index] ?? null,
+      removeItem: (key: string) => { values.delete(key) },
+      setItem: (key: string, value: string) => { values.set(key, value) },
+    } satisfies Storage })
+    const loaded: Session = { ...sessionRecord("child"), parentID: "parent", cost: 40, tokens: { input: 7, output: 9, reasoning: 0, cache: { read: 0, write: 0 } } }
+    setSessionLineageLoaders({ children: async () => true, lineage: async () => true, directoryChildren: async () => [loaded] })
+    try {
+      persistSessions("/repo", [sessionRecord("parent"), loaded])
+      flushPendingSessionWrites()
+      const restored = readDirCache("/repo").sessions ?? []
+      expect(restored.map((session) => [session.id, session.tokens])).toEqual([["parent", undefined], ["child", undefined]])
+      const input = inputFor({ session: restored })
+
+      expect(await bootstrapDirectory(input).environment).toBe("complete")
+      expect(input.store.getState().session.find((session) => session.id === "child")).toBe(loaded)
+    } finally {
+      setSessionLineageLoaders({ children: async () => true, lineage: async () => true, directoryChildren: async () => [] })
+      if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage)
+      else Reflect.deleteProperty(globalThis, "localStorage")
+    }
   })
 
   test("a failed session list leaves statuses unknown, since it cannot say which sessions are here", async () => {

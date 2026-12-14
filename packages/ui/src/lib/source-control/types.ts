@@ -14,6 +14,7 @@ export interface SourceControlIdentity {
   instance: string;
   instanceSshUrl?: string;
   instanceAliases?: string[];
+  insecureHttpConfirmed?: boolean;
 }
 
 export interface SourceControlRepositoryEndpoint {
@@ -741,6 +742,8 @@ export type ChangeRequestReviewStateResult =
 
 export interface SetLabelsInput extends SourceControlMutationContext<SourceControlExistingMutationTarget> {
   labels: string[];
+  add: string[];
+  remove: string[];
 }
 
 export interface SetReviewersInput extends SourceControlMutationContext<SourceControlExistingMutationTarget> {

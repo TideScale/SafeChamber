@@ -53,6 +53,26 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Tailwind applies hover: styles only under @media (hover: hover), which
+   describes the primary pointer. Chromium on Windows answers hover: none on
+   a touch-first machine while a mouse is hovering, so everything a row
+   reveals on hover stayed invisible there. On a device laid out as desktop
+   (lib/device.ts) an element under the pointer gets its hover styles
+   whatever the media query says. Phones and tablets keep the media check,
+   so a tap leaves no stuck hover. With two rules here Tailwind cannot
+   negate the variant, so not-hover: compiles to nothing. Do not use
+   not-hover: without reworking this variant first. */
+@custom-variant hover {
+  &:hover {
+    @media (hover: hover) {
+      @slot;
+    }
+  }
+  &:hover:where(:root.device-desktop *) {
+    @slot;
+  }
+}
+
 /* The interface's own start edge and the way toward its end. Text whose
    direction differs from the interface (a dir="auto" title, a path truncated
    from its start with direction: rtl) aligns with oc-ui-start-align, so it lines up
@@ -89,13 +109,6 @@
     mask-image: none;
     padding-inline-start: calc(var(--oc-actions-reserve, 0px) * var(--padding-scale, 1));
   }
-}
-
-/* A detailed sidebar row whose second line opens with text, not an icon:
-   the hover chevron sits over the line's start, and the text's first letters
-   fade away under it. */
-@utility oc-lead-mask {
-  mask-image: linear-gradient(var(--oc-to-inline-end), transparent 0.875rem, #000 1.5rem);
 }
 
 /* File tree rows keep the whole name on one line, and a tree wider than its
@@ -202,6 +215,21 @@
   }
 }
 
+/* `truncate` for a label set on a line shorter than its font. A truncated box
+   clips at its padding edge, and a font taller than a tight line height (Noto
+   Sans SC, Segoe UI, MiSans) loses the tails of g, p and y at 1.2. The padding
+   gives the glyphs room above and below, and the negative margin takes the
+   same room back, so the box keeps its size and place in a flex row or column.
+   Not for an element with its own vertical padding or margin, or in block flow
+   next to a sibling's margin, which the negative margin would collapse into. */
+@utility oc-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-block: 0.25em;
+  margin-block: -0.25em;
+}
+
 /* A PR or issue mark coloured by its state (--oc-ref-tint). The mark alone
    carries the state, its number stays neutral, so the colour shows at full
    strength: blended into the muted text a 12px glyph read as grey. */
@@ -239,7 +267,7 @@ button,
 }
 
 [data-settings-search-highlight="true"] {
-  border-radius: 0.25rem;
+  border-radius: calc(0.25rem * var(--oc-corners, 1));
   background: color-mix(in srgb, var(--primary-base) 7%, transparent);
   transition: background-color 180ms ease;
 }
@@ -570,8 +598,8 @@ div[data-chat-input-footer="true"] {
    above it), and the working row sits in the gap the tail spacer leaves. While
    a live reply outruns the follow glide, its newest lines land in that gap;
    fading them out above the composer keeps the composer's top edge from
-   cutting a line in half. Only then (`data-live-tail`: a reply streams and the
-   view follows it): at rest and while reading history the rows slide under
+   cutting a line in half. Only then (`data-live-tail`: a reply streams or the
+   session retries, and the view follows it): at rest and while reading history the rows slide under
    the composer's glass, which is what makes it read as floating; there the
    end fade starts just above the composer and runs to the scroller's edge,
    so rows thin out under the glass and beside a composer narrower than the
@@ -673,6 +701,30 @@ div[data-chat-input-footer="true"] {
   background-image: linear-gradient(to bottom, transparent, var(--scroll-fade-surface));
 }
 
+/* A horizontal scroller's bands stand at its inline edges. Its `left` and
+   `right` attributes mean the start and the end of the line, so the bands
+   mirror with the scroller in a right-to-left interface. */
+.scroll-fade-band--inline-start,
+.scroll-fade-band--inline-end {
+  inset-block: 0;
+  inset-inline: auto;
+  width: min(var(--scroll-shadow-size), 50%);
+}
+
+.scroll-fade-band--inline-start {
+  inset-inline-start: 0;
+  background-image: linear-gradient(var(--oc-to-inline-end), var(--scroll-fade-surface), transparent);
+}
+
+.scroll-fade-band--inline-end {
+  inset-inline-end: 0;
+  background-image: linear-gradient(var(--oc-to-inline-end), transparent, var(--scroll-fade-surface));
+}
+
+[data-scroll-fade-bands][data-left-scroll="true"] ~ .scroll-fade-band--inline-start,
+[data-scroll-fade-bands][data-left-right-scroll="true"] ~ .scroll-fade-band--inline-start,
+[data-scroll-fade-bands][data-right-scroll="true"] ~ .scroll-fade-band--inline-end,
+[data-scroll-fade-bands][data-left-right-scroll="true"] ~ .scroll-fade-band--inline-end,
 [data-scroll-fade-bands][data-top-scroll="true"] ~ .scroll-fade-band--top,
 [data-scroll-fade-bands][data-top-bottom-scroll="true"] ~ .scroll-fade-band--top,
 [data-scroll-fade-bands][data-bottom-scroll="true"] ~ .scroll-fade-band--end,
@@ -915,7 +967,7 @@ svg.animate-spin {
 
 *::-webkit-scrollbar-thumb {
   background: var(--oc-scrollbar-thumb);
-  border-radius: 6px;
+  border-radius: calc(6px * var(--oc-corners, 1));
   border: 2px solid transparent;
   background-clip: padding-box;
 }
@@ -996,7 +1048,7 @@ html:not(.dark) .chat-scroll {
 
 [data-scrollbar="chat"]::-webkit-scrollbar-thumb {
   background: var(--oc-scrollbar-thumb) !important;
-  border-radius: 6px;
+  border-radius: calc(6px * var(--oc-corners, 1));
   border: 2px solid transparent;
   background-clip: padding-box;
 }
@@ -1004,7 +1056,7 @@ html:not(.dark) .chat-scroll {
 [data-scrollbar="chat"].chat-scroll::-webkit-scrollbar-thumb,
 .chat-scroll::-webkit-scrollbar-thumb {
   background: var(--oc-scrollbar-thumb) !important;
-  border-radius: 6px;
+  border-radius: calc(6px * var(--oc-corners, 1));
   border: 2px solid transparent;
   background-clip: padding-box;
 }
@@ -1046,6 +1098,42 @@ html:not(.dark) .chat-scroll {
 
 [data-scrollbar="chat"][data-columns-moving] [data-message-id] {
   content-visibility: auto;
+}
+
+/* A transcript row (components/chat/engine/transcriptList.ts). Paint
+   containment keeps a row's content inside it, as the fold motion's clipping
+   expects. Rows do not skip rendering with `content-visibility`: a built row
+   far from the screen is at most six viewports away and costs nothing while
+   it does not change, whereas switching the skip on and off as rows crossed
+   the build window restyled, relaid and repainted their whole subtree, and
+   Chromium watched every skipped row with an intersection observer. On an M5
+   with accessibility on, scrolling without the skip took 24% less main
+   thread time, and 27-36% less with 4x CPU throttle. A shell (a row not
+   built) carries its height inline. */
+.oc-transcript-row {
+  contain: layout style paint;
+}
+
+/* While a wheel or trackpad scrolls the transcript (useScrollHoverPause),
+   its content takes no pointer events, so :hover stays put. Tailwind's
+   group-hover compiles to `:is(:where(.group):hover *)`, and that trailing
+   `*` makes every hover change restyle the hovered element's whole subtree:
+   a row entering or leaving under a still pointer restyled a whole message,
+   tens of milliseconds a frame. */
+[data-scroll-paused] > .oc-transcript-content {
+  pointer-events: none;
+}
+
+/* The sticky prompt: the row sticks inside its turn's group, so it leaves
+   with the turn's last row. */
+.oc-transcript-row[data-sticky-row] {
+  position: sticky;
+  top: 0;
+  z-index: 1000;
+}
+
+.oc-transcript-content {
+  position: relative;
 }
 
 /* Hide native scrollbars for overlay targets (all browsers) */
@@ -1206,7 +1294,7 @@ html:not(.dark) .chat-scroll {
 
 /* A UI block's bar grows from its start once, when it first appears. The fill
    is `backwards`: `both` keeps the finished animation attached, and Chromium
-   then keeps a composited layer per bar (see .oc-md-block-enter). */
+   then keeps a composited layer per bar. */
 .oc-bar-grow {
   transform-origin: left center;
   animation: oc-bar-grow 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
@@ -1550,6 +1638,18 @@ diffs-container {
   display: none;
 }
 
+/* A comparison picker whose name does not fit truncates it inside its own box
+   instead of drawing it over the next control. The fit watches that label
+   (walkthroughHeaderFit.ts), so a squeezed picker takes the next step until
+   its name fits again. */
+[data-walkthrough-header-picker] > button {
+  max-width: min(100%, calc(12rem * var(--padding-scale, 1)));
+}
+
+[data-walkthrough-header-picker] > button > .truncate {
+  min-width: 0;
+}
+
 [data-walkthrough-header-compact] .walkthrough-header__label,
 [data-walkthrough-header-compact] .walkthrough-header__model > span,
 [data-walkthrough-header-compact] .walkthrough-header__model > svg:last-child,
@@ -1609,6 +1709,10 @@ diffs-container {
    model's width, and a wrapped-away fact leaves its width behind as a hole. */
 .message-footer__facts {
   display: flex;
+  /* A long press on a phone reads the facts' tooltips instead of selecting them. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   align-items: center;
   min-width: 0;
   /* As wide as its facts, so the actions sit right after them. */
@@ -1765,7 +1869,7 @@ diffs-container {
   max-height: 30rem;
   height: auto;
   margin: var(--markdown-paragraph-spacing) 0;
-  border-radius: 6px;
+  border-radius: calc(6px * var(--oc-corners, 1));
   background: black;
 }
 
@@ -1791,7 +1895,8 @@ diffs-container {
     margin-block: 0;
   }
   [data-user-message-collapsed] > .markdown-content [data-oc-streamdown] > *,
-  [data-user-message-collapsed] > .markdown-content [data-oc-markdown-block] > * {
+  [data-user-message-collapsed] > .markdown-content [data-oc-markdown-block] > *,
+  [data-user-message-collapsed] > .markdown-content :is([data-oc-streamdown], [data-oc-markdown-block]) > :where([data-oc-island]) > * {
     margin-block: 0 !important;
   }
   [data-user-message-collapsed] > .markdown-content [data-streamdown='code-block'] {
@@ -1830,7 +1935,8 @@ diffs-container {
 }
 
 .markdown-content [data-oc-streamdown] > :where(:not([data-oc-markdown-block])),
-.markdown-content [data-oc-markdown-block] > * {
+.markdown-content [data-oc-markdown-block] > *,
+.markdown-content :is([data-oc-streamdown], [data-oc-markdown-block]) > :where([data-oc-island]) > * {
   --oc-block-margin-start: var(--markdown-paragraph-spacing);
   --oc-block-margin-end: var(--markdown-paragraph-spacing);
   margin-block-start: var(--markdown-paragraph-spacing);
@@ -1855,11 +1961,13 @@ diffs-container {
   margin-block-end: 0.5rem;
 }
 
-.markdown-content [data-oc-streamdown] > :first-child:not([data-oc-markdown-block]) {
+.markdown-content [data-oc-streamdown] > :first-child:not([data-oc-markdown-block]),
+.markdown-content [data-oc-streamdown] > :where([data-oc-island]):first-child > :first-child {
   margin-block-start: 0 !important;
 }
 
-.markdown-content [data-oc-streamdown] > :last-child:not([data-oc-markdown-block]) {
+.markdown-content [data-oc-streamdown] > :last-child:not([data-oc-markdown-block]),
+.markdown-content [data-oc-streamdown] > :where([data-oc-island]):last-child > :last-child {
   margin-block-end: 0 !important;
 }
 
@@ -1882,7 +1990,8 @@ diffs-container {
   --oc-block-edge-end: 0px;
 }
 
-.markdown-content [data-oc-markdown-block] > :first-child {
+.markdown-content [data-oc-markdown-block] > :first-child,
+.markdown-content [data-oc-markdown-block] > :where([data-oc-island]):first-child > :first-child {
   margin-block-start: var(--oc-block-edge-start, var(--oc-block-margin-start)) !important;
 }
 
@@ -1893,11 +2002,13 @@ diffs-container {
   --oc-block-edge-start: initial;
 }
 
-[data-answer-continues] .markdown-content [data-oc-streamdown] > :first-child:not([data-oc-markdown-block]) {
+[data-answer-continues] .markdown-content [data-oc-streamdown] > :first-child:not([data-oc-markdown-block]),
+[data-answer-continues] .markdown-content [data-oc-streamdown] > :where([data-oc-island]):first-child > :first-child {
   margin-block-start: var(--oc-block-margin-start) !important;
 }
 
-.markdown-content [data-oc-markdown-block] > :last-child {
+.markdown-content [data-oc-markdown-block] > :last-child,
+.markdown-content [data-oc-markdown-block] > :where([data-oc-island]):last-child > :last-child {
   margin-block-end: var(--oc-block-edge-end, var(--oc-block-margin-end)) !important;
 }
 
@@ -2063,7 +2174,7 @@ diffs-container {
      text colour, so there the fill alone sets code apart. */
   color: var(--markdown-inline-code, var(--foreground)) !important;
   padding: 0.1rem 0.35rem;
-  border-radius: 0.375rem;
+  border-radius: calc(0.375rem * var(--oc-corners, 1));
   word-break: normal;
   overflow-wrap: break-word;
   /* The monospace font's own leading pushed the line box about 2px taller
@@ -2234,7 +2345,7 @@ diffs-container {
 .markdown-content [data-streamdown="table-wrapper"] > div:has(> table),
 .markdown-content [data-streamdown="table-wrapper"] > .overlay-scrollbar-wrapper {
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-radius: 0.5rem;
+  border-radius: calc(0.5rem * var(--oc-corners, 1));
   background: var(--surface-elevated);
 }
 
@@ -2243,13 +2354,13 @@ diffs-container {
   content: '';
   position: absolute;
   z-index: 1;
-  inset-block: 1px;
+  inset-block: 0;
   inline-size: 1.25rem;
   pointer-events: none;
 }
 
 .markdown-content [data-streamdown="table-wrapper"][data-chat-table="true"][data-table-overflow-start="true"] > .overlay-scrollbar-wrapper::before {
-  inset-inline-start: 1px;
+  inset-inline-start: 0;
   background-image: linear-gradient(to right, var(--surface-elevated), transparent);
 }
 
@@ -2258,7 +2369,7 @@ diffs-container {
 }
 
 .markdown-content [data-streamdown="table-wrapper"][data-chat-table="true"][data-table-overflow-end="true"] > .overlay-scrollbar-wrapper::after {
-  inset-inline-end: 1px;
+  inset-inline-end: 0;
   background-image: linear-gradient(to right, transparent, var(--surface-elevated));
 }
 
@@ -2411,7 +2522,7 @@ diffs-container {
   --foreground: var(--surface-elevated-foreground);
   color: var(--foreground);
   background: var(--surface-elevated);
-  border-radius: 1rem;
+  border-radius: calc(1rem * var(--oc-corners, 1));
 }
 
 .markdown-content [data-streamdown="code-block"] > div:has(> [data-streamdown="code-block-actions"]) {
@@ -2521,32 +2632,6 @@ diffs-container {
   opacity: 0;
 }
 
-/* A block committed mid-stream fades in where it stands. Text never moves on
-   arrival: a rise made the reply look like it slid up into place. Blocks
-   committed in the same tick cascade via --oc-md-enter-delay set inline by the
-   renderer. The fill is `backwards`, which holds opacity 0 through the delay:
-   `both` keeps the finished animation attached, and Chromium then keeps a
-   composited layer for every block of the reply for as long as it is mounted. */
-@keyframes oc-md-block-enter {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.oc-md-block-enter {
-  animation: oc-md-block-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
-  animation-delay: var(--oc-md-enter-delay, 0ms);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .oc-md-block-enter {
-    animation: none;
-  }
-}
-
 /* Tool titles write themselves in: a soft edge sweeps left to right and the
    text fades in behind it, about 280ms, like the per-character fade it
    replaces. One animation per title. mask-position is not composited, so each
@@ -2582,6 +2667,14 @@ diffs-container {
     animation: none;
   }
 }
+
+.oc-sh-cmd { color: color-mix(in oklab, var(--syntax-function) 40%, var(--tools-title)); }
+.oc-sh-kw { color: color-mix(in oklab, var(--syntax-keyword) 40%, var(--tools-title)); }
+.oc-sh-str { color: color-mix(in oklab, var(--syntax-string) 38%, var(--tools-title)); }
+.oc-sh-var { color: color-mix(in oklab, var(--syntax-variable) 38%, var(--tools-title)); }
+.oc-sh-flag { color: color-mix(in oklab, var(--tools-title) 58%, var(--tools-description)); }
+.oc-sh-op,
+.oc-sh-comment { color: var(--tools-description); }
 
 [data-message-image-export="true"] [data-streamdown="code-block-body"] {
   overflow: visible !important;
@@ -2623,7 +2716,7 @@ diffs-container {
 /* Mermaid block: position context for controls wrapper. */
 [data-streamdown="mermaid-block"] {
   position: relative;
-  border-radius: 0.75rem;
+  border-radius: calc(0.75rem * var(--oc-corners, 1));
   border: 1px solid var(--interactive-border);
   background: var(--surface-elevated);
   padding: 0.5rem;
@@ -2645,7 +2738,7 @@ diffs-container {
   min-height: 12rem;
   overflow: hidden;
   touch-action: none;
-  border-radius: 0.5rem;
+  border-radius: calc(0.5rem * var(--oc-corners, 1));
   background: var(--surface-elevated);
 }
 
@@ -2843,7 +2936,7 @@ textarea[data-terminal-hidden-input="true"]::placeholder {
   left: 1px;
   right: 1px;
   top: 0;
-  border-radius: 3px;
+  border-radius: calc(3px * var(--oc-corners, 1));
   background: var(--oc-scrollbar-thumb);
   transition: background-color 120ms ease-out;
 }
@@ -2979,7 +3072,7 @@ html.desktop-runtime .session-tabs-scroll[data-tabs-overflow] {
 html.desktop-runtime .session-tabs-scroll[data-tabs-overflow] .app-region-no-drag {
   -webkit-app-region: initial;
 }
-html.desktop-runtime:not(.oc-dialog-open, .oc-menu-open) .session-tabs-scroll[data-tabs-overflow] > .session-tab-slot[data-gap-in-view]::after {
+html.desktop-runtime:not(.oc-dialog-open, .oc-menu-open) .session-tabs-scroll[data-tabs-overflow] .session-tab-slot[data-gap-in-view]::after {
   content: '';
   position: absolute;
   inset-block: 0;
@@ -2992,8 +3085,12 @@ html.desktop-runtime:not(.oc-dialog-open, .oc-menu-open) .session-tabs-scroll[da
    clutter next to the tab's status dot and hover controls. Short titles
    never reach the fade zone (the span spans the tab, not the text). The
    fade follows the title's available width, including when hover controls
-   or an open menu reserve space at its end. */
+   or an open menu reserve space at its end. Extend the mask above and below
+   the 13px text, borrowing the room back with a negative margin as oc-truncate
+   does, so the line stays centered and the fade does not cut letter tails. */
 .session-tab-title {
+  padding-block: calc(0.8125rem / 4);
+  margin-block: calc(-0.8125rem / 4);
   -webkit-mask-image: linear-gradient(to right, black calc(100% - 14px), transparent);
   mask-image: linear-gradient(to right, black calc(100% - 14px), transparent);
 }

@@ -2,7 +2,11 @@ import { z } from 'zod';
 import {
   CONFIG_FILE,
   readConfigLayers,
+  refuseReadOnlyConfig,
+  throwIfLayerError,
   getConfigForPath,
+  getConfigSourcePaths,
+  readConfigLayer,
   writeConfig,
 } from './config-files.js';
 import {
@@ -14,10 +18,12 @@ import {
   readStoredProviderEntry,
   toProviderPackage,
 } from './config-v2.js';
+import { withUnprojectedProviderFields } from './provider-unprojected-fields.js';
 import { isBoolean, isRecord, isString } from '../shared/object-guards.js';
 import type { OpenCodeConfigLayers } from './config-files.js';
 import { canonicalSourceConnectionError, readInheritedProviderCanonical, type ProviderConfigLayers } from './inherited-canonical.js';
 import type { ProviderEntity, ProviderModelEntity } from './config-v2.js';
+import type { SectionLookup } from './config-v2-contracts.js';
 import { isModelModality, toModelModalities } from './model-modalities.js';
 
 export interface CustomProviderConfig {
@@ -30,7 +36,7 @@ export interface CustomProviderConfig {
   env?: string[];
 }
 
-export type CustomProviderModel = ProviderModelEntity & { modelID: string; name: string };
+export type CustomProviderModel = Omit<ProviderModelEntity, 'cost'> & { modelID: string; name: string; cost?: ModelPrice | null };
 export type CustomProviderValidation =
   | { ok: false; error: string }
   | { ok: true; value: { providerId: string; config: CustomProviderConfig } };
@@ -44,6 +50,7 @@ interface ClientCertificate {
 interface ProviderValidationOptions {
   hasStoredAuth?: boolean;
   layers?: ProviderConfigLayers<object>;
+  storedPackage?: string | undefined;
 }
 
 const MODEL_TYPE_SCHEMA = z.string().trim().min(1);
@@ -63,7 +70,16 @@ const CUSTOM_PROVIDER_PACKAGES = new Set([
   '@opencode/ai/providers/anthropic',
   '@opencode/ai/providers/anthropic-compatible',
 ]);
+const isKeptStoredPackage = (packageName: string, storedPackage: string | undefined) =>
+  packageName === storedPackage && !packageName.startsWith('aisdk:@opencode/');
 const CANONICAL_PROVIDER_SCHEMA = z.string().trim().regex(/^\S+$/);
+const PRICE_SCHEMA = z.number().nonnegative();
+const MODEL_PRICE_SCHEMA = z.strictObject({
+  input: PRICE_SCHEMA,
+  output: PRICE_SCHEMA,
+  cache: z.strictObject({ read: PRICE_SCHEMA.optional(), write: PRICE_SCHEMA.optional() }).optional(),
+});
+type ModelPrice = z.infer<typeof MODEL_PRICE_SCHEMA>;
 
 const isPositiveSafeInteger = (value: unknown): value is number =>
   Number.isSafeInteger(value) && Number(value) > 0;
@@ -78,6 +94,26 @@ function providerExistsIn(config: OpenCodeConfigLayers['userConfig'], providerId
 function getUserProviderPath(layers: OpenCodeConfigLayers, providerId: string) {
   const { userPath, userOverridePath } = layers.paths;
   return userOverridePath && providerExistsIn(layers.userOverrideConfig, providerId) ? userOverridePath : userPath;
+}
+
+export function checkProviderRemoval(providerId: string, directory: string | null) {
+  const layers = readConfigLayers(directory);
+  const known = new Set(Object.values(layers.paths));
+  for (const file of getConfigSourcePaths(directory)) {
+    if (!file || known.has(file)) continue;
+    const layer = readConfigLayer(file);
+    if (layer.error || providerExistsIn(layer.config, providerId)) throw new Error('Provider has an additional configuration source');
+  }
+  let removable = false;
+  for (const file of new Set(Object.values(layers.paths))) {
+    if (!file) continue;
+    throwIfLayerError(layers, file);
+    if (providerExistsIn(getConfigForPath(layers, file), providerId)) {
+      refuseReadOnlyConfig(file);
+      removable = true;
+    }
+  }
+  return removable;
 }
 
 function getProviderSources(providerId: string, workingDirectory: string | null) {
@@ -112,7 +148,7 @@ function validateCustomProviderConfig<Config>(providerId: string, config: Config
   }
 
   const packageName = toProviderPackage(config.package ?? config.npm) || OPENAI_COMPATIBLE_PACKAGE;
-  if (!CUSTOM_PROVIDER_PACKAGES.has(packageName)) {
+  if (!CUSTOM_PROVIDER_PACKAGES.has(packageName) && !isKeptStoredPackage(packageName, options.storedPackage)) {
     return { ok: false, error: 'Custom providers must use @ai-sdk/openai-compatible, @ai-sdk/openai, @ai-sdk/anthropic, or a supported built-in OpenCode adapter' };
   }
 
@@ -149,7 +185,7 @@ function validateCustomProviderConfig<Config>(providerId: string, config: Config
     if (!modelName) {
       return { ok: false, error: `Model "${trimmedId}" requires a name` };
     }
-    const normalizedModel: CustomProviderModel = { modelID: trimmedId, name: modelName };
+    const normalizedModel: CustomProviderModel = { modelID: isString(modelValue.modelID) && modelValue.modelID.trim() || trimmedId, name: modelName };
     normalizedModels[trimmedId] = normalizedModel;
     const modelType = MODEL_TYPE_SCHEMA.safeParse(modelValue.type).data;
     if (modelType) normalizedModel.type = modelType;
@@ -188,6 +224,16 @@ function validateCustomProviderConfig<Config>(providerId: string, config: Config
     }
     if (Array.isArray(modelValue.variants)) {
       normalizedModel.variants = toModelVariants(modelValue.variants);
+    }
+    if (modelValue.cost === null) {
+      normalizedModel.cost = null;
+    } else if (modelValue.cost !== undefined) {
+      const price = MODEL_PRICE_SCHEMA.safeParse(modelValue.cost);
+      if (!price.success) {
+        return { ok: false, error: `Model "${trimmedId}" prices need input and output, each a number of 0 or more` };
+      }
+      const { cache, ...base } = price.data;
+      normalizedModel.cost = cache && Object.keys(cache).length > 0 ? { ...base, cache } : base;
     }
   }
 
@@ -280,8 +326,8 @@ function assertStoredOrKnownModalities(
   }
 }
 
-function mergeCustomProviderConfig(existingValue: Parameters<typeof toProviderEntity>[0], normalizedConfig: CustomProviderConfig): ProviderEntity {
-  const existing = toProviderEntity(existingValue);
+function mergeCustomProviderConfig(stored: Pick<SectionLookup, 'value' | 'legacy'>, normalizedConfig: CustomProviderConfig): ProviderEntity {
+  const existing = toProviderEntity(stored.value);
   const mergedSettings = { ...(existing.settings ?? {}), ...(normalizedConfig.settings ?? {}) } satisfies ProviderEntity['settings'];
   if (mergedSettings.tls === null) delete mergedSettings.tls;
 
@@ -297,6 +343,18 @@ function mergeCustomProviderConfig(existingValue: Parameters<typeof toProviderEn
       }
       if (Array.isArray(mergedModel.variants) && mergedModel.variants.length === 0) {
         delete mergedModel.variants;
+      }
+      if (normalizedModel.cost !== undefined) {
+        const storedCost = existingModel?.cost;
+        const storedEntries = Array.isArray(storedCost) ? storedCost : [storedCost];
+        const tiers = storedEntries.filter((entry) => isRecord(entry) && isRecord(entry.tier));
+        if (normalizedModel.cost) {
+          if (tiers.length > 0) mergedModel.cost = [normalizedModel.cost, ...tiers];
+        } else if (tiers.length > 0) {
+          mergedModel.cost = storedCost && !Array.isArray(storedCost) ? storedCost : tiers;
+        } else {
+          delete mergedModel.cost;
+        }
       }
       return [modelId, mergedModel];
     }),
@@ -315,18 +373,12 @@ function mergeCustomProviderConfig(existingValue: Parameters<typeof toProviderEn
   if (!Object.prototype.hasOwnProperty.call(normalizedConfig, 'env')) {
     delete merged.env;
   }
-  return toProviderEntity(merged);
+  return withUnprojectedProviderFields(stored, toProviderEntity(merged));
 }
 
-function upsertProviderConfig<Config>(providerId: string, config: Config, workingDirectory: string | null, scope: string = 'user', options: ProviderValidationOptions = {}) {
+function upsertProviderConfig<Config>(providerId: string, config: Config, workingDirectory: string | null, scope: string = 'user', options: ProviderValidationOptions = {}, beforeWrite?: (entry: ProviderEntity) => void) {
   const layers = readConfigLayers(workingDirectory);
-  const validated = validateCustomProviderConfig(providerId, config, { ...options, layers });
-  if (!validated.ok) {
-    const error = Object.assign(new Error(validated.error), { statusCode: 400 });
-    throw error;
-  }
-
-  let targetPath = getUserProviderPath(layers, validated.value.providerId);
+  let targetPath = getUserProviderPath(layers, providerId);
 
   if (scope === 'project') {
     if (!workingDirectory) {
@@ -343,8 +395,13 @@ function upsertProviderConfig<Config>(providerId: string, config: Config, workin
   }
 
   const targetConfig = getConfigForPath(layers, targetPath);
-  const existing = readSectionEntry(targetConfig, 'providers', validated.value.providerId).value;
-  const mergedConfig = mergeCustomProviderConfig(existing, validated.value.config);
+  const stored = readSectionEntry(targetConfig, 'providers', providerId);
+  const validated = validateCustomProviderConfig(providerId, config, { ...options, layers, storedPackage: toProviderEntity(stored.value).package });
+  if (!validated.ok) {
+    const error = Object.assign(new Error(validated.error), { statusCode: 400 });
+    throw error;
+  }
+  const mergedConfig = mergeCustomProviderConfig(stored, validated.value.config);
   writeSectionEntry(targetConfig, 'providers', validated.value.providerId, mergedConfig);
 
   if (Array.isArray(targetConfig.disabled_providers)) {
@@ -354,6 +411,7 @@ function upsertProviderConfig<Config>(providerId: string, config: Config, workin
   }
 
   const writePath = targetPath || CONFIG_FILE;
+  beforeWrite?.(mergedConfig);
   writeConfig(targetConfig, writePath);
 
   const { userConfig } = layers;

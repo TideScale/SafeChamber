@@ -27,7 +27,7 @@ import {
   resolveGlobalSessionDirectory,
 } from '@/stores/useGlobalSessionsStore';
 import { createSessionLineage } from '@/stores/sessionLineage';
-import { refreshTrayQuotas, useQuotaStore } from '@/stores/useQuotaStore';
+import { quotaDropdownProviderIds, quotaScopeOf, refreshTrayQuotas, useQuotaStore } from '@/stores/useQuotaStore';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { formatWindowLabel, formatQuotaWindowValueLabel, quotaProviderList } from '@/lib/quota';
 import { formatMessage, useI18nStore } from '@/lib/i18n';
@@ -39,7 +39,7 @@ import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { resolveProjectForSessionDirectory, normalizeProjectPath } from '@/lib/projectResolution';
 import { isSessionDirectoryAdmitted } from '@/sync/session-admission-rule';
 import { CHAT_DRAFT_PROJECT_ID, isChatDirectoryPath } from '@/lib/chatDirectories';
-import { isSpaceDirectory } from '@/lib/spaces/space-route';
+import { spaceIdOfLocation } from '@/lib/locations/location';
 import { getSessionPinList, isSessionPinned } from '@/lib/sessionPins';
 import { useSessionPinnedStore } from '@/stores/useSessionPinnedStore';
 import { sessionHasSidebarRow } from '@/lib/sidebarSessionRows';
@@ -188,7 +188,10 @@ const resolveSessionSubtitle = (
 const buildUsage = (): TrayUsage => {
   const { dictionary } = useI18nStore.getState();
   const t = (key: Parameters<typeof formatMessage>[1], params?: Parameters<typeof formatMessage>[2]) => formatMessage(dictionary, key, params);
-  const { results, dropdownProviderIds, displayMode, extensionProviders } = useQuotaStore.getState();
+  const quotas = useQuotaStore.getState();
+  const { results, extensionProviders } = quotaScopeOf(quotas);
+  const dropdownProviderIds = quotaDropdownProviderIds(quotas);
+  const { displayMode } = quotas;
   const mode: TrayUsage['mode'] = displayMode === 'remaining' ? 'remaining' : 'usage';
   if (!dropdownProviderIds.length) return { mode, groups: [] };
 
@@ -351,6 +354,7 @@ const buildSnapshot = (instanceName: string, includeTray: boolean): TraySnapshot
       live,
       planSessionIds: new Set(),
       folderByMember: new Map(),
+      doneHintEnabled: useUIStore.getState().sessionDoneHintEnabled,
     };
     return factsContext;
   };
@@ -390,7 +394,7 @@ const buildSnapshot = (instanceName: string, includeTray: boolean): TraySnapshot
     }
     return sessionHasSidebarRow(session, {
       isAdmitted,
-      isPlaced: isSpaceDirectory(directory)
+      isPlaced: spaceIdOfLocation(directory) !== null
         || resolveDirectoryProject(directory) !== null,
       isPinned: isSessionPinned(pinnedIds, session.directory, session.id),
       zones: sections,

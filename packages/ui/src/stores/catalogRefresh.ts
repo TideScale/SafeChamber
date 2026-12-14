@@ -130,6 +130,8 @@ export function catalogRefreshTasks(
         refreshUsageAfterCredentialChange,
         refreshCredentialReaders,
       ];
+    case "integration":
+      return [refreshCredentialReaders];
     case "config":
       return [() => refreshAgents(eventDirectories), () => refreshCommands(eventDirectories), ...catalogRefreshTasks("provider", eventDirectories), refreshSkills, refreshMcp, refreshPlugins, refreshWebSearchIfLoaded];
     case "project":
@@ -152,6 +154,7 @@ const inFlightRefreshes = new WeakMap<object, Map<string | RefreshTask, Map<stri
 
 export async function refreshStoresForCatalogKinds(
   reloads: ReadonlyMap<CatalogKind, readonly string[]>,
+  options: { globalConfig?: boolean; configReaders?: ReadonlySet<() => void> } = {},
 ): Promise<void> {
   const sdk = opencodeClient.getSdkClient();
   const inFlight = inFlightRefreshes.get(sdk) ?? new Map<string | RefreshTask, Map<string, RefreshRequest>>();
@@ -177,16 +180,20 @@ export async function refreshStoresForCatalogKinds(
       providers = true;
       for (const directory of directories) providerDirectories.add(directory);
     }
-    if (kind === "credential") {
-      credentials = true;
+    if (kind === "credential" || (kind === "config" && options.globalConfig)) {
       for (const directory of credentialReaderDirectories()) providerDirectories.add(directory);
     }
+    if (kind === "credential") credentials = true;
     const kindTasks = catalogRefreshTasks(kind, directories);
     const scopedTasks = kind === "config" ? 3
       : kind === "agent" || kind === "command" || kind === "provider" || kind === "model" || kind === "credential" ? 1 : 0;
     for (const task of kindTasks.slice(scopedTasks)) {
       tasks.set(task, task);
     }
+  }
+  const configReaders = options.configReaders;
+  if (configReaders && tasks.has(refreshCredentialReaders)) {
+    tasks.set(refreshCredentialReaders, async () => notifyCredentialChanged(configReaders));
   }
   if (agents) {
     for (const directory of catalogRefreshDirectories([...agentDirectories])) {

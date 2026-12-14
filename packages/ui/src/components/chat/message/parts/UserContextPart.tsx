@@ -277,6 +277,7 @@ const UserContextPart: React.FC<{
         case 'guest-pr':
         case 'session':
         case 'session-message':
+        case 'lead-return':
             return null;
         case 'shared-page':
             return <ReceivedPageCard payload={payload} />;

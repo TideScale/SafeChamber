@@ -1,4 +1,5 @@
 import React from 'react';
+import { SettingsProjectSelector } from '@/components/sections/shared/SettingsProjectSelector';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui';
@@ -24,7 +25,6 @@ import { useSettingsDirectory } from '@/hooks/useSettingsDirectory';
 import { useShallow } from 'zustand/react/shallow';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { cn } from '@/lib/utils';
-import { SettingsProjectSelector } from '@/components/sections/shared/SettingsProjectSelector';
 import { SettingsSidebarNoMatches, SettingsSidebarSearch } from '@/components/sections/shared/SettingsSidebarSearch';
 import { matchesRankQuery } from '@/lib/search/fuzzySearch';
 import { Icon } from "@/components/icon/Icon";
@@ -453,7 +453,7 @@ const CommandListItem: React.FC<CommandListItemProps> = ({
           </div>
 
           {command.description && (
-            <div className="typography-micro text-muted-foreground truncate leading-tight">
+            <div className="typography-micro text-muted-foreground oc-truncate leading-tight">
               {command.description}
             </div>
           )}

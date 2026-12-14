@@ -13,6 +13,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { Icon } from '@/components/icon/Icon';
 import { cn, getRevealLabelKey } from '@/lib/utils';
+import type { FileManager } from '@/lib/api/files-api';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { toast } from '@/components/ui';
 import { PROJECT_ICON_MAP, resolveProjectColor, ProjectIconImage } from '@/lib/projectMeta';
@@ -20,6 +21,11 @@ import { useThemeSystem } from '@/contexts/useThemeSystem';
 import { useI18n } from '@/lib/i18n';
 import { CrossfadeZoneHeader } from './CrossfadeZoneHeaders';
 import { useProjectFolderMissing } from './useProjectFolderMissing';
+import { openMachineWorkDialog } from '@/components/machine-work/machineWorkDialogState';
+import { useHasPairedMachines } from '@/hooks/useMachines';
+import { traitsOf } from '@/lib/locations/traits';
+import { machinePathOf } from '@/lib/locations/location';
+import { ProjectMachineMark } from '../works/MachineStatus';
 
 type ProjectIdentityProps = {
   id: string;
@@ -28,6 +34,7 @@ type ProjectIdentityProps = {
   projectColor?: string;
   projectIconImage?: { mime: string; updatedAt: number; source: 'custom' | 'auto' };
   projectIconBackground?: string;
+  projectDirectory?: string;
 };
 
 type ProjectHeaderIdentityProps = ProjectIdentityProps & {
@@ -35,6 +42,7 @@ type ProjectHeaderIdentityProps = ProjectIdentityProps & {
   alwaysShowActions?: boolean;
   keepIconWithCollapse?: boolean;
   labelClassName?: string;
+  machineClassName?: string;
 };
 
 type ProjectPickerOption = ProjectIdentityProps & { projectDescription: string };
@@ -50,6 +58,8 @@ const ProjectHeaderIdentity: React.FC<ProjectHeaderIdentityProps> = ({
   alwaysShowActions = false,
   keepIconWithCollapse = false,
   labelClassName,
+  projectDirectory,
+  machineClassName,
 }) => {
   const { currentTheme } = useThemeSystem();
   const projectIconName = projectIcon ? PROJECT_ICON_MAP[projectIcon] : null;
@@ -101,6 +111,7 @@ const ProjectHeaderIdentity: React.FC<ProjectHeaderIdentityProps> = ({
         )}
       </span>
       <span className={cn('truncate font-medium text-foreground typography-ui-label', labelClassName)}>{projectLabel}</span>
+      <ProjectMachineMark directory={projectDirectory} className={machineClassName} />
       {hasCollapseControl && keepIconWithCollapse ? (
         <Icon
           name={isCollapsed ? 'arrow-right-s' : 'arrow-down-s'}
@@ -115,7 +126,6 @@ interface SortableProjectItemProps extends ProjectIdentityProps {
   disabled?: boolean;
   sortGroup?: string;
   projectDescription: string;
-  projectDirectory?: string;
   isCollapsed: boolean;
   isRepo: boolean;
   hideDirectoryControls: boolean;
@@ -130,9 +140,10 @@ interface SortableProjectItemProps extends ProjectIdentityProps {
   onOpenSourceBoard?: () => void;
   onNewFolder?: () => void;
   onOpenFolder?: () => void;
-  onRenameStart: () => void;
+  fileManager?: FileManager;
+  onRenameStart?: () => void;
   onArchiveAll?: () => void;
-  onClose: () => void;
+  onClose?: () => void;
   children?: React.ReactNode;
   showCreateButtons?: boolean;
   hideHeader?: boolean;
@@ -189,6 +200,7 @@ export const SortableProjectItem: React.FC<SortableProjectItemProps> = ({
   onOpenSourceBoard,
   onNewFolder,
   onOpenFolder,
+  fileManager,
   onRenameStart,
   onArchiveAll,
   onClose,
@@ -227,7 +239,7 @@ export const SortableProjectItem: React.FC<SortableProjectItemProps> = ({
 
   const handleCopyPath = React.useCallback(() => {
     if (!projectDirectory) return;
-    void copyTextToClipboard(projectDirectory)
+    void copyTextToClipboard(machinePathOf(projectDirectory))
       .then((result) => {
         if (result.ok) {
           toast.success(t('sessions.sidebar.project.copyPath.success'));
@@ -238,6 +250,8 @@ export const SortableProjectItem: React.FC<SortableProjectItemProps> = ({
       .catch(() => toast.error(t('sessions.sidebar.project.copyPath.error')));
   }, [projectDirectory, t]);
 
+  const hasMachines = useHasPairedMachines();
+  const canSendToMachine = hasMachines && !hideDirectoryControls && Boolean(projectDirectory) && !traitsOf(projectDirectory).ownServer;
   const renderProjectMenuItems = (Item: React.ElementType) => (
     <>
       {showCreateButtons && !isRepo && !hideDirectoryControls && onNewSession && (
@@ -270,6 +284,12 @@ export const SortableProjectItem: React.FC<SortableProjectItemProps> = ({
           {t('sourceBoard.title')}
         </Item>
       )}
+      {canSendToMachine && projectDirectory && (
+        <Item onClick={() => openMachineWorkDialog({ kind: 'use-project', directory: projectDirectory, label: projectLabel })}>
+          <Icon name="server" className="me-1.5 h-4 w-4" />
+          {t('machineWork.send.menu')}
+        </Item>
+      )}
       {!hideDirectoryControls && onNewFolder && (
         <Item onClick={onNewFolder}>
           <Icon name="folder-add" className="me-1.5 h-4 w-4" />
@@ -279,7 +299,10 @@ export const SortableProjectItem: React.FC<SortableProjectItemProps> = ({
       {onOpenFolder && (
         <Item onClick={onOpenFolder}>
           <Icon name="folder-received" className="me-1.5 h-4 w-4" />
-          {t(getRevealLabelKey())}
+          {t(fileManager === 'finder' ? 'common.revealPath.finder'
+            : fileManager === 'explorer' ? 'sessions.sidebar.project.actions.showInExplorer'
+            : fileManager === 'other' ? 'sessions.sidebar.project.actions.showInFileManager'
+            : getRevealLabelKey())}
         </Item>
       )}
       {projectDirectory && (
@@ -288,20 +311,24 @@ export const SortableProjectItem: React.FC<SortableProjectItemProps> = ({
           {t('sessions.sidebar.project.actions.copyPath')}
         </Item>
       )}
-      <Item onClick={onRenameStart}>
-        <Icon name="pencil-ai" className="me-1.5 h-4 w-4" />
-        {t('sessions.sidebar.project.actions.edit')}
-      </Item>
+      {onRenameStart ? (
+        <Item onClick={onRenameStart}>
+          <Icon name="pencil-ai" className="me-1.5 h-4 w-4" />
+          {t('sessions.sidebar.project.actions.edit')}
+        </Item>
+      ) : null}
       {onArchiveAll && (
         <Item onClick={onArchiveAll}>
           <Icon name="archive" className="me-1.5 h-4 w-4" />
           {t('sessions.sidebar.project.actions.archiveAll')}
         </Item>
       )}
-      <Item onClick={onClose} className="text-destructive focus:text-destructive">
-        <Icon name="close" className="me-1.5 h-4 w-4" />
-        {t('sessions.sidebar.project.actions.closeProject')}
-      </Item>
+      {onClose ? (
+        <Item onClick={onClose} className="text-destructive focus:text-destructive">
+          <Icon name="close" className="me-1.5 h-4 w-4" />
+          {t('sessions.sidebar.project.actions.closeProject')}
+        </Item>
+      ) : null}
     </>
   );
 
@@ -373,6 +400,7 @@ export const SortableProjectItem: React.FC<SortableProjectItemProps> = ({
               ref={setActivatorNodeRef}
               className={cn('relative flex items-center gap-1 py-1 ps-4 pe-3.5', !disabled && 'cursor-grab active:cursor-grabbing')}
               {...attributes}
+              aria-disabled={undefined}
               {...listeners}
             >
               {isProjectPicker ? (
@@ -388,7 +416,7 @@ export const SortableProjectItem: React.FC<SortableProjectItemProps> = ({
                       )}
                       aria-label={t('sessions.sidebar.project.selectAria', { project: projectLabel })}
                     >
-                      <ProjectHeaderIdentity id={id} projectLabel={projectLabel} projectIcon={projectIcon} projectColor={projectColor} projectIconImage={projectIconImage} projectIconBackground={projectIconBackground} labelClassName={cn('[--oc-actions-inset:1.25rem]', headerLabelMaskClass)} />
+                      <ProjectHeaderIdentity id={id} projectLabel={projectLabel} projectIcon={projectIcon} projectColor={projectColor} projectIconImage={projectIconImage} projectIconBackground={projectIconBackground} labelClassName={cn('[--oc-actions-inset:1.25rem]', headerLabelMaskClass)} projectDirectory={projectDirectory} machineClassName={headerCoveredFadeClass} />
                       <Icon name="arrow-down-s" className={cn('h-3.5 w-3.5 flex-shrink-0 text-muted-foreground', headerCoveredFadeClass)} />
                       {projectDirectory ? <DirectoryActionIndicator directory={projectDirectory} className={cn('ms-auto', headerCoveredFadeClass)} /> : null}
                     </button>
@@ -428,6 +456,8 @@ export const SortableProjectItem: React.FC<SortableProjectItemProps> = ({
                       alwaysShowActions={alwaysShowActions}
                       keepIconWithCollapse={mobileVariant}
                       labelClassName={cn('[--oc-actions-inset:1.25rem]', headerLabelMaskClass)}
+                      projectDirectory={projectDirectory}
+                      machineClassName={headerCoveredFadeClass}
                     />
                     {folderMissing ? (
                       <span

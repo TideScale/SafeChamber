@@ -44,6 +44,8 @@ own their contracts in `project-context/DOCUMENTATION.md` and
 - VS Code adds workspace folders through its host and offers no clone or OpenCode
   import entry. Mobile sheets keep the shared overlay width and avoid autofocus
   that would cover the folder list with the keyboard.
+- VS Code session-tabs mode passes the chosen workspace, folder and lead draft
+  intent from the sidebar to the editor that will own the draft.
 - Forks inside an isolated space stay there because a host worktree contains none
   of the space's changes. Goal and review loops require the OpenChamber server,
   so VS Code only displays their state.
@@ -97,6 +99,10 @@ own their contracts in `project-context/DOCUMENTATION.md` and
 - A task's target session and base branch belong to its selected project and clear
   on a project change. Non-Git projects save in-directory runs; switching isolation
   off sends explicit choices so the stored task cannot retain isolation.
+- A task's check command is saved trimmed and left out when empty, which removes
+  it from the stored task. A skipped run is not a failure: its reason shows as a
+  neutral note on the task, and a Run now the check skipped shows the reason as
+  an info toast and opens no session, since none was created.
 - Opening a scheduled run uses the session's own directory, including linked
   worktrees. A session missing from the global cache is fetched before routing,
   since a run can create it after that cache last loaded.

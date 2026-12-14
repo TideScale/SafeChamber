@@ -1,46 +1,41 @@
 ---
 title: Een apparaat verbinden
-description: Koppel uw telefoon, desktop of een andere browser met een eenmalige QR-code aan uw OpenChamber-server.
+description: Koppel de OpenChamber-telefoonapp aan uw computer met een eenmalige QR-code.
 ---
 
 # Een apparaat verbinden
 
-Koppel een ander apparaat aan uw OpenChamber-server door een eenmalige QR-code te scannen. Dat kan de mobiele app, desktopapp of een browser op een andere computer zijn. Dit is de aanbevolen manier: u hoeft geen poorten open te zetten of adressen in te voeren.
+Scan een eenmalige QR-code om de [OpenChamber-telefoonapp](/nl/mobile/) toegang te geven tot uw computer. Wilt u een andere OpenChamber-computer verbinden, [gebruik dan een koppellink](/nl/remote-instances/#toevoegen-met-een-koppellink).
 
 ## Een apparaat koppelen
 
-1. Open op de computer waarop OpenChamber draait **Instellingen → Remote-instanties → Verbinden met deze server** en klik op **Apparaat toevoegen**.
-2. Geef het apparaat een herkenbare naam, bijvoorbeeld *Mijn iPhone*.
-3. Kies waar u het apparaat gaat gebruiken:
-   - **Alleen deze computer:** voor apps op dezelfde computer
-   - **Alleen thuisnetwerk:** rechtstreeks via uw wifi. Staat **De versleutelde relay ook toestaan als u niet thuis bent** uit, dan is het apparaat buiten dat netwerk niet bereikbaar en krijgt het geen meldingen, want meldingen bereiken een telefoon via internet
-   - **Overal:** thuis en daarbuiten; buiten uw netwerk gaat het verkeer via de [Privérelay](/nl/private-relay/), een end-to-endversleutelde tunnel die geen inrichting vereist
-4. Klik op **QR-code maken**.
-5. Gebruik de code op het andere apparaat:
-   - **mobiele app:** tik op **QR-code scannen** op het verbindingsscherm of in de instantielijst
-   - **desktopapp:** kopieer in plaats daarvan de verbindingslink en open die op de computer met de desktopapp, die om bevestiging vraagt voordat hij verbindt. U kunt de link ook plakken bij **Instellingen → Remote-instanties → Andere OpenChamber-servers → Link importeren**
+1. Open op de computer waarop OpenChamber draait **Instellingen › Machines › Wie deze computer kan gebruiken**, klik op **Deze computer gebruiken vanaf een telefoon of andere computer** en kies **Telefoon (QR-code)** voor een QR-code.
+2. Geef het apparaat een naam (bijv. *Mijn iPhone*), zodat u het later herkent.
+3. Kies waar u het apparaat gebruikt:
+   - **Alleen deze computer**: voor apps die op dezelfde machine draaien
+   - **Alleen thuisnetwerk**: maakt rechtstreeks verbinding via uw wifi. Staat **De versleutelde relay ook toestaan als u niet thuis bent** uit, dan werkt het apparaat buiten dit netwerk niet en krijgt het geen meldingen, want meldingen bereiken een telefoon via internet
+   - **Overal**: werkt thuis en onderweg; verkeer van buitenshuis gaat via de [privérelay](/nl/private-relay/), een end-to-end versleutelde tunnel die u niet hoeft in te stellen
+4. Klik op **QR-code aanmaken**.
+5. Tik in de telefoonapp op **QR-code scannen** in het verbindingsscherm of in de lijst met verbindingen en scan de code.
 
-Het venster sluit vanzelf zodra het apparaat verbindt. Het apparaat verschijnt met een actuele status in de lijst. De koppeling is klaar.
+Het dialoogvenster sluit zodra de telefoon verbinding maakt, en de telefoon verschijnt bij **Wie deze computer kan gebruiken**. Lukt het verbinden niet, zie dan [Toegang op afstand](/nl/troubleshooting/remote-access/).
 
-## Hoe blijft koppelen veilig?
+## Waarom koppelen veilig is
 
-- **De QR-code is eenmalig.** Zodra een apparaat haar gebruikt, werkt ze niet meer. Een ongebruikte code verloopt vanzelf.
-- **Elk apparaat krijgt een eigen token.** Scannen onthult uw interfacewachtwoord niet. Het token van één apparaat kan niet worden gebruikt om zich als een ander apparaat voor te doen.
-- **U houdt de controle.** Elk gekoppeld apparaat staat met naam, platform en verbindingsstatus in de lijst. U kunt de toegang op elk moment intrekken.
-- **Verkeer buitenshuis is end-to-endversleuteld.** Bij **Overal** gaat verkeer buiten uw netwerk via de [Privérelay](/nl/private-relay/), die de inhoud niet kan lezen.
+- **De QR-code werkt één keer.** Hij werkt niet meer zodra een apparaat hem gebruikt, en verloopt vanzelf als niemand hem gebruikt.
+- **Elk apparaat krijgt een eigen token.** Bij het scannen wordt uw interfacewachtwoord nooit prijsgegeven, en het token van het ene apparaat kan niet worden gebruikt om zich als een ander voor te doen.
+- **U houdt de controle.** Elk item laat zien hoe en wanneer het apparaat toegang kreeg. U kunt de toegang op elk moment intrekken.
+- **Verkeer van buitenshuis is end-to-end versleuteld.** Met **Overal** gaat verkeer buiten uw netwerk via de [privérelay](/nl/private-relay/), die niet kan lezen wat erdoorheen gaat.
 
 ## Gekoppelde apparaten beheren
 
-**Instellingen → Remote-instanties → Verbinden met deze server** toont alle apparaten die deze server kunnen bereiken. Een groene stip betekent online. U ziet ook of de verbinding via het lokale netwerk of de relay loopt.
+Open **Instellingen → Machines → Wie deze computer kan gebruiken**. Kies **Intrekken** bij het item van de telefoon om de toegang te beëindigen.
 
-- **Intrekken** verbreekt de toegang onmiddellijk. Koppel het apparaat met een nieuwe QR-code als u het weer toegang wilt geven.
-- **Ingetrokken apparaten wissen** ruimt de lijst op.
+De telefoon houdt een eigen lijst met verbindingen bij. Open die lijst terwijl u verbonden bent om **Je machines** te zien. Tik op een machine om de telefoon ermee te verbinden. Kan de telefoon het adres niet bereiken, scan of plak dan een koppellink die op die machine is gemaakt.
 
-Hetzelfde fysieke apparaat behoudt één vermelding, ook als het zich later opnieuw aanmeldt. Er ontstaan dus geen dubbele vermeldingen.
+## Verbinden vanaf de opdrachtregel
 
-## Verbinden via de opdrachtregel
-
-Draait de server zonder geopende interface, maak dan een verbindingslink vanuit een terminal op die computer.
+Draait de server zonder interface (geen UI geopend), maak dan een verbindingslink aan vanuit een terminal op die machine.
 
 Voor een apparaat op hetzelfde netwerk:
 
@@ -48,27 +43,21 @@ Voor een apparaat op hetzelfde netwerk:
 openchamber connect-url --port 3000 --qr
 ```
 
-Voor een apparaat dat **overal** moet kunnen verbinden, gelijk aan de keuze **Overal** in het venster:
+Voor een apparaat dat **overal** vandaan moet kunnen verbinden, het equivalent van **Overal** kiezen in het dialoogvenster:
 
 ```bash
 openchamber connect-url --relay --qr
 ```
 
-Een link met `--relay` bevat beide routes. Het apparaat verbindt rechtstreeks via het lokale netwerk als het de server kan bereiken en valt buitenshuis terug op de [Privérelay](/nl/private-relay/). De relay start vanzelf: een draaiende instantie neemt de link binnen een minuut over, een gestopte instantie bij de volgende start.
+Een `--relay`-link bevat beide routes, net als die uit het dialoogvenster: het apparaat maakt rechtstreeks verbinding via uw lokale netwerk als het de server kan bereiken, en valt onderweg terug op de [privérelay](/nl/private-relay/). De relay start vanzelf: een draaiende instantie pikt de link binnen een minuut op, een gestopte bij de volgende start.
 
-> De directe route werkt alleen als de server op uw netwerk luistert. Standaard luistert OpenChamber alleen op de eigen computer. Start met `--lan` om het via wifi bereikbaar te maken. De opdracht waarschuwt met `[LAN_UNREACHABLE]` als de directe route niet vanaf andere apparaten bruikbaar is. Een `--relay`-link werkt dan nog steeds, maar altijd via de relay.
+> De directe route werkt alleen als de server echt op uw netwerk luistert. Standaard luistert OpenChamber alleen op de machine zelf. Start het met `--lan` om het via wifi bereikbaar te maken. De opdracht waarschuwt u (`[LAN_UNREACHABLE]`) als de directe route van de link vanaf andere apparaten niet bruikbaar is; een `--relay`-link werkt dan nog steeds, alleen altijd via de relay.
 
-De getoonde link en QR-code werken net als die uit het instellingenvenster: eenmalig, met vervaltijd en intrekbaar.
-
-Wilt u een desktopapp koppelen, open dan de getoonde link op de computer waar die app draait. De app vraagt om bevestiging en verbindt. Op macOS:
-
-```bash
-open 'openchamber://connect?v=2&p=...'
-```
+De getoonde link en QR-code werken precies zoals die uit het instellingenvenster: eenmalig, met een vervaldatum en in te trekken.
 
 ## Zie ook
 
-- [Privérelay](/nl/private-relay/) voor verbindingen via Overal en wat de relay wel en niet kan zien
-- [Mobiele apps](/nl/mobile/) om de iOS- of Android-app te installeren
-- [Remote-instanties](/nl/remote-instances/) om de desktopapp via SSH of links te verbinden
-- [Toegang op afstand](/nl/troubleshooting/remote-access/) als een apparaat niet verbindt
+- [Privérelay](/nl/private-relay/): hoe verbindingen met "Overal" werken en wat de relay wel en niet kan zien
+- [Mobiele apps en PWA](/nl/mobile/): installeer de iOS- of Android-app
+- [Machines](/nl/remote-instances/): verbind een andere computer via een koppellink, het adres of SSH
+- [Toegang op afstand](/nl/troubleshooting/remote-access/): als een apparaat geen verbinding maakt

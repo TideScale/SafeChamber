@@ -9,6 +9,16 @@ import { hasMessage, isNonEmptyString } from './guards.js';
 const parseJsonBody = express.json({ limit: '1mb' });
 
 const responseStyleInstructionSchema = z.string().nullable().optional();
+const agentSwitchSchema = z.object({ agent: z.string().min(1) });
+
+const directoryHeader = (header: string | undefined) => {
+  if (!header) return '';
+  try {
+    return decodeURIComponent(header);
+  } catch {
+    return header;
+  }
+};
 
 export interface SessionKnowledgeRouteDependencies {
   sessionKnowledgeRuntime: Pick<ReturnType<typeof createSessionKnowledgeRuntime>, 'sync' | 'collectSummaryForSession' | 'collectSummary' | 'setPin'>;
@@ -27,6 +37,14 @@ export const registerSessionKnowledgeRoutes = (app: Application, dependencies: S
     const parsedResponseStyleInstruction = responseStyleInstructionSchema.safeParse(body.responseStyleInstruction);
     const responseStyleInstruction = parsedResponseStyleInstruction.success ? parsedResponseStyleInstruction.data : undefined;
     return res.json({ synced: await sessionKnowledgeRuntime.sync(sessionId, directory, responseStyleInstruction) });
+  });
+
+  app.post('/api/session/:sessionId/agent', parseJsonBody, async (req, _res, next) => {
+    const directory = directoryHeader(req.get('x-opencode-directory'));
+    const switched = agentSwitchSchema.safeParse(req.body);
+    const sessionId = req.params.sessionId;
+    if (sessionId && directory && switched.success) await sessionKnowledgeRuntime.sync(sessionId, directory, undefined, switched.data.agent);
+    next();
   });
 
   app.get('/api/session-knowledge/summary', async (req, res) => {
@@ -55,7 +73,9 @@ export const registerSessionKnowledgeRoutes = (app: Application, dependencies: S
       return res.status(400).json({ error: 'sessionId, directory, kind, id and pinned are required' });
     }
     try {
-      return res.json({ pins: await sessionKnowledgeRuntime.setPin(sessionId, directory, kind, id, body.pinned) });
+      const copy = z.object({ body: z.string(), title: z.string() }).optional().safeParse(body.copy);
+      if (!copy.success) return res.status(400).json({ error: 'Invalid pin copy' });
+      return res.json({ pins: await sessionKnowledgeRuntime.setPin(sessionId, directory, kind, id, body.pinned, copy.data) });
     } catch (error) {
       return res.status(500).json({ error: (hasMessage(error) ? error.message : undefined) ?? 'Unable to update pin' });
     }

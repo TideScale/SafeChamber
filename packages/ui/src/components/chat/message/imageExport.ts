@@ -1,4 +1,5 @@
 import { isCapacitorMobileApp } from '@/apps/mobileNativeChrome';
+import { themeFontEmbedCSS } from '@/lib/theme/themeFonts';
 import type { VSCodeAPI } from '@/lib/api/types';
 import { isVSCodeRuntime } from '@/lib/desktop';
 import { loadedAppFontCSS } from '@/lib/fontLoader';
@@ -36,7 +37,8 @@ const isPainted = (element: HTMLElement, root: HTMLElement): boolean => {
 
 export const widenMessageImageExportOverflow = (root: HTMLElement): { left: number; right: number } => {
     const content = root.getBoundingClientRect();
-    const elements = Array.from(root.querySelectorAll<HTMLElement>('*')).filter(element => isPainted(element, root));
+    const elements = Array.from(root.querySelectorAll<HTMLElement>('*'))
+        .filter(element => window.getComputedStyle(element).display !== 'contents' && isPainted(element, root));
     const overflowing = elements.filter(element => {
         const bounds = element.getBoundingClientRect();
         return content.left - bounds.left > 1 || bounds.right - content.right > 1;
@@ -229,7 +231,7 @@ export const saveMessageImageExport = async ({ source, width, fileName, vscode }
             height: canvasHeight,
             pixelRatio: resolveMessageImageExportPixelRatio(canvasWidth, canvasHeight),
             backgroundColor,
-            fontEmbedCSS: [stylesheetFontCSS, appFontCSS].filter(Boolean).join('\n'),
+            fontEmbedCSS: [stylesheetFontCSS, appFontCSS, themeFontEmbedCSS()].filter(Boolean).join('\n'),
         });
         return await deliverMessageImage(dataUrl, fileName, vscode);
     } finally {

@@ -1,8 +1,12 @@
+import { isDeepStrictEqual } from 'node:util';
 import { appendManagedCommand, appendManagedPermissions, appendManagedPolicies, appendManagedPlugin, appendManagedSkills } from './managed-plugin-config.js';
 import { managedPermissionRules } from '../agent-tool/runtime.js';
 import { isLimitFailoverConfigured } from '../limit-failover/policy.js';
 import { isSharingAvailable } from '../share-pages/relay-client.js';
 import { materializeSessionTitlePlugin } from './session-title-plugin.js';
+import { materializePermissionHookPlugin } from '../permission-auto-accept/hook.js';
+import { policyFilePaths } from '../enterprise-mode.js';
+import { materializeAgentShellPlugin } from '../environment/agent-shell.js';
 export { retireClaudePlugin } from './retired-plugins.js';
 import { collectSkillEntriesFromRoots, createExternalPluginBridgeRuntime, registerExternalPluginBridgeRoutes } from './external-plugin-bridge.js';
 import { EXTENSION_AUTHORING_COMMAND, materializeAuthoringSkill } from '../guests/agent-context.js';
@@ -34,11 +38,12 @@ export interface ManagedConfigDependencies {
   dataDir?: string;
   env?: NodeJS.ProcessEnv;
   agentToolRuntime?: Pick<ReturnType<typeof createAgentToolRuntime>, 'materializePlugin' | 'createChildEnv'> & Partial<Pick<ReturnType<typeof createAgentToolRuntime>, 'ensureBridgeCredentials'>> | null;
-  limitFailoverRuntime?: { materializePlugin: () => Promise<string> } | null;
+  limitFailoverRuntime?: { materializePlugin: (instanceDir?: string) => Promise<string> } | null;
   readSettings: () => ManagedConfigSettings | null | Promise<ManagedConfigSettings | null>;
   listExtensionSkillDirectories?: () => Promise<string[]>;
   listExtensionPluginDirectories?: () => Promise<string[]>;
   openchamberVersion?: string;
+  materializeAuthoringCommands?: (targetDir: string) => Promise<Record<string, { description: string; template: string }>>;
   readPluginDenials?: () => Array<{ action: string; resource: string; effect: string }>;
   getOpenCodePluginDelivery?: () => OpenCodePluginDelivery;
 }
@@ -46,7 +51,7 @@ export interface ManagedConfigDependencies {
 interface ManagedConfigFile {
   plugins: string[];
   skills: string[];
-  commands: Record<string, Awaited<ReturnType<typeof materializeAuthoringSkill>>['command']>;
+  commands: Record<string, { description: string; template: string }>;
   permissions?: ReturnType<typeof managedPermissionRules>;
   policies?: Parameters<typeof appendManagedPolicies>[1];
 }
@@ -58,6 +63,8 @@ const DISABLED_BUILTIN_PLUGINS = ['-opencode.browser', '-opencode.tool.codemode-
 const BUILTIN_IMAGE_PLUGIN = '-opencode.tool.image-generate';
 
 const BUILTIN_AUTOMATION_PLUGIN = '-opencode.tool.automation';
+
+const PLUGIN_RELOAD_GRACE_MS = 5_000;
 
 export const createManagedConfigRuntime = ({
   fsPromises,
@@ -71,10 +78,19 @@ export const createManagedConfigRuntime = ({
   listExtensionSkillDirectories = async () => [],
   listExtensionPluginDirectories = async () => [],
   openchamberVersion,
+  materializeAuthoringCommands = async () => ({}),
   readPluginDenials = () => [],
   getOpenCodePluginDelivery,
 }: ManagedConfigDependencies) => {
-  const filePath = path.join(instanceDir, MANAGED_CONFIG_FILE_NAME);
+  const spacePermissionDefaultFile = env.OPENCHAMBER_SPACE_PERMISSION_DEFAULT_FILE;
+  const permissionLimitFiles = spacePermissionDefaultFile ? [...policyFilePaths(), spacePermissionDefaultFile] : undefined;
+  let managedDir = instanceDir;
+
+  const materializeAuthoring = async (targetDir: string) => {
+    const extension = await materializeAuthoringSkill({ fsPromises, instanceDir: targetDir, openchamberVersion });
+    const commands = { [EXTENSION_AUTHORING_COMMAND]: extension.command, ...await materializeAuthoringCommands(targetDir) };
+    return { skillsRoot: extension.skillsRoot, commands };
+  };
   const externalBridge = dataDir && getOpenCodePluginDelivery && agentToolRuntime?.ensureBridgeCredentials
     ? createExternalPluginBridgeRuntime({
       fsPromises,
@@ -84,10 +100,10 @@ export const createManagedConfigRuntime = ({
       ensureCredentials: () => agentToolRuntime.ensureBridgeCredentials?.() ?? null,
       isExternalLocal: () => getOpenCodePluginDelivery() === 'none',
       collectSkillsAndCommands: async () => {
-        const authoring = await materializeAuthoringSkill({ fsPromises, instanceDir, openchamberVersion });
+        const authoring = await materializeAuthoring(instanceDir);
         const skillRoots = [authoring.skillsRoot, ...await listExtensionSkillDirectories()];
         const skills = await collectSkillEntriesFromRoots(fsPromises, path, skillRoots);
-        const commands = [{ name: EXTENSION_AUTHORING_COMMAND, description: authoring.command.description, template: authoring.command.template }];
+        const commands = Object.entries(authoring.commands).map(([name, command]) => ({ name, description: command.description, template: command.template }));
         return { skills, commands };
       },
     })
@@ -95,8 +111,9 @@ export const createManagedConfigRuntime = ({
 
   const ownsConfigFile = () => (env.OPENCODE_CONFIG ?? '').trim().length === 0;
 
-  const writeConfigFile = async ({ disabled, directories, extensionPlugins, permissions, policies, skills, commands }: Awaited<ReturnType<typeof materializeEnabledPlugins>>) => {
-    await fsPromises.mkdir(instanceDir, { recursive: true });
+  const writeConfigFile = async (targetDir: string, { disabled, directories, extensionPlugins, permissions, policies, skills, commands }: Awaited<ReturnType<typeof materializeEnabledPlugins>>) => {
+    const filePath = path.join(targetDir, MANAGED_CONFIG_FILE_NAME);
+    await fsPromises.mkdir(targetDir, { recursive: true });
     const config: ManagedConfigFile = { plugins: [...disabled, ...directories, ...extensionPlugins], skills, commands };
     if (policies.length > 0) config.policies = policies;
     if (permissions.length > 0) config.permissions = permissions;
@@ -111,7 +128,7 @@ export const createManagedConfigRuntime = ({
     }
   };
 
-  const materializeEnabledPlugins = async () => {
+  const materializeEnabledPlugins = async (targetDir: string) => {
     const settings = await Promise.resolve(readSettings()).catch(() => null);
     const includeControl = settings?.agentControlToolEnabled !== false;
     const includeSchedule = settings?.agentScheduleToolEnabled !== false;
@@ -131,62 +148,150 @@ export const createManagedConfigRuntime = ({
     const directories = [];
     let permissions: ReturnType<typeof managedPermissionRules> = [];
     if (agentToolRuntime && (includeControl || includeSchedule || includeWeb || includeMemory || includeKnowledge || includeNotify || includeRender || includeImage || includeSecret || includeUsage || includeTerminal || includeActions || includeWorkflow)) {
-      directories.push(await agentToolRuntime.materializePlugin({ includeControl, includeSchedule, includeWeb, includeMemory, includeKnowledge, includeNotify, includeRender, includeShare, includeImage, includeSecret, includeUsage, includeTerminal, includeActions, includeWorkflow }));
-      permissions = managedPermissionRules({ includeWorkflow });
+      directories.push(await agentToolRuntime.materializePlugin({ includeControl, includeSchedule, includeWeb, includeMemory, includeKnowledge, includeNotify, includeRender, includeShare, includeImage, includeSecret, includeUsage, includeTerminal, includeActions, includeWorkflow }, targetDir));
+      permissions = managedPermissionRules({ includeControl, includeWorkflow });
     }
     if (agentToolRuntime && limitFailoverRuntime && isLimitFailoverConfigured(settings)) {
-      directories.push(await limitFailoverRuntime.materializePlugin());
+      directories.push(await limitFailoverRuntime.materializePlugin(targetDir));
     }
-    directories.push(await materializeSessionTitlePlugin({ fsPromises, path, instanceDir }));
+    directories.push(await materializePermissionHookPlugin({ fsPromises, path, instanceDir: targetDir, limitFiles: permissionLimitFiles }));
+    directories.push(await materializeSessionTitlePlugin({ fsPromises, path, instanceDir: targetDir }));
+    directories.push(await materializeAgentShellPlugin({ fsPromises, path, instanceDir: targetDir }));
     const disabled = [
       ...DISABLED_BUILTIN_PLUGINS,
       ...(includeImage ? [BUILTIN_IMAGE_PLUGIN] : []),
       ...(agentToolRuntime && (includeSchedule || includeControl) ? [BUILTIN_AUTOMATION_PLUGIN] : []),
     ];
-    const authoring = await materializeAuthoringSkill({ fsPromises, instanceDir, openchamberVersion });
+    const authoring = await materializeAuthoring(targetDir);
     const skills = [authoring.skillsRoot, ...await listExtensionSkillDirectories()];
     const extensionPlugins = await listExtensionPluginDirectories();
-    return { disabled, directories, extensionPlugins, permissions, policies: readPluginDenials(), skills, commands: { [EXTENSION_AUTHORING_COMMAND]: authoring.command } };
+    return { disabled, directories, extensionPlugins, permissions, policies: readPluginDenials(), skills, commands: authoring.commands };
   };
 
   let writing: Promise<void> | null = null;
   let writeAgain = false;
+  let fileMutations: Promise<unknown> = Promise.resolve();
+  const writtenExtensionPlugins = new Map<string, string[]>();
+  let matchedExtensionPlugins: string[] | undefined;
+  let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+
+  const mutateConfigFile = <T>(operation: () => Promise<T>) => {
+    const next = fileMutations.then(operation);
+    fileMutations = next.catch(() => {});
+    return next;
+  };
+
+  const cancelPluginReload = () => {
+    clearTimeout(reloadTimer);
+    reloadTimer = undefined;
+  };
+
+  const schedulePluginReload = (targetDir: string) => {
+    cancelPluginReload();
+    if (closed || getOpenCodePluginDelivery?.() !== 'file') return;
+    const timer = setTimeout(() => {
+      void mutateConfigFile(async () => {
+        if (reloadTimer !== timer) return;
+        reloadTimer = undefined;
+        if (closed || managedDir !== targetDir || getOpenCodePluginDelivery?.() !== 'file') return;
+        const now = new Date();
+        await fsPromises.utimes(path.join(targetDir, MANAGED_CONFIG_FILE_NAME), now, now);
+      }).catch(() => {
+        console.warn('[OpenCode] Could not notify OpenCode of the managed extension plugin change.');
+      });
+    }, PLUGIN_RELOAD_GRACE_MS).unref();
+    reloadTimer = timer;
+  };
+
   const writeLatestConfigFile = () => {
     if (writing) {
       writeAgain = true;
       return writing;
     }
-    writing = (async () => {
+    writing = mutateConfigFile(async () => {
       do {
         writeAgain = false;
-        await writeConfigFile(await materializeEnabledPlugins());
+        const targetDir = managedDir;
+        const enabled = await materializeEnabledPlugins(targetDir);
+        if (!ownsConfigFile()) continue;
+        await writeConfigFile(targetDir, enabled);
+        const previous = writtenExtensionPlugins.get(targetDir);
+        writtenExtensionPlugins.set(targetDir, enabled.extensionPlugins);
+        if (previous && managedDir === targetDir && !isDeepStrictEqual(previous, enabled.extensionPlugins)) {
+          schedulePluginReload(targetDir);
+        }
       } while (writeAgain);
-    })().finally(() => {
+    }).finally(() => {
       writing = null;
     });
     return writing;
   };
 
   const buildManagedChildEnv = async () => {
+    managedDir = instanceDir;
+    cancelPluginReload();
     const childEnv = agentToolRuntime ? agentToolRuntime.createChildEnv() : {};
     if (ownsConfigFile()) {
       await writeLatestConfigFile();
-      return { ...childEnv, OPENCODE_CONFIG: filePath };
+      cancelPluginReload();
+      return { ...childEnv, OPENCODE_CONFIG: path.join(instanceDir, MANAGED_CONFIG_FILE_NAME) };
     }
-    const enabled = await materializeEnabledPlugins();
+    const enabled = await mutateConfigFile(() => materializeEnabledPlugins(instanceDir));
     let content = env.OPENCODE_CONFIG_CONTENT;
     for (const directory of [...enabled.disabled, ...enabled.directories, ...enabled.extensionPlugins]) {
       content = appendManagedPlugin(content, directory, 'managed plugin');
     }
     if (enabled.policies.length > 0) content = appendManagedPolicies(content, enabled.policies);
-    if (enabled.permissions.length > 0) content = appendManagedPermissions(content, enabled.permissions);
+    if (agentToolRuntime) content = appendManagedPermissions(content, managedPermissionRules({ includeControl: true, includeWorkflow: true }));
     content = appendManagedSkills(content, enabled.skills);
     for (const [name, command] of Object.entries(enabled.commands)) content = appendManagedCommand(content, name, command);
     return { ...childEnv, OPENCODE_CONFIG_CONTENT: content };
   };
 
+  const managedChildMatches = (previousDir: string) => mutateConfigFile(async () => {
+    matchedExtensionPlugins = undefined;
+    const files = await fsPromises.readdir(instanceDir, { recursive: true, withFileTypes: true });
+    for (const file of files) {
+      if (!file.isFile()) continue;
+      const relative = path.relative(instanceDir, path.join(file.parentPath, file.name));
+      const [current, previous] = await Promise.all([
+        fsPromises.readFile(path.join(instanceDir, relative), 'utf8'),
+        fsPromises.readFile(path.join(previousDir, relative), 'utf8').catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          return null;
+        }),
+      ]);
+      if (current !== previous?.replaceAll(`${previousDir}${path.sep}`, `${instanceDir}${path.sep}`)) return false;
+    }
+    matchedExtensionPlugins = writtenExtensionPlugins.get(instanceDir);
+    return true;
+  });
+
+  const useManagedChildDirectory = (directory: string) => {
+    cancelPluginReload();
+    const latest = writtenExtensionPlugins.get(instanceDir);
+    const adopted = matchedExtensionPlugins ?? latest;
+    matchedExtensionPlugins = undefined;
+    if (adopted) writtenExtensionPlugins.set(directory, adopted);
+    managedDir = directory;
+    if (writing || (adopted && latest && !isDeepStrictEqual(adopted, latest))) {
+      writeLatestConfigFile().catch(() => {
+        console.warn('[OpenCode] Could not update the adopted OpenCode config.');
+      });
+    }
+  };
+
+  const stopPluginReloads = () => {
+    closed = true;
+    cancelPluginReload();
+  };
+
   const syncExternalBridge = async () => (externalBridge ? externalBridge.syncBridge() : { active: false });
-  const cleanupExternalBridge = async () => { await externalBridge?.cleanupBridge(); };
+  const close = async () => {
+    stopPluginReloads();
+    await externalBridge?.cleanupBridge();
+  };
   const readExternalBridgeToken = () => externalBridge?.readActiveToken() ?? null;
   const registerExternalBridgeRoutes = (app: Application, isLoadedIn: (directory: string) => Promise<boolean | null>) => {
     if (!getOpenCodePluginDelivery) return;
@@ -199,18 +304,20 @@ export const createManagedConfigRuntime = ({
 
   const refreshManagedConfigFile = async () => {
     await externalBridge?.syncBridge().catch(() => {});
-    if (!ownsConfigFile()) return { updated: false, reason: 'external-config' };
     await writeLatestConfigFile();
-    return { updated: true };
+    return ownsConfigFile() ? { updated: true } : { updated: false, reason: 'external-config' };
   };
 
   return {
-    filePath,
+    filePath: path.join(instanceDir, MANAGED_CONFIG_FILE_NAME),
     ownsConfigFile,
     buildManagedChildEnv,
+    managedChildMatches,
+    useManagedChildDirectory,
     refreshManagedConfigFile,
     syncExternalBridge,
-    cleanupExternalBridge,
+    stopPluginReloads,
+    close,
     readExternalBridgeToken,
     registerExternalBridgeRoutes,
   };

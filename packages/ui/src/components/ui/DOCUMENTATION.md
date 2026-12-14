@@ -43,15 +43,27 @@ This folder owns runtime-independent controls and their Base UI integration, inc
   group with its own paging.
 - An archived session or message hit opens through `openSessionLink`, which
   selects the session and leaves it archived.
+- The find-in-files palette (`FileContentSearchPalette`, `mod+k f`) is its own
+  overlay and does not open the Files tab. It searches the current session's
+  effective directory and opens a hit at its line in the context panel. Its own
+  input-row toggles add hidden files, gitignored files and regular-expression
+  matching; those choices start off and do not follow the Files tree's settings.
+  While a query is being typed or searched, the leading magnifier turns into a
+  spinner and the previous hits stay in the list, so typing never blanks it and
+  no separate searching row appears. Hits are bound to the directory they came
+  from: switching session or project drops them at once, and a hit whose open
+  check finishes after the switch does not open.
 - Icon actions over a document (the Files editor, a plan, a page, image or diagram in the chat, diff headers) use `ToolbarButton` from `action-toolbar.tsx`: 24px, a 14px icon, colour-only hover, the selection fill while a toggle is on, faded while disabled. A toggle keeps one icon and one label naming the option; the fill says whether it is on.
 - `ActionToolbar` takes the actions a document has, which depend on what the document is and never on its mode, so a mode switch moves no button. Its groups sit apart by space; with `fold`, unpinned actions move into "More actions" from the end of the row while it does not fit, after `start` gave up its width.
 - `Textarea` offers emoji on `:` in both modes (`components/emoji/`, placed by `components/inline-picker/`); its forwarded ref is the textarea element itself.
 - A bottom sheet's list is built from `MobileSheetList`: `MobileSheetRow` for every option and action, `MobileSheetSection` for its captions, and `MobileSheetSearch` in `MobileOverlayPanel`'s `subheader`, so the field stays put while the list scrolls. The chosen row takes the selection fill and a check. The model sheet draws its own rows to the same measures, because its list is virtual.
+- A dialog renders into the element `OverlayContainerContext` (`overlay-container.ts`) gives it; without one it follows Base UI's default, the portal it is nested in or `document.body`. Tooltips, menus and dialogs opened inside such a dialog follow it through that default. A screen stacked above the body's portals (the server unavailable screen) provides its overlay layer, so what it opens is drawn over it.
 - On a phone `DialogContent` is a bottom sheet: `mobile.css` shapes every dialog through `data-slot`, so callers keep one markup for desktop and phone, and the layer's keyboard rider follows the whole keyboard. Tablet layouts and a dialog with `items-start` on its layer keep their centred window.
 - A dialog that covers the whole window passes `fullWindow`, which leaves out `pwa-dialog-content` and `oc-window-corners` (an unlayered radius that beats a caller's `rounded-none`). In an installed app window 768 px wide or narrower, `mobile.css` gives that class a max height and padding outside any cascade layer, so it beats the caller's Tailwind classes and would shrink the dialog off the window's edges.
 - Every scroller a user sees draws the app's overlay scrollbar, never the native one: `ScrollableOverlay` for a scroller the caller renders, `AttachedOverlayScrollbar` for one a library creates (CodeMirror's `.cm-scroller`), `PopupOverlayScrollbar` for a popup that scrolls itself (`DialogContent`, `DropdownMenuContent`, `ContextMenuContent`, the framed `Textarea`). A new `overflow-auto` element goes through one of them. Only fallback screens after a crash keep the native bar, so they depend on nothing that may have failed.
 - A scroller whose content is replaced in place passes `memoryKey` (the list's identity) and `memoryReady` (false while what it shows is not yet that key's content) to `ScrollableOverlay`, and the offset comes back before paint. Omit both and the scroller keeps no memory.
 - `OverlayScrollbar` draws a thumb only on an axis whose computed overflow is `auto` or `scroll`: a scroller its owner switched to `hidden`, or a menu left at `visible`, overflows without scrolling and shows none. `dropdownMenuPopupClass` caps a popup at `--available-height` (a caller's own `max-h-*` can replace the cap) and leaves overflow visible, which paints the items past the cap outside the box where the screen edge cuts them off. A popup that is a menu (`DropdownMenuContent`, `DropdownMenuSubContent`, `ContextMenuContent`, `ContextMenuSubContent`) adds `dropdownMenuScrollClass` and a `PopupOverlayScrollbar`, so a menu taller than a short or landscape screen scrolls; the same class caps the menu width at `max-w-[calc(100vw-10px)]`, the widest a menu fits inside Base UI's default 5 px collision padding, so a menu that fits keeps its width and a longer label truncates instead of pushing the scrollbar off a narrow screen (a caller's own `max-w-*` replaces the cap, because `cn` merges with tailwind-merge). A popover that reuses `dropdownMenuPopupClass` does not add it: one can host a dropdown portalled into itself (the walkthrough options), and a scrolling popover clips that dropdown. A menu's `PopupOverlayScrollbar` renders inside its `Positioner`, beside the popup: Base UI dismisses a menu on a press outside the positioner, so a thumb rendered anywhere else closes the menu as soon as it is dragged. A mouse press on any overlay thumb leaves focus where it was, as on a native scrollbar, so a menu keeps keyboard navigation after a drag. A menu popup that takes a caller `ref` attaches it with `usePopupScrollerRef` (`popup-scroller-ref.ts`), which hands the scrollbar and the caller the same node in the same commit.
+- A one-line label that truncates on a line tighter than its font (a tab label at `leading-[1.2]`, a sidebar row's `leading-tight` description, a Settings field label) uses `oc-truncate` (`index.css`), so fonts taller than the line, such as Noto Sans SC or Segoe UI, keep the tails of g, p and y. The label keeps the size and place plain `truncate` gives it.
 - Tab strips keep their scrollbar hidden. `SortableTabsStrip` maps vertical mouse wheels to horizontal scrolling only when `scrollWithWheel` is enabled and the layout is scrollable. Scrolling never selects a tab. Horizontal gestures, Shift+wheel and Ctrl/Cmd+wheel keep their native behavior. The shared `tab-strip-wheel.ts` handler also serves the header session tabs.
 - `AttachedOverlayScrollbar` needs a positioned ancestor sharing the library-owned scroller's top and right edges. Its track inset stays identical in rendering and drag calculations, and thumb drags notify the owner because the sibling thumb bypasses the scroller's gesture listeners.
 - Scrollbar bindings follow the current container node on every commit because virtualized timelines replace that node on session switches. Prop changes update the existing binding; mounting and unmounting own browser resources.
@@ -63,6 +75,7 @@ This folder owns runtime-independent controls and their Base UI integration, inc
 - Exact Ctrl+N/P remain dropdown navigation commands during composition; other composing keys pass through. Physical key codes preserve those commands on non-Latin layouts.
 - Dates use local ISO dates, and a date picker that becomes disabled closes its calendar so an answer from another device cannot change a frozen field. Mobile sheet search stays above the list and avoids autofocus so the keyboard does not cover the choices.
 - CodeMirror read-only mode disables both direct editing and state-changing commands. Widget containers belong to the editor instance and survive viewport disposal; detached edits map the remembered scroll snapshot through document changes.
+- KeepAlive gives every entry an overlay container in `document.body` (`useOverlayContainer`, `OverlayContainerContext`) that is hidden with the entry and removed with it. A dialog or full-window preview inside a retained entry portals into that container (`DialogContent`, `OverlayPortal`), never straight into `document.body`.
 - KeepAlive hides a null key without creating a cache entry. Cache updates stay in component state so an abandoned concurrent render cannot evict committed entries or replace their stored JSX; recency promotion preserves DOM order because moving an iframe can reload it.
 - Code, JSON and file paths stay left-to-right in every locale. JSON chevrons follow the tree's local direction; an HTML-level RTL rotation would point them upward. Palette paths retain direction marks so leading dots and trailing slashes survive start truncation.
 - Context usage after compaction is unknown until a response reports tokens. Displayed percentages remain unrounded to agree with work status, while colour thresholds use the store's rounded value.
@@ -74,11 +87,27 @@ This folder owns runtime-independent controls and their Base UI integration, inc
 
 React wheel events from a tab's portalled context menu bubble through the strip even while the pointer is over the popup. The shared wheel handler checks DOM containment so scrolling the menu leaves the tabs behind it unchanged.
 
+### Why a tight truncated label pads and pulls back, and not a looser line or a one-axis clip
+
+`truncate` clips at the padding edge, so `oc-truncate` adds 0.25em of padding above and below and takes it back with a negative margin: the clip grows, the layout does not. A looser line height (`leading-normal`) also shows the tails, but it is the font's own height, so it moves two-line rows by a pixel or two in every font. Clipping only sideways (`overflow-x: clip`, as the draft heading does) leaves a flex item without its zero minimum width, so a label in a row stops shrinking and never gets its ellipsis.
+
 ### Which tooltip a control takes
 
 `Tooltip` is the base, for anything that is not a plain button, such as a whole row or a label. `ButtonTooltip` (`action-toolbar.tsx`) is one button that sits alone, disabled or not: its span takes the hover a disabled button refuses, and a menu trigger goes inside it. `HoverTooltip` (`row-tooltip.tsx`) is a button repeated in a list that mounts and unmounts rows, such as the transcript: it mounts a root only while hovered, adds no DOM, and needs no provider. `DelegatedTooltip` (`row-tooltip.tsx`) is the buttons of a list that keeps its rows mounted: controls carry `data-row-tooltip`, and one tooltip listens on the list. A `Tooltip` per row in either list would keep thousands of roots for a label that shows at most once.
 
 `HoverTooltip` and `DelegatedTooltip` run their own delay, 300 ms as in the app's `TooltipProvider`, because a tooltip with no trigger of its own never reads the provider.
+
+### Why a KeepAlive entry owns an overlay container, and its dialogs are not closed on hide
+
+React hides a hidden Activity's own DOM and disconnects its effects, but what the
+entry portalled into `document.body` stays on screen. A dialog left open there
+covered the next session with Escape, outside press and its close button dead:
+Base UI applies a close from an effect, and a hidden tree runs none (issue 8370).
+Hiding the entry's container in the same commit treats the portal like the rest
+of the entry: gone while hidden, back as it was when the entry returns, an
+iframe inside it not reloaded. Closing the dialog on hide instead cannot finish
+while the tree is hidden, so it would need each owner to unmount its dialog and
+would lose what the user typed in a page opened full screen.
 
 ### Why KeepAlive snapshots before hiding
 
@@ -172,6 +201,10 @@ Commands, Settings pages and projects match word starts, and English Settings ti
 
 Nested worktrees hold duplicate project files that usually lead to the wrong copy. Filtering them consumes result slots, so the request limit increases when exclusions exist; without a query, already-open files come first because switching between them is the common use.
 
+### Why find in files owns its scope instead of following the Files tree
+
+Those toggles describe what the user wants to browse, and a repository showing hidden and ignored folders can hold gigabytes of build output and dependency trees. The palette starts from tracked, non-hidden files and offers its own hidden and ignored toggles, so a search from any surface does not inherit a multi-gigabyte scan unless the user asks for it. Browsing those folders stays in the Files tab, where the same toggles already control its own search.
+
 ### Why message search avoids unsupported empty claims
 
 Reasoning hits appear only when reasoning is both indexed and visible, so every hit leads to visible content. Disabled message search stays silent, and loading or unavailable search cannot justify a global "No results" claim; reply and reasoning hits keep distinct row identities even when they belong to one message.
@@ -215,6 +248,8 @@ React owns stable thumb elements while the binding owns their attributes and sty
 ### Why the thumb moves from script and not on a scroll timeline
 
 A `transform` written from script makes Chromium re-layerize the page on every frame of a scroll (`PaintArtifactCompositor::Update` 51 times a second against 7 with the thumb still, about 0.9 ms each, scrolling a 100-turn chat). Driving the vertical thumb with a `ScrollTimeline` animation removes those passes from the main thread, and was tried: headed, on a real GPU, the main thread saved 7 to 18 ms/s while the GPU process and its compositor thread spent 10 to 15 ms/s more, and over ten alternating pairs the GPU process read 23% higher with total CPU unchanged and more frames over 20 ms. The script-driven thumb stays.
+
+The script writes the thumb's position only when it lands on another device pixel (`toDevicePixel`, compared with the last position written as a number, since the browser reads a transform back in its own serialization). A thumb's travel is the track length over the scroll range, a fraction of a pixel per scrolled pixel in a long chat, so most scroll frames find the thumb where it was and leave style, prepaint and layerize alone. Dragging and the geometry the drag uses are unchanged.
 
 ### Why scroll shadows have a hook outside their wrapper
 

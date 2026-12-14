@@ -8,6 +8,8 @@ import { cn } from '@/lib/utils';
 import { SessionTimelineRowBody } from './SessionTimelineRowBody';
 import { sessionDetailedRowPaddingLeft, sessionTreeRowPaddingLeft } from './sessionTreeGeometry';
 import type { SessionRefLine } from './useSessionRefLines';
+import { rowPlaceMark } from './rowPlace';
+import type { RowPlace } from '../types';
 
 type SessionRowRenameProps = {
   sessionRowKey: string;
@@ -19,7 +21,8 @@ type SessionRowRenameProps = {
   timelineProject: ProjectEntry | null;
   tooltipProjectLabel: string | null;
   tooltipBranchLabel: string | null;
-  branchInSpace: boolean;
+  branchPlace: RowPlace | null;
+  machineName: string | null;
   primaryRef: SessionRefLine | null;
   moreRefCount: number;
   goal: React.ReactNode;
@@ -41,7 +44,8 @@ export function SessionRowRename({
   timelineProject,
   tooltipProjectLabel,
   tooltipBranchLabel,
-  branchInSpace,
+  branchPlace,
+  machineName,
   primaryRef,
   moreRefCount,
   goal,
@@ -109,7 +113,7 @@ export function SessionRowRename({
           title={renameForm}
           titleClassName="text-foreground"
           branchLabel={tooltipBranchLabel}
-          spaceMark={branchInSpace ? t('sessions.sidebar.group.space') : null}
+          placeMark={rowPlaceMark(branchPlace, { space: t('sessions.sidebar.group.space'), machine: machineName ? t('sessions.sidebar.group.machineNamed', { machine: machineName }) : t('sessions.sidebar.group.machine') })}
           statusDot={null}
           pinnedMarker={null}
           timeSlot={null}

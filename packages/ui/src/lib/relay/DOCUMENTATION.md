@@ -67,6 +67,10 @@ Auth failures, a duplicate-client eviction, and the limit refusal also occur tra
 
 While the page is offline or hidden, recovery arrives through the `online` and `visibilitychange` events, so probing a dead network on the normal schedule only burns attempts. The longer cap holds the timed retry until that wake.
 
+### Why reopening the app starts the backoff over
+
+Failures from the background say little about the network the user came back to, and Android blocks a backgrounded app's network, so they pile up on every longer absence. Resetting only on a healthy channel left the first failed attempt after a return waiting up to 30 s. The wake listeners stay on until a channel is established, so a return in the middle of an attempt counts too. The wait still grows back to the cap, so a relay or host that is down is not hammered; an `online` wake keeps the count, because a flapping network fires it repeatedly.
+
 ### Why the pong deadline is a separate one-shot timer
 
 A pong wait that shares the ping interval is only noticed on the next cycle. A dedicated deadline catches a dead socket roughly `pingTimeoutMs` after an unanswered ping, and any received frame clears it.
@@ -81,7 +85,7 @@ The per-direction IV counter must hit the wire in encryption order or the receiv
 
 ### Why batching is leading-edge with a 150 ms window
 
-The chat render pipeline already gates visible updates well below this: a 100 ms input throttle feeds a ~64 ms paced reveal that smooths arrival bursts, and the app tolerates 200 ms under backpressure. A 150 ms window is invisible to users while cutting Durable Object messages about a third more than 100 ms. The leading edge keeps time-to-first-token and terminal echo instant, and non-body frame types flush any pending buffer first so per-stream ordering survives.
+Only consecutive HTTP body frames from the same stream wait in the 150 ms window. The first body frame of a stream and every WebSocket frame flush immediately, including older buffered data in wire order.
 
 ### Why only body and WebSocket frames are batched
 

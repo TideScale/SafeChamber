@@ -26,12 +26,22 @@ preferences are inputs to these owners.
 - `useComposerSending` creates and publishes both outgoing handler refs. Queue
   and submission mechanics receive those refs, and external submit requests
   follow draft restoration. Dictation handles only recorded transcripts.
+- A send or queue that resumes through a handler ref after a wait (files still
+  being read, held files being saved, a space starting, open permissions or
+  forms being dismissed before a send turns into a queue) passes the draft key
+  it started in (`startedInDraft`). The ref then holds the handler of the draft
+  on screen, and a handler for another draft drops the call, so opening another
+  session during the wait never sends that session's unfinished draft. The
+  first draft keeps its text; nothing is sent until the user presses Enter
+  again (#8013).
 - Abort prompt ownership follows the session being left. Abort acknowledgement
   and shortcut reach belong to controls; file-drop eligibility belongs to drop.
 
 - New Chat text keys on its Chats bucket while its prepared directory changes,
   so the first keystroke's directory preparation cannot clear or strand text.
-  VS Code keeps per-folder drafts because it has no shared draft list.
+  VS Code's sidebar chat keeps per-folder drafts. Native editor drafts use the
+  tab's own id for text and comments, so two draft tabs in one folder stay
+  independent when VS Code restores them.
 - Draft restoration precedes pending-input consumption. Deferred focus is
   replaceable and cancelled when history search opens, so an old frame cannot
   steal search focus; pinned chats focus only when already being worked in.
@@ -40,12 +50,15 @@ preferences are inputs to these owners.
   keyCode 229 fallback.
 - A picked command goes into the editor directly. Command rows select on the
   touch `pointerup` and keep editor focus, so a keyboard that composes the typed
-  word is still composing then, and the controlled writeback skips every write
-  during composition.
+  word is still composing then, and the controlled writeback holds every write
+  until the composition ends.
 - Shell-mode entry consumes its trigger in the same transaction, including
   mobile keyboard and paste paths, so a later caret write cannot use stale text.
-- Empty-composer history recall edits the newest queued message when present;
-  recalling a copy would queue it twice. Local and extension action commands
+- In normal mode, empty-composer history recall edits the newest queued message
+  when present; recalling a copy would queue it twice. Shell mode leaves the
+  queue alone and recalls the session's shell commands, and a shell submission
+  sends only the typed command without taking queued prompts, so Enter never
+  runs a queued prompt as a command. Local and extension action commands
   execute before attached context or queue items are consumed.
 - A new worktree stays pinned while its list refreshes so target validation
   cannot reset the draft to the project root. Target dialogs retain the project
@@ -72,13 +85,55 @@ preferences are inputs to these owners.
   context before any asynchronous preparation. A later session switch cannot
   redirect either the send or its bookkeeping.
 - Every failed send restores consumed text and context under its captured owner
-  while preserving newly typed content and new attachments. A failed queue
-  write restores its captured items by the same rule.
+  while preserving newly typed content and new attachments. That includes the
+  queued messages the send took, with their files and context, the inline
+  comments the send consumed, and the hidden context waiting in the composer
+  (such as a merge conflict's details). Comments go back under the runtime they were
+  taken from, so a rejection that lands after a server switch never fills the
+  same directory and session on the new server. The taken messages' goal arm
+  and the pending synthetic parts, the composer's own and the taken messages',
+  live outside the draft: while the composer still shows the draft that gets
+  the text back they return at once; otherwise they wait for that draft
+  (runtime, directory and session) and return when a composer shows it again,
+  never arming a goal or adding notes in the composer shown meanwhile.
+  They wait in memory, so a reload drops them. A failed queue write restores
+  its captured items by the same rule.
+- A hidden context part gets a message id the first time a send takes it,
+  also from a queued message, or when a failed queue write gives it back, and
+  keeps it. A retry sends it under
+  that id, and OpenCode answers a known id with the record it already has, so a
+  part admitted before the send failed is not stored twice. A queued message
+  keeps the id with the part and the server delivers the part under it; a part
+  without one gets its id from the server at delivery, so it sorts just ahead
+  of the message. A part with an id belongs to the draft that took it: when the
+  composer leaves that draft, the part waits for it, so another session's send
+  never takes it. Parts nothing has taken yet stay with the composer. A send or
+  a queue write takes only the hidden context that was pending when it
+  started, so one that waited on a file read leaves the context of the
+  session opened meanwhile, and still takes its own parts that went to wait
+  for its draft when the composer left it. A queued row's Send takes none, since the
+  composer's text stays behind; when it fails, the row's parts come back with
+  their ids. The text such a send or queue write took is cleared from its own
+  draft, and a failed queue write gives it back there (`clearDraft`,
+  `restoreDraft`), so the composer of the session opened meanwhile keeps its
+  text, mentions and saved draft. The draft is cleared only while it still
+  holds the text the send took, on screen or not, so text typed into it
+  during the wait stays. A failed send or queue write always gives its text
+  back after the draft, so when the draft still holds that text it shows
+  twice, as `restoreDraft` does on `main`; losing the failed prompt would be
+  worse. A preset's send took the composer text it started from, kept across
+  the waits it restarts after.
 - Editing a queued message removes it from the queue and restores its complete
-  content from the owner, including attachments and armed goal. Scheduled or
+  content from the owner, including attachments and armed goal. Text already in
+  the composer stays, with the queued text after it following a blank line. Hidden
+  context keeps its ids. When the composer shows another draft by the time the
+  message arrives, the whole message goes back to the draft it was queued from,
+  the way a failed queued send does. Scheduled or
   already-delivering items stay outside manual delivery to prevent duplicates.
+- Send and Edit waiting for a queued row's server ID belong to the composer that started them. Leaving that session or runtime cancels the wait quietly. The phone's collapsed and expanded composer share the same scope. Send captures the pending receipt and model at the click, because the optimistic row may be replaced while Send prepares.
 - A queued goal travels with its captured message. A queued-only send leaves
-  the normal composer's armed goal and remembered effort unchanged.
+  the normal composer's armed goal and remembered effort unchanged. When it
+  fails, the restored message arms its own goal, as Edit does.
 - A question that still holds a turn requires inbox delivery because waiting
   for idle would deadlock the queued reply. Deferral follows successful message
   admission, while shell and local action commands cannot defer that question.
@@ -105,10 +160,21 @@ preferences are inputs to these owners.
 - Programmatic text restoration does not open typed-token pickers. Completion
   marks its occurrence before the synchronous edit callback resolves another
   trigger, and caret edits place text and selection in one transaction.
+- A picked skill, snippet, emoji or session replaces its typed token, places
+  the caret and resolves the next trigger in that one editor change. Nothing
+  about a pick is left for a later frame, so text typed right after it keeps
+  its place and its own picker. These picks, and agent, file and extension
+  picks, focus the editor before they edit: a click on a row blurs the editor,
+  and a blurred editor takes an edit without moving the browser's caret.
+  Command rows keep the editor focused through the click, so a command pick
+  has no blur to undo.
 - A native first-message request waits for the target project's defaults. Existing
   draft content receives its text without auto-send, and a request for a different
   draft is dropped so a shortcut cannot clear or send user-owned content.
-- Pending form and permission scope follows the column and descendant sessions.
+- Pending form and permission display scope follows the column and descendant
+  sessions; send-time dismissal excludes metadata-linked background children
+  (`ownWork` and `workflow-agent`) and their descendants so a parent send keeps
+  worker prompts actionable.
   BTW sends and Stop use the fork's activity while queue actions still belong
   to the parent; promoted forks explicitly retire their retained boundary text.
 - A stopped isolated space is rejected before catalog checks because its catalog
@@ -147,11 +213,42 @@ The collapsed pill has no editor node, so preset and dictation submissions carry
 explicit text and read pending draft state. The kept CodeMirror view avoids
 rebuilding an editor inside the expansion tap before the browser can paint.
 
-### Why queued sends return to the live edge and not a user-row anchor
+### Why queueing a message leaves the viewport alone and does not jump to the end
 
-Queue acceptance creates no user row for an anchor to claim. Direct sends arm
-their anchor before the optimistic row can commit, while queued sends explicitly
-return the viewport to the live edge.
+Queueing adds a row to `QueuedMessagesStrip` inside the floating composer slot,
+already visible at any scroll position, and inserts no transcript row. Direct
+sends keep `scrollToBottom` (`scrollToBottomOnSend`) to bring the sent prompt
+into view, while queueing and later queue delivery both preserve a scrolled-away
+or follow-stopped reader's position. Jumping to the live edge on queue was an
+artifact of the replaced user-row-anchor scroll design and pulled readers away
+from earlier turns or the start of a long streaming reply (#8469).
+
+### Why a pick edits the editor and not the draft text with a caret fix a frame later
+
+Skill, snippet, emoji and session picks used to write the whole draft through
+`setMessage` and, on the next animation frame, set the caret and resolve the
+trigger again from the text as it was at the pick. Text that arrived before
+that frame was already in the editor: the frame moved the caret back in front
+of it and closed the picker that text had opened, so `@name` typed right after
+a Tab on a skill showed no suggestions. The verify stand hit this in 5 of 30
+plays of `chat.prompt-parts.send-and-preview`. `replaceTypedToken` makes the
+same edit as one `replaceRange`, as agent, file and command picks already did,
+and the editor's change callback resolves the trigger from the live text.
+
+The old frame also hid a second fault that agent, file and extension picks
+had in the open: they edited first and focused after. A clicked row had blurred the
+editor, the browser put its caret at the start of the prompt on focus, and
+text typed before the editor's next update landed there
+(`composer.autocomplete.click-then-type`). Focus now comes before the edit in
+every pick whose row takes the click.
+
+### Why a failed send puts taken queued messages in the composer and not back in the queue
+
+The take removes each message from its queue before the prompt goes out. When the response is lost, OpenCode may hold the prompt anyway: a steer waits in its inbox, and the send's confirmation reads only history. Queued again, the message would then reach the agent a second time with nobody asking. In the composer it waits for the user, the same as typed text.
+
+### Why recovered hidden context keeps its id and not a record of what was admitted
+
+A send admits each hidden part with its own request before the prompt, so a failure can land after some parts are stored, and a lost response leaves even that unknown. OpenCode answers a synthetic id it already holds in the session with that record, so sending the part again under the same id is right whatever happened, while a record of admitted parts would be wrong exactly when a response was lost.
 
 ### Why stable callbacks are event-only and not render helpers
 

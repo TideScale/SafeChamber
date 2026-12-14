@@ -38,6 +38,44 @@ describe('parsePartShellsHeader', () => {
 });
 
 describe('shellMessagePage', () => {
+  test('keeps the newest hundred records or ten long turns from a single page', () => {
+    const options = parsePartShellsHeader('v1,cold-window');
+    for (const spacing of [2, 12]) {
+      const data = Array.from({ length: 200 }, (_, index) => ({
+        id: `msg_${200 - index}`,
+        type: index % spacing === 0 ? 'user' : index === 109 ? 'synthetic' : 'assistant',
+      }));
+      const query = { limit: '200', order: 'desc' };
+      const response = shellMessagePage({ data, cursor: { next: 'after-200' } }, options, query);
+      expect(response.openchamberColdWindow).toBe(true);
+      if (spacing === 2) {
+        expect(JSON.parse(Buffer.from(response.cursor.next, 'base64url').toString()).id).toBe('msg_101');
+        expect(response.data).toEqual(data.slice(0, 100));
+      } else {
+        expect(response.data).toEqual(data.slice(0, 110));
+        expect(JSON.parse(Buffer.from(response.cursor.next, 'base64url').toString()).id).toBe('msg_91');
+      }
+    }
+  });
+
+  test('sends only the cold window and resumes before its oldest message', () => {
+    const data = Array.from({ length: 200 }, (_, index) => ({
+      id: `msg_${200 - index}`,
+      type: index % 12 === 0 ? 'user' : index === 109 ? 'synthetic' : 'assistant',
+    }));
+    const initial = { data, cursor: { next: 'upstream' } };
+    const options = parsePartShellsHeader('v1,cold-window');
+    const result = shellMessagePage(initial, options, { limit: '200' });
+    expect(result.openchamberColdWindow).toBe(true);
+    expect(result.data).toEqual(data.slice(0, 110));
+    expect(JSON.parse(Buffer.from(result.cursor.next, 'base64url').toString())).toEqual({
+      id: 'msg_91', order: 'desc', direction: 'next',
+    });
+    expect(shellMessagePage(initial, options, { limit: '200', cursor: 'older' })).toEqual(initial);
+    const invalid = { ...initial, data: data.map((message, index) => index === 99 ? { ...message, id: '' } : message) };
+    expect(shellMessagePage(invalid, options, { limit: '200' })).toEqual(invalid);
+  });
+
   test('replaces a finished result with a marker and keeps what the collapsed row reads', () => {
     const result = shellMessagePage(page([tool('shell', completed(), { native: { a: 1, b: 2 } })]), new Set());
     const part = result.data[0].content[0];

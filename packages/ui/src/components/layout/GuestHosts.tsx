@@ -1,16 +1,22 @@
 import React from 'react';
 
 import { useGuestScopeSync } from '@/hooks/useGuestScopeSync';
+import { useMachineGuestsSync } from '@/lib/guests/machine-store';
 import { useGuestDialogStore } from '@/lib/guests/dialog-store';
+import { useGuestModelPickStore } from '@/lib/guests/model-pick';
 import { useGuestResolveHostStore } from '@/lib/guests/run-command';
 import { useGuestActionHostStore } from '@/lib/guests/run-action';
 import { pluginModeFromId } from '@/lib/surfaces/modes';
+import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
+import { LazyPluginPane } from './LazyPluginPane';
 
-const GuestAttachDialog = React.lazy(() => import('./GuestAttachDialog').then((module) => ({ default: module.GuestAttachDialog })));
-const PluginPane = React.lazy(() => import('./PluginPane').then((module) => ({ default: module.PluginPane })));
+const GuestAttachDialog = lazyWithChunkRecovery(() => import('./GuestAttachDialog').then((module) => ({ default: module.GuestAttachDialog })));
+
+const GuestModelPicker = lazyWithChunkRecovery(() => import('./GuestModelPicker').then((module) => ({ default: module.GuestModelPicker })));
 
 const GuestScopeSync: React.FC = () => {
   useGuestScopeSync();
+  useMachineGuestsSync();
   return null;
 };
 
@@ -19,6 +25,7 @@ export const GuestHosts: React.FC = () => {
   const closeDialog = useGuestDialogStore((state) => state.close);
   const resolveGuestId = useGuestResolveHostStore((state) => state.guestId);
   const actionRequests = useGuestActionHostStore((state) => state.requests);
+  const pickingModel = useGuestModelPickStore((state) => Boolean(state.request));
 
   return (
     <>
@@ -26,7 +33,7 @@ export const GuestHosts: React.FC = () => {
       {actionRequests.map((request) => (
         <div key={request.id} aria-hidden="true" inert className="pointer-events-none fixed top-0 -inset-s-[9999px] h-px w-px overflow-hidden">
           <React.Suspense fallback={null}>
-            <PluginPane mode={pluginModeFromId(request.guestId)} surface="background" headless backgroundAction={request} />
+            <LazyPluginPane mode={pluginModeFromId(request.guestId)} surface="background" headless backgroundAction={request} />
           </React.Suspense>
         </div>
       ))}
@@ -41,10 +48,15 @@ export const GuestHosts: React.FC = () => {
           />
         </React.Suspense>
       ) : null}
+      {pickingModel ? (
+        <React.Suspense fallback={null}>
+          <GuestModelPicker />
+        </React.Suspense>
+      ) : null}
       {resolveGuestId ? (
         <div aria-hidden="true" className="pointer-events-none fixed top-0 -inset-s-[9999px] h-px w-px overflow-hidden">
           <React.Suspense fallback={null}>
-            <PluginPane mode={pluginModeFromId(resolveGuestId)} surface="panel" headless />
+            <LazyPluginPane mode={pluginModeFromId(resolveGuestId)} surface="panel" headless />
           </React.Suspense>
         </div>
       ) : null}

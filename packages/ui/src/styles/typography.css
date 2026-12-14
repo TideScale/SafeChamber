@@ -105,22 +105,32 @@
   }
 
   /* Chat width (`data-chat-width` on the root, see useChatWidthAttribute).
-     Wider: every column takes the same wider cap. */
-  [data-chat-width="wider"] .chat-column,
-  [data-chat-width="wider"] .chat-input-column,
+     Wider: every column takes the same wider cap. Full: the transcript uses
+     the whole chat width; the composer and the rows docked above it
+     (.chat-input-column, .chat-column cards) keep the wider cap. */
+  [data-chat-width] .chat-column,
+  [data-chat-width] .chat-input-column,
   [data-chat-width="wider"] .chat-message-column {
     width: min(100%, 64rem);
   }
 
+  [data-chat-width="full"] .chat-message-column {
+    width: 100%;
+  }
+
   /* The prompt navigator's end edge is the message column's, so its
      indicator stands in the column's side padding; a chat narrower than the
-     column keeps the 12px inset. */
+     column, or the full width, keeps the 12px inset. */
   .oc-prompt-navigator {
     inset-inline-end: max(0.75rem, calc((100% - 48rem) / 2));
   }
 
   [data-chat-width="wider"] .oc-prompt-navigator {
     inset-inline-end: max(0.75rem, calc((100% - 64rem) / 2));
+  }
+
+  [data-chat-width="full"] .oc-prompt-navigator {
+    inset-inline-end: 0.75rem;
   }
 
   /* On a wide window the side padding follows the chat's own width (a
@@ -150,7 +160,7 @@
   .model-favorite-button:focus-visible {
     outline: 2px solid var(--primary);
     outline-offset: 2px;
-    border-radius: 0.25rem;
+    border-radius: calc(0.25rem * var(--oc-corners, 1));
   }
 
   .model-favorite-button:active {
@@ -247,6 +257,10 @@
   width: min(100%, 64rem);
 }
 
+[data-chat-width="full"] .chat-message-column {
+  width: 100%;
+}
+
 /* A message reached through a message link shows a selection tint behind its
    content for a moment, then fades out: the whole column for a reply, only
    the bubble for a user message, which sits narrower at the side. The
@@ -270,7 +284,7 @@
 
 [data-message-link-target]:not(:has([data-user-message-bubble])) > .chat-message-column::before {
   inset: -0.5rem 0;
-  border-radius: 0.75rem;
+  border-radius: calc(0.75rem * var(--oc-corners, 1));
 }
 
 [data-message-link-target] [data-user-message-bubble] {
@@ -342,6 +356,10 @@
   }
 }
 
+[data-chat-width="full"] [data-message-selecting] .chat-message-column:not(.chat-message-column .chat-message-column) {
+  padding-inline-start: var(--oc-message-selection-gutter);
+}
+
 /* The answer's text box clips what overflows it (on touch screens through
    mobile.css's !important overflow rule); the checkbox and the tint stand
    outside it, and flow-root keeps the margins it contained. */
@@ -380,7 +398,7 @@
 
 [data-message-selecting] [data-message-text-export-source][data-message-select-unit]::before {
   inset: -0.375rem -0.625rem;
-  border-radius: 0.75rem;
+  border-radius: calc(0.75rem * var(--oc-corners, 1));
 }
 
 [data-message-selecting] [data-message-select-unit] [data-user-message-bubble] {
@@ -400,6 +418,14 @@
   }
 }
 
+/* The desktop layout shows hover styles whatever the browser reports about
+   the primary pointer, like the hover variant in index.css. :where() keeps
+   the selected state below winning over hover. */
+:where(:root.device-desktop) [data-message-selecting] [data-message-text-export-source][data-message-select-unit]:hover::before,
+:where(:root.device-desktop) [data-message-selecting] [data-message-select-unit]:hover [data-user-message-bubble]::before {
+  background: var(--interactive-hover);
+}
+
 [data-message-selecting] [data-message-text-export-source][data-message-select-unit]:has(> [data-message-selection-mark="selected"])::before,
 [data-message-selecting] [data-message-select-unit]:has(> [data-message-selection-mark="selected"]) [data-user-message-bubble]::before {
   background: var(--interactive-selection);
@@ -407,7 +433,8 @@
 
 /* What the export leaves out steps back: tool rows, thinking, the footers,
    rows of a turn that hold no text to share. */
-[data-message-selecting] .message-content-text > :not([data-message-select-unit]),
+[data-message-selecting] .message-content-text > :not([data-message-select-unit], [data-oc-island]),
+[data-message-selecting] .message-content-text > :where([data-oc-island]) > *,
 [data-message-selecting] [data-message-footer],
 [data-message-selecting] [data-turn-row]:not(:has([data-message-select-unit])),
 [data-message-selecting] .oc-recap-hint {
@@ -418,4 +445,7 @@
 [data-message-selecting] [data-user-message-actions],
 [data-message-selecting] [data-message-footer] button {
   visibility: hidden;
+}
+.markdown-content [data-code-actions-outside-viewport] {
+  backdrop-filter: none;
 }

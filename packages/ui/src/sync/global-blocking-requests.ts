@@ -3,9 +3,11 @@ import type { SyncEvent } from '@/lib/opencode/events';
 import { normalizeProjectPath } from '@/lib/projectResolution';
 import type { FormRequest, PermissionRequest } from '@/lib/opencode/model';
 import type { HostSessionStatusSnapshot } from '@/lib/opencode/session-status';
-import { isSpaceDirectory } from '@/lib/spaces/space-route';
+import { nodeIdOfLocation } from '@/lib/locations/location';
+import { traitsOf } from '@/lib/locations/traits';
 import { collectSessionAndAncestorIds } from './global-session-status';
 import { promoteSessionAttentionOrdering } from './session-ordering';
+import { sessionReadDirectory } from './session-read-directory';
 
 export type BlockingPermissionRequest = Pick<PermissionRequest, 'id' | 'sessionID' | 'action' | 'resources' | 'save'>;
 export type BlockingFormRequest = Pick<FormRequest, 'id' | 'sessionID' | 'title'>;
@@ -18,13 +20,15 @@ export type PendingBlockingRequests = {
   pages: readonly BlockingPageRequest[];
 };
 
+export type HostBlockingSnapshotScope = { all: boolean; machines: Set<string> };
+
 type GlobalBlockingRequestsState = {
   bySession: ReadonlyMap<string, PendingBlockingRequests>;
 };
 
 const EMPTY: readonly never[] = [];
 type WaitingPageEvent = Extract<SyncEvent, { type: 'openchamber.page-waiting' | 'openchamber.page-settled' | 'session.deleted' }>;
-const settledByRead = new Set<string>();
+const settledRequests = new Set<string>();
 const settledKey = (kind: 'permissions' | 'forms', sessionId: string, requestId: string): string => `${kind}:${sessionId}:${requestId}`;
 const pageSnapshotObservers = new Set<(event: WaitingPageEvent) => void>();
 let hostPendingSnapshotObserved = false;
@@ -39,8 +43,10 @@ export const useGlobalBlockingRequestsStore = create<GlobalBlockingRequestsState
   bySession: new Map(),
 }));
 
+const holdsTurn = (page: { id: string }): boolean => !page.id.startsWith('workflow:');
+
 export const useIsPageWaiting = (sessionId: string | null | undefined): boolean => (
-  useGlobalBlockingRequestsStore((state) => Boolean(sessionId && state.bySession.get(sessionId)?.pages.length))
+  useGlobalBlockingRequestsStore((state) => Boolean(sessionId && state.bySession.get(sessionId)?.pages.some(holdsTurn)))
 );
 
 export const useIsCallWaiting = (sessionId: string | null | undefined, callId: string | null | undefined): boolean => (
@@ -64,7 +70,7 @@ export const settledPageKeys = (
 
 export const resetGlobalBlockingRequests = (): void => {
   pageSnapshotObservers.clear();
-  settledByRead.clear();
+  settledRequests.clear();
   hostPendingSnapshotObserved = false;
   useGlobalBlockingRequestsStore.setState({ bySession: new Map() });
 };
@@ -183,11 +189,13 @@ export const applyGlobalBlockingRequestEvents = (rawDirectory: string, payloads:
       }
       case 'permission.replied': {
         const { sessionID, requestID } = payload.properties;
+        if (sessionID && requestID) settledRequests.add(settledKey('permissions', sessionID, requestID));
         if (sessionID) reducer.settle('permissions', sessionID, requestID);
         continue;
       }
       case 'form.settled': {
         const { sessionID, formID } = payload.properties;
+        if (sessionID && formID) settledRequests.add(settledKey('forms', sessionID, formID));
         if (sessionID) reducer.settle('forms', sessionID, formID);
         continue;
       }
@@ -207,15 +215,15 @@ export const applyGlobalBlockingRequestEvents = (rawDirectory: string, payloads:
 };
 
 export const indexedBlockingRequestDirectories = (): Set<string> => new Set(
-  [...useGlobalBlockingRequestsStore.getState().bySession.values()]
-    .filter((entry) => entry.permissions.length > 0 || entry.forms.length > 0)
-    .map((entry) => entry.directory),
+  [...useGlobalBlockingRequestsStore.getState().bySession]
+    .filter(([, entry]) => entry.permissions.length > 0 || entry.forms.length > 0)
+    .map(([sessionId, entry]) => sessionReadDirectory(sessionId, entry.directory) ?? entry.directory),
 );
 
 export const indexedBlockingRequestSessionIds = (rawDirectory: string): string[] => {
   const directory = normalizeDirectory(rawDirectory);
   return [...useGlobalBlockingRequestsStore.getState().bySession]
-    .filter(([, entry]) => entry.directory === directory && (entry.permissions.length > 0 || entry.forms.length > 0))
+    .filter(([sessionId, entry]) => (entry.permissions.length > 0 || entry.forms.length > 0) && sessionReadDirectory(sessionId, entry.directory) === directory)
     .map(([sessionId]) => sessionId);
 };
 
@@ -233,7 +241,7 @@ export const settleAbsentBlockingRequests = (
     if (indexed?.directory !== directory) continue;
     for (const request of indexed[kind]) {
       if (live[sessionId]?.some((entry) => entry.id === request.id)) continue;
-      settledByRead.add(settledKey(kind, sessionId, request.id));
+      settledRequests.add(settledKey(kind, sessionId, request.id));
       reducer.settle(kind, sessionId, request.id);
     }
   }
@@ -261,10 +269,30 @@ export const applyWaitingPageEvent = (
   if (promotedIds.length > 0) promoteSessionAttentionOrdering(promotedIds);
 };
 
+const withHostRequests = <T extends { id: string }>(
+  kind: 'permissions' | 'forms',
+  sessionId: string,
+  current: readonly T[] | undefined,
+  host: readonly T[] | undefined,
+  beforeRead?: readonly T[],
+): readonly T[] => {
+  const indexed = current ?? EMPTY;
+  const kept = beforeRead?.length
+    ? indexed.filter((request) => !beforeRead.includes(request) || host?.some(({ id }) => id === request.id))
+    : indexed;
+  const missing = (host ?? EMPTY).filter(({ id }) => (
+    !settledRequests.has(settledKey(kind, sessionId, id)) && !kept.some((request) => request.id === id)
+  ));
+  if (missing.length > 0) return [...kept, ...missing];
+  return kept.length === indexed.length ? indexed : kept;
+};
+
 export const readHostBlockingRequestsSnapshot = async (
   read: () => Promise<HostSessionStatusSnapshot | null>,
   resolveDirectory: (sessionId: string) => string | null,
+  scope?: HostBlockingSnapshotScope,
 ): Promise<HostSessionStatusSnapshot | null> => {
+  const before = useGlobalBlockingRequestsStore.getState().bySession;
   const changes = new Map<string, Map<string, BlockingPageRequest | null> | null>();
   const observe = (event: WaitingPageEvent): void => {
     const sessionId = event.properties.sessionID;
@@ -283,6 +311,7 @@ export const readHostBlockingRequestsSnapshot = async (
     if (!snapshot || !pageSnapshotObservers.has(observe)) return null;
     if (!snapshot.pending) return snapshot;
     const pending = snapshot.pending;
+    const complete = snapshot.complete !== false;
     const state = useGlobalBlockingRequestsStore.getState();
     const reducer = new Reducer(state);
     const sessionIds = new Set([...state.bySession.keys(), ...Object.keys(pending), ...changes.keys()]);
@@ -290,22 +319,29 @@ export const readHostBlockingRequestsSnapshot = async (
       if (changes.get(sessionId) === null) continue;
       const current = state.bySession.get(sessionId);
       const directory = current?.directory ?? resolveDirectory(sessionId);
-      if (!directory || isSpaceDirectory(directory)) continue;
+      if (!directory) continue;
+      const nodeId = scope?.machines.size ? nodeIdOfLocation(directory) : null;
+      const machine = nodeId !== null && scope?.machines.has(nodeId);
+      if (scope?.all === false && !machine) continue;
+      const ownServer = traitsOf(directory).ownServer;
       const entry = pending[sessionId];
-      const pagesById = new Map((entry?.pages ?? EMPTY).map(page => [page.id, page]));
+      const known = ownServer ? current?.pages ?? EMPTY : complete ? entry?.pages ?? EMPTY : [...current?.pages ?? EMPTY, ...entry?.pages ?? EMPTY];
+      const pagesById = new Map(known.map(page => [page.id, page]));
       for (const [id, page] of changes.get(sessionId) ?? []) {
         if (page) pagesById.set(id, page);
         else pagesById.delete(id);
       }
-      const pages = [...pagesById.values()];
-      if (current && JSON.stringify(current.pages) === JSON.stringify(pages)) continue;
-      const permissions = current?.permissions ?? entry?.permissions.filter(({ id }) => !settledByRead.has(settledKey('permissions', sessionId, id))) ?? EMPTY;
-      const forms = current?.forms ?? entry?.forms.filter(({ id }) => !settledByRead.has(settledKey('forms', sessionId, id))) ?? EMPTY;
+      const nextPages = [...pagesById.values()];
+      const pages = current && JSON.stringify(current.pages) === JSON.stringify(nextPages) ? current.pages : nextPages;
+      const previous = complete && machine ? before.get(sessionId) : undefined;
+      const permissions = withHostRequests('permissions', sessionId, current?.permissions, entry?.permissions, previous?.permissions);
+      const forms = withHostRequests('forms', sessionId, current?.forms, entry?.forms, previous?.forms);
+      if (current && pages === current.pages && permissions === current.permissions && forms === current.forms) continue;
       if (!current && permissions.length === 0 && forms.length === 0 && pages.length === 0) continue;
       reducer.write(sessionId, { directory: normalizeDirectory(directory), permissions, forms, pages });
     }
     reducer.publish();
-    hostPendingSnapshotObserved = true;
+    if (complete && scope?.all !== false) hostPendingSnapshotObserved = true;
     return snapshot;
   } finally {
     pageSnapshotObservers.delete(observe);

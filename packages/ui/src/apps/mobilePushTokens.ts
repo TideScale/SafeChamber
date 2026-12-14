@@ -6,19 +6,16 @@ import { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 
 import {
-  RELAY_CONNECT_TIMEOUT_MS,
   connectedRuntimeTunnelFor,
   directCandidates,
-  normalizeConnectionUrl,
   pushServerIdOf,
   readConnectionHeaders,
   readConnections,
-  readHealthServerId,
   relayCandidateOf,
-  requestWithTimeout,
   secureTokenKeyOf,
   type MobileSavedConnection,
 } from './mobileConnections';
+import { RELAY_CONNECT_TIMEOUT_MS, normalizeConnectionUrl, readHealthServerId, requestWithTimeout } from './mobileConnectionRequests';
 import { fetchThroughRelayOnce } from './mobileRelayFetch';
 import { deleteSecureToken, readSecureToken, writeSecureToken } from './mobileSecureStorage';
 import { mobileHeadersForUrl, type MobileRequestHeaders } from './mobileRequestHeaders';
@@ -96,7 +93,7 @@ const requestSavedConnection = async (
       const health = await requestWithTimeout(`${url}/health`, { method: 'GET', headers: candidateHeaders, redirect });
       if (!health?.ok) continue;
       const reported = await readHealthServerId(health);
-      if (reported && reported !== expectedServerId) continue;
+      if (reported !== expectedServerId) continue;
     }
     if (prepared.token) candidateHeaders.set('Authorization', `Bearer ${prepared.token}`);
     const response = await requestWithTimeout(`${url}${path}`, { ...init, headers: candidateHeaders, redirect });

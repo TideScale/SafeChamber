@@ -7,7 +7,10 @@ import type {
   IntegrationOAuthMethod,
 } from '@/lib/opencode/model';
 import { z } from 'zod';
+import { isVSCodeRuntime } from '@/lib/desktop';
+import { isCapacitorApp } from '@/lib/platform';
 import type { Provider } from '@/lib/opencode/model';
+import { runtimeFetch } from '@/lib/runtime-fetch';
 
 export type CredentialConnection = Extract<ConnectionInfo, { type: 'credential' }>;
 
@@ -27,8 +30,33 @@ export const findIntegrationForProvider = (
   providerId: string,
 ): IntegrationInfo | undefined => integrations.find((integration) => integration.id === providerId);
 
+const CONSOLE_INTEGRATION_ID = 'opencode';
+
 export const getSignInIntegrationId = (providerId: string): string =>
-  providerId === 'opencode-go' ? 'opencode' : providerId;
+  providerId === 'opencode-go' ? CONSOLE_INTEGRATION_ID : providerId;
+
+export const borrowsAccountsOnLimit = (integrationId: string): boolean => integrationId === CONSOLE_INTEGRATION_ID;
+
+export const getKeyIntegrationId = (provider: Pick<Provider, 'id' | 'integrationID'>): string => {
+  const signInId = getSignInIntegrationId(provider.id);
+  return provider.integrationID === signInId ? signInId : provider.id;
+};
+
+export const serverMovesStrandedKeys = (): boolean => !isVSCodeRuntime() && !isCapacitorApp();
+
+export const getUnusedAccountIds = (
+  connections: readonly ConnectionInfo[],
+  used: readonly CredentialConnection[],
+  strandedKeysUsable: boolean,
+): Set<string> => new Set(
+  connections.flatMap((connection) => (
+    connection.type === 'credential'
+      && !used.some((credential) => credential.id === connection.id)
+      && !(strandedKeysUsable && connection.method === 'key')
+      ? [connection.id]
+      : []
+  )),
+);
 
 export const getProviderConnections = (
   integrations: readonly IntegrationInfo[],
@@ -146,3 +174,46 @@ export function providerPageSections(input: {
     models: known || input.sources === 'failed',
   };
 }
+
+const accountRenewResponseSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('renewed'),
+    credentialID: z.string().min(1),
+    expires: z.number(),
+    methodID: z.string().min(1),
+  }),
+  z.object({
+    status: z.literal('needs_signin'),
+    methodID: z.string().min(1),
+  }),
+  z.object({
+    status: z.literal('unsupported'),
+    methodID: z.string().min(1),
+  }),
+  z.object({
+    status: z.literal('not_found'),
+  }),
+  z.object({
+    status: z.literal('failed'),
+    methodID: z.string().optional(),
+  }),
+]);
+
+type AccountRenewResult = z.infer<typeof accountRenewResponseSchema>;
+
+export type AccountRenewState =
+  | { status: 'renewed'; expires?: number }
+  | { status: 'needs_signin'; methodID?: string }
+  | { status: 'unsupported'; methodID?: string }
+  | { status: 'failed' };
+
+export const renewProviderAccount = async (credentialId: string): Promise<AccountRenewResult> => {
+  const response = await runtimeFetch(`/api/provider/accounts/${encodeURIComponent(credentialId)}/renew`, {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) return { status: 'failed' };
+  const raw: unknown = await response.json().catch(() => null);
+  const parsed = accountRenewResponseSchema.safeParse(raw);
+  return parsed.success ? parsed.data : { status: 'failed' };
+};

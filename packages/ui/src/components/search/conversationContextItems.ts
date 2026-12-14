@@ -10,10 +10,20 @@ type ConversationContextKindLabels = {
   folder: string;
   branch: string;
   space: string;
+  machine: string;
 };
 
 export function conversationContextItems(context: ConversationResultContext, kindLabels: ConversationContextKindLabels): SearchMetaItem[] {
   const items: SearchMetaItem[] = [];
+  if (context.machineLabel) {
+    items.push({
+      key: 'machine',
+      text: context.machineLabel,
+      dir: 'auto',
+      icon: React.createElement(Icon, { name: 'server', className: 'h-3 w-3' }),
+      iconLabel: kindLabels.machine,
+    });
+  }
   if (context.project) {
     items.push({
       key: 'project',

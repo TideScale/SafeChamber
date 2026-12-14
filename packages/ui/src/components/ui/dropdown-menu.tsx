@@ -1,4 +1,5 @@
 import * as React from "react"
+import { useMenuDisabledReason } from './menu-disabled-reason';
 import { Menu as BaseMenu } from "@base-ui/react/menu"
 
 import { cn } from "@/lib/utils"
@@ -134,6 +135,7 @@ function DropdownMenuTrigger({
 }
 
 type ContentProps = {
+  anchor?: React.ComponentProps<typeof BaseMenu.Positioner>["anchor"];
   sideOffset?: number;
   align?: "start" | "center" | "end";
   side?: "top" | "right" | "bottom" | "left";
@@ -149,6 +151,7 @@ type ContentProps = {
 } & Omit<React.ComponentProps<typeof BaseMenu.Popup>, "style" | "className" | "children">
 
 function DropdownMenuContent({
+  anchor,
   className,
   sideOffset = 4,
   align,
@@ -195,8 +198,9 @@ function DropdownMenuContent({
   };
 
   return (
-    <BaseMenu.Portal className="contents" container={portalToBody ? undefined : portalContext?.portalContainer || undefined}>
+    <BaseMenu.Portal className="contents" container={portalToBody ? undefined : (typeof HTMLElement !== 'undefined' && anchor instanceof HTMLElement ? resolveDialogContainer(anchor) : portalContext?.portalContainer) || undefined}>
       <BaseMenu.Positioner
+        anchor={anchor}
         sideOffset={sideOffset}
         align={align}
         side={side}
@@ -248,6 +252,7 @@ function DropdownMenuItem({
     onClick?.(event);
     if (!event.defaultPrevented) onSelect?.(event);
   };
+  const reason = useMenuDisabledReason();
   return (
     <BaseMenu.Item
       data-slot="dropdown-menu-item"
@@ -259,6 +264,7 @@ function DropdownMenuItem({
       )}
       {...props}
       onClick={handleClick}
+      disabled={Boolean(reason) || props.disabled}
       {...r}
     />
   )
@@ -365,6 +371,7 @@ function DropdownMenuSubTrigger({
 }: React.ComponentProps<typeof BaseMenu.SubmenuTrigger> & {
   inset?: boolean
 }) {
+  const reason = useMenuDisabledReason();
   return (
     <BaseMenu.SubmenuTrigger
       data-slot="dropdown-menu-sub-trigger"
@@ -374,6 +381,7 @@ function DropdownMenuSubTrigger({
         className
       )}
       {...props}
+      disabled={Boolean(reason) || props.disabled}
     >
       {children}
       <Icon name="arrow-right-s" className="ms-auto size-3.5" />

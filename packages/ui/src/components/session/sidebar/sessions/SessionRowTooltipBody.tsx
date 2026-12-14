@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils';
 import { GuestRowMarkLines } from './GuestRowMarks';
 import { SidebarRefLinks } from './SidebarRefLinks';
 import type { SessionRefLine } from './useSessionRefLines';
+import { rowPlaceIcon } from './rowPlace';
+import type { RowPlace } from '../types';
 
 type SessionRowTooltipBodyProps = {
   sessionTitle: string;
@@ -14,7 +16,8 @@ type SessionRowTooltipBodyProps = {
   compactUpdatedLabel: string;
   projectLabel: string | null;
   branchLabel: string | null;
-  branchInSpace: boolean;
+  branchPlace: RowPlace | null;
+  machineName: string | null;
   branchPrIconColor: string | undefined;
   refLines: readonly SessionRefLine[];
   trackerDirectory: string | null;
@@ -28,7 +31,8 @@ export function SessionRowTooltipBody({
   compactUpdatedLabel,
   projectLabel,
   branchLabel,
-  branchInSpace,
+  branchPlace,
+  machineName,
   branchPrIconColor,
   refLines,
   trackerDirectory,
@@ -50,10 +54,16 @@ export function SessionRowTooltipBody({
       ) : null}
       {branchLabel ? (
         <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-          {branchInSpace
-            ? <Icon name="instance" className="h-3 w-3 flex-shrink-0" aria-hidden={false} role="img" aria-label={t('sessions.sidebar.group.space')} />
+          {branchPlace === 'space'
+            ? <Icon name={rowPlaceIcon(branchPlace)} className="h-3 w-3 flex-shrink-0" aria-hidden={false} role="img" aria-label={t('sessions.sidebar.group.space')} />
             : <Icon name="git-branch" className={cn('h-3 w-3 flex-shrink-0', branchPrIconColor && 'oc-ref-tint')} style={branchPrIconColor ? refTintStyle(branchPrIconColor) : undefined} />}
           <span className="min-w-0 truncate">{branchLabel}</span>
+        </div>
+      ) : null}
+      {branchPlace === 'machine' && machineName ? (
+        <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+          <Icon name={rowPlaceIcon(branchPlace)} className="h-3 w-3 flex-shrink-0" aria-hidden={false} role="img" aria-label={t('sessions.sidebar.group.machine')} />
+          <span dir="auto" className="min-w-0 truncate">{machineName}</span>
         </div>
       ) : null}
       {refLines.length > 0 ? <SidebarRefLinks items={refLines} directory={trackerDirectory} /> : null}

@@ -5,6 +5,7 @@ import { cn, formatDirectoryName } from '@/lib/utils';
 import { PROJECT_ICON_MAP, resolveProjectColor, ProjectIconImage } from '@/lib/projectMeta';
 import { useThemeSystem } from '@/contexts/useThemeSystem';
 import { useZoneProjectNames } from './useZoneProjectNames';
+import { rowPlaceIcon, type RowPlaceMark } from './rowPlace';
 
 type TimelineRowProject = {
   id: string;
@@ -24,11 +25,10 @@ type Props = {
   titleMark?: React.ReactNode;
   titleClassName: string;
   branchLabel: string | null;
-  spaceMark?: string | null;
+  placeMark?: RowPlaceMark | null;
   metaLineLead?: React.ReactNode;
   leadToggle?: React.ReactNode;
   leadIconClassName?: string;
-  leadMaskClassName?: string;
   leadIcon?: React.ReactNode;
   statusDot: React.ReactNode;
   pinnedMarker: React.ReactNode;
@@ -93,6 +93,14 @@ export const TimelineProjectName: React.FC<{ project: TimelineRowProject; fallba
   </>;
 };
 
+export const RowPlaceSlot: React.FC<{ mark: RowPlaceMark }> = ({ mark }) => (
+  <RowMarkTooltip label={mark.label}>
+    <span className="inline-flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center">
+      <Icon name={rowPlaceIcon(mark.place)} className="h-3 w-3 text-muted-foreground" aria-hidden={false} role="img" aria-label={mark.label} />
+    </span>
+  </RowMarkTooltip>
+);
+
 export const SessionTimelineRowBody: React.FC<Props> = ({
   compact = false,
   project,
@@ -101,11 +109,10 @@ export const SessionTimelineRowBody: React.FC<Props> = ({
   titleMark = null,
   titleClassName,
   branchLabel,
-  spaceMark = null,
+  placeMark = null,
   metaLineLead = null,
   leadToggle = null,
   leadIconClassName,
-  leadMaskClassName,
   leadIcon: leadIconOverride = null,
   statusDot,
   pinnedMarker,
@@ -135,28 +142,29 @@ export const SessionTimelineRowBody: React.FC<Props> = ({
     {statusDot}
     {timeSlot ? <span className="typography-micro leading-none text-muted-foreground tabular-nums">{timeSlot}</span> : null}
   </span>;
-  const spaceIcon = spaceMark
-    ? <Icon name="instance" className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden={false} role="img" aria-label={spaceMark} />
+  const spaceIcon = placeMark
+    ? <Icon name={rowPlaceIcon(placeMark.place)} className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden={false} role="img" aria-label={placeMark.label} />
     : null;
+  // A session on another machine marks its project with the server icon; the machine name lives in the tooltip, not in the line.
+  const machineMark = project && placeMark?.place === 'machine' ? placeMark : null;
+  const machineLead = !project && !metaLineLead && placeMark?.place === 'machine' ? placeMark : null;
   const projectNamed = useZoneProjectNames() && Boolean(project);
   const leadIcon = project
     ? <TimelineProjectIcon project={project} label={projectNamed ? null : projectLabel} />
-    : leadIconOverride ?? (!metaLineLead && branchLabel ? spaceIcon : null);
-  const maskedLead = Boolean(leadToggle && !leadIcon && leadMaskClassName);
-  const branchText = (
-    <span className={cn('min-w-0 truncate typography-micro text-muted-foreground', maskedLead && leadMaskClassName)}>{branchLabel}</span>
-  );
-  const branchLine = metaLineLead ?? (branchLabel ? <>{project ? spaceIcon : null}{branchText}</> : null);
-  const leadSlot = leadToggle && (leadIcon || !maskedLead) ? (
+    : leadIconOverride ?? (machineLead
+      ? <RowMarkTooltip label={machineLead.label}><span className="inline-flex size-3 flex-shrink-0 items-center justify-center">{spaceIcon}</span></RowMarkTooltip>
+      : !metaLineLead && branchLabel ? spaceIcon : null);
+  const branchText = <span className="min-w-0 truncate typography-micro text-muted-foreground">{branchLabel}</span>;
+  const placeBeforeBranch = project && !machineMark ? spaceIcon : null;
+  const branchLine = metaLineLead ?? (branchLabel ? <>{placeBeforeBranch}{branchText}</> : null);
+  const leadSlot = leadToggle ? (
     <span className="relative inline-flex size-3 flex-shrink-0 items-center justify-center">
       {leadIcon ? <span className={cn('inline-flex', leadIconClassName)}>{leadIcon}</span> : null}
       {leadToggle}
     </span>
-  ) : maskedLead ? (
-    <span className="absolute inset-y-0 start-0 z-10 inline-flex w-3 items-center justify-center">{leadToggle}</span>
   ) : leadIcon;
   const titleLine = (
-    <div dir="auto" className={cn('oc-ui-start-align min-w-0 flex-1 truncate typography-ui-label font-normal', titleMark && !compact && '[--oc-actions-inset:1.125rem]', actionsMaskClass, titleClassName)}>{title}</div>
+    <div dir="auto" className={cn('oc-ui-start-align min-w-0 flex-1 truncate typography-ui-label font-normal', titleMark && !compact && '[--oc-actions-inset:1rem]', actionsMaskClass, titleClassName)}>{title}</div>
   );
   if (compact) {
     return <div className={cn('@container relative flex w-full min-w-0 items-center gap-1', actionsReserveClass)}>
@@ -168,13 +176,14 @@ export const SessionTimelineRowBody: React.FC<Props> = ({
   const secondLine = Boolean(leadToggle || leadIcon || branchLine || goal || zombieIndicator || prBadge || badges);
   return <div className="flex w-full min-w-0 flex-col gap-px">
     <div className={cn('@container relative flex h-5 w-full min-w-0 items-center gap-1', actionsReserveClass)}>
-      {titleMark}
+      {titleMark ? <span className="inline-flex size-3 flex-shrink-0 items-center justify-center">{titleMark}</span> : null}
       {titleLine}
       {meta(!secondLine, true)}
     </div>
     {secondLine ? <div className="relative flex h-4 w-full min-w-0 items-center gap-1">
+      {machineMark ? <RowMarkTooltip label={machineMark.label}><span className="inline-flex size-3 flex-shrink-0 items-center justify-center">{spaceIcon}</span></RowMarkTooltip> : null}
       {leadSlot}
-      {project && projectNamed ? <TimelineProjectName project={project} fallback={projectLabel} separated={Boolean(branchLine) && !metaLineLead && !spaceIcon} /> : null}
+      {project && projectNamed ? <TimelineProjectName project={project} fallback={projectLabel} separated={Boolean(branchLine) && !metaLineLead && !placeBeforeBranch} /> : null}
       {project ? branchLine : metaLineLead ?? (branchLabel ? branchText : null)}
       <span className="ms-auto flex flex-shrink-0 items-center gap-1">
         {goal}

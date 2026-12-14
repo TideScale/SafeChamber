@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { readSettingsFileForUpdateSync } from '../settings/settings-update-read.js';
-import type { SettingsDocument } from '../settings/settings-helpers.js';
+import { updateRawSettingsFile } from '../settings/settings-update-read.js';
+import { publishFileChange } from '../shared/file-publication.js';
 import { isPlainObject, readEnv, readFiniteNumber, readTrimmedString } from './parse.js';
 
 export interface LinearUser {
@@ -268,23 +268,21 @@ function readAuthList() {
   return list;
 }
 
-function writeAuthList(list: LinearAuth[]) {
+function writeAuthList(list: LinearAuth[], user = false) {
+  const filePath = storageFile();
   if (!list.length) {
-    const filePath = storageFile();
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
+      publishFileChange(filePath, user);
     }
     return;
   }
-  writeJsonFile(storageFile(), { workspaces: list });
+  writeJsonFile(filePath, { workspaces: list });
+  publishFileChange(filePath, user);
 }
 
 function readSettings(): LinearSettings {
   return readJsonFile(settingsFile()) || {};
-}
-
-function writeSettings(settings: SettingsDocument) {
-  writeJsonFile(settingsFile(), settings);
 }
 
 function readSettingString(key: keyof LinearSettings) {
@@ -316,6 +314,23 @@ export function getLinearAuthWorkspaces() {
     current: Boolean(entry.current),
     user: entry.user || null,
     authorizedAt: entry.authorizedAt || entry.createdAt || null,
+  }));
+}
+
+export function listLinearOAuthAccounts(file = storageFile()) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
+    throw new Error('Linear auth is unavailable');
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!isPlainObject(parsed)) throw new Error('Linear auth is unavailable');
+  const entries = Array.isArray(parsed.workspaces) ? parsed.workspaces : [parsed];
+  if (entries.some((entry) => !isPlainObject(entry) || !normalizeAuthEntry(entry))) throw new Error('Linear auth is unavailable');
+  return normalizeAuthList(parsed).list.map(({ workspaceId, organization, user }) => ({
+    provider: 'linear', instance: null, account: workspaceId, label: organization?.name ?? user?.displayName ?? workspaceId,
   }));
 }
 
@@ -386,7 +401,7 @@ export function setLinearAuth(input: LinearAuthInput, options: { activate?: bool
     next.current = wasCurrent;
   }
 
-  writeAuthList(list);
+  writeAuthList(list, options.activate !== false);
   return next;
 }
 
@@ -403,7 +418,7 @@ export function activateLinearAuth(workspaceId: string) {
   list.forEach((entry, idx) => {
     entry.current = idx === index;
   });
-  writeAuthList(list);
+  writeAuthList(list, true);
   return true;
 }
 
@@ -418,14 +433,14 @@ export function clearLinearAuth(workspaceId?: string | null) {
       ? list.filter((entry) => entry.workspaceId !== id)
       : list.filter((entry) => !entry.current);
     if (!remaining.length) {
-      writeAuthList([]);
+      writeAuthList([], true);
       return true;
     }
     if (!remaining.some((entry) => entry.current)) {
       const first = remaining[0];
       if (first) first.current = true;
     }
-    writeAuthList(remaining);
+    writeAuthList(remaining, true);
     return true;
   } catch (error) {
     console.error('Failed to clear Linear auth file:', error);
@@ -496,11 +511,11 @@ export function getLinearSessionCommentsEnabled() {
   return readSettings()[SESSION_COMMENTS_SETTING_KEY] === true;
 }
 
-export function setLinearSessionCommentsEnabled(enabled: boolean) {
+export async function setLinearSessionCommentsEnabled(enabled: boolean) {
   const next = enabled === true;
-  const settings = readSettingsFileForUpdateSync(settingsFile());
-  settings[SESSION_COMMENTS_SETTING_KEY] = next;
-  writeSettings(settings);
+  await updateRawSettingsFile(settingsFile(), (settings) => {
+    settings[SESSION_COMMENTS_SETTING_KEY] = next;
+  });
   return next;
 }
 

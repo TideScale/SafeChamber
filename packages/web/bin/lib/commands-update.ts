@@ -22,12 +22,13 @@ import {
 } from '../cli-output.js';
 import type { CliOptions } from './cli-args.js';
 import type { ServeOptions } from './commands-serve.js';
+import { readLaunchEnv, withLaunchEnv } from './cli-launch-env.js';
 import type { JsonValue } from '../../server/lib/shared/json-values.js';
 
 export type RunningInstance = Awaited<ReturnType<typeof discoverRunningInstances>>[number];
 
 export interface UpdateDependencies {
-  importFromFilePath: (filePath: string) => Promise<Pick<typeof import('../../server/lib/package-manager.js'), 'checkForUpdates' | 'executeUpdate' | 'detectPackageManager' | 'getCurrentVersion'>>;
+  importFromFilePath: (filePath: string) => Promise<Pick<typeof import('../../server/lib/package-manager.js'), 'checkForUpdates' | 'executeUpdate' | 'detectPackageManager' | 'getCurrentVersion' | 'getNpmUpdatePermissionError'>>;
   packageManagerPath: string;
   serveCommand: (options: ServeOptions) => Promise<number>;
   discoverInstances?: () => Promise<RunningInstance[]>;
@@ -75,6 +76,7 @@ function createUpdateCommand({
       executeUpdate,
       detectPackageManager,
       getCurrentVersion,
+      getNpmUpdatePermissionError,
     } = await importFromFilePath(packageManagerPath);
 
     const runningInstances = await discoverInstances();
@@ -119,6 +121,16 @@ function createUpdateCommand({
       return;
     }
 
+    const pm = detectPackageManager();
+    const permissionError = getNpmUpdatePermissionError(pm);
+    if (permissionError) {
+      updateSpin?.error('Update stopped');
+      if (showOutput) {
+        clackOutro('update failed');
+      }
+      throw new Error(permissionError.message);
+    }
+
     if (showOutput && !updateSpin) {
       logStatus('info', `updating ${updateInfo.currentVersion || currentVersion} -> ${updateInfo.version || 'latest'}`);
     }
@@ -153,34 +165,55 @@ function createUpdateCommand({
       }
     }
 
-    const pm = detectPackageManager();
+    const startStoppedInstance = async (instance: RunningInstance) => {
+      const storedInput = readInstanceOptions(instance.instanceFilePath) || { port: instance.port };
+      const storedOptions: InstanceFileFields = hasInstanceFields(storedInput) ? storedInput : { port: instance.port };
+      await withLaunchEnv(readLaunchEnv(storedOptions.launchEnv), () => serveCommand({
+        port: storedOptions.port || instance.port,
+        host: storedOptions.host,
+        explicitPort: true,
+        uiPassword: storedOptions.uiPassword,
+        apiOnly: storedOptions.apiOnly === true,
+        suppressStartupSummary: true,
+        suppressUiPasswordWarning: true,
+        quiet: true,
+      }));
+    };
+
     const result = executeUpdate(pm, {
       targetVersion: updateInfo.version,
       silent: isJsonMode(options) || isQuietMode(options),
     });
     if (!result.success) {
-      updateSpin?.error(result.error || 'Update failed');
+      const notStarted: number[] = [];
+      if (cliInstances.length > 0) {
+        updateSpin?.message(`Update failed, starting ${cliInstances.length} instance(s) again on ${currentVersion}...`);
+        for (const instance of cliInstances) {
+          try {
+            await startStoppedInstance(instance);
+          } catch {
+            notStarted.push(instance.port);
+          }
+        }
+      }
+      updateSpin?.error('Update failed');
       if (showOutput) {
         clackOutro('update failed');
       }
-      throw new Error(result.error || `Update failed with exit code ${result.exitCode}`);
+      const reason = result.error || `Update failed with exit code ${result.exitCode}`;
+      if (notStarted.length > 0) {
+        throw new Error(`${reason}. OpenChamber ${currentVersion} is still installed, but did not start again on port ${notStarted.join(', ')}. Run openchamber serve to start it.`);
+      }
+      throw new Error(runningInstances.length > 0
+        ? `${reason}. OpenChamber ${currentVersion} is still running.`
+        : `${reason}. OpenChamber ${currentVersion} is still installed.`);
     }
 
     if (runningInstances.length > 0) {
       updateSpin?.message(`Restarting ${runningInstances.length} instance(s)...`);
     }
     for (const instance of cliInstances) {
-      const storedInput = readInstanceOptions(instance.instanceFilePath) || { port: instance.port };
-      const storedOptions: InstanceFileFields = hasInstanceFields(storedInput) ? storedInput : { port: instance.port };
-      await serveCommand({
-        port: storedOptions.port || instance.port,
-        host: storedOptions.host,
-        explicitPort: true,
-        uiPassword: storedOptions.uiPassword,
-        suppressStartupSummary: true,
-        suppressUiPasswordWarning: true,
-        quiet: true,
-      });
+      await startStoppedInstance(instance);
     }
     if (serviceInstance) {
       try {

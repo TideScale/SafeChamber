@@ -1,5 +1,9 @@
+import type { Message } from '@/lib/opencode/model';
+import { readPromptOrigin } from '@/lib/opencode/prompt-origin';
 import { readSessionNotice } from '@/lib/opencode/session-notices';
 import { isSkippedTimelineMessage } from '../timelineRoles';
+import { isUserReply } from './exchanges';
+import { getLiveFinalMessage } from './liveActivity';
 import type { ChatMessageEntry, TurnRecord } from './types';
 
 export type TimelineEntry =
@@ -17,6 +21,8 @@ export type TimelineEntry =
         isLastTurn: boolean;
         hasLaterAssistant?: boolean;
         nextEntryFirstMessage?: ChatMessageEntry;
+        carriesOn?: boolean;
+        footerMovesOn?: boolean;
     };
 
 type HistoryEntriesInput = {
@@ -27,6 +33,31 @@ type HistoryEntriesInput = {
     ungroupedMessageIds: ReadonlySet<string>;
     hasStreamingTurn: boolean;
     trailingEntryFirstMessage: ChatMessageEntry | undefined;
+    trailingTurnAwaitsAnswer?: boolean;
+    trailingWakeReplier?: string;
+    sessionPromptsAreOwn?: boolean;
+};
+
+const replierOf = (info: Message | undefined): string | undefined => (
+    info?.role === 'assistant' ? [info.agent, info.providerID, info.modelID, info.variant?.trim() ?? ''].join('\u0000') : undefined
+);
+
+const opensByUser = (turn: TurnRecord, sessionPromptsAreOwn: boolean): boolean => {
+    const { info } = turn.userMessage;
+    if (info.role === 'user') return sessionPromptsAreOwn || readPromptOrigin(info) === undefined;
+    return info.role === 'compaction' || isUserReply(turn);
+};
+
+export const wakeReplierOf = (turn: TurnRecord, sessionPromptsAreOwn: boolean): string | undefined => {
+    if (opensByUser(turn, sessionPromptsAreOwn)) return undefined;
+    const last = turn.assistantMessages.at(-1)?.info;
+    const drawsFooter = getLiveFinalMessage(turn.assistantMessages) !== undefined || (last?.role === 'assistant' && last.error !== undefined);
+    return drawsFooter ? replierOf(turn.assistantMessages[0]?.info) : undefined;
+};
+
+const answeredBy = (turn: TurnRecord): string | undefined => {
+    const last = turn.assistantMessages.at(-1)?.info;
+    return last?.role === 'assistant' && last.finish === 'stop' ? replierOf(last) : undefined;
 };
 
 export const findFirstVisibleMessageId = (messages: readonly ChatMessageEntry[]): string | undefined => (
@@ -80,12 +111,19 @@ const orderHistoryEntries = ({
     return ordered;
 };
 
+const endsBetweenSteps = (turn: TurnRecord): boolean => {
+    const last = turn.assistantMessages.at(-1)?.info;
+    return last?.role === 'assistant' && last.finish === 'tool-calls';
+};
+
 const isSameEntry = (previous: TimelineEntry, next: TimelineEntry): boolean => {
     if (previous.kind === 'turn' && next.kind === 'turn') {
         return previous.turn === next.turn
             && previous.isLastTurn === next.isLastTurn
             && previous.hasLaterAssistant === next.hasLaterAssistant
-            && previous.nextEntryFirstMessage === next.nextEntryFirstMessage;
+            && previous.nextEntryFirstMessage === next.nextEntryFirstMessage
+            && previous.carriesOn === next.carriesOn
+            && previous.footerMovesOn === next.footerMovesOn;
     }
     if (previous.kind === 'ungrouped' && next.kind === 'ungrouped') {
         return previous.message === next.message
@@ -109,7 +147,15 @@ export const buildHistoryEntries = (
         if (entry.kind === 'turn') {
             const following = ordered[index + 1];
             const nextEntryFirstMessage = following ? entryFirstMessage(following) : input.trailingEntryFirstMessage;
-            if (nextEntryFirstMessage) next = { ...entry, nextEntryFirstMessage };
+            const carriesOn = !following && input.trailingTurnAwaitsAnswer === true && nextEntryFirstMessage?.info.role === 'user' && endsBetweenSteps(entry.turn);
+            const nextReplier = following ? (following.kind === 'turn' ? wakeReplierOf(following.turn, input.sessionPromptsAreOwn === true) : undefined) : input.trailingWakeReplier;
+            const footerMovesOn = nextReplier !== undefined && nextReplier === answeredBy(entry.turn);
+            if (nextEntryFirstMessage) {
+                const withNext: Extract<TimelineEntry, { kind: 'turn' }> = { ...entry, nextEntryFirstMessage };
+                if (carriesOn) withNext.carriesOn = true;
+                if (footerMovesOn) withNext.footerMovesOn = true;
+                next = withNext;
+            }
         }
         const reusable = previousByKey.get(next.key);
         if (reusable && isSameEntry(reusable, next)) next = reusable;

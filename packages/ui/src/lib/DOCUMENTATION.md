@@ -1,5 +1,9 @@
 # Hosted surface selection
 
+The VS Code host stamps its sidebar or editor role and session-tabs setting in
+the bootstrap. Restored session tabs carry a validated session id or draft
+target. The host uses the same draft schema for sidebar requests and restoration.
+
 ## Ownership
 
 `runtimeSurface.ts` owns the choice between the mobile and desktop app shells in a hosted browser. It stamps the answer on `window` at boot, and every `isMobileSurfaceRuntime()` caller reads that answer. Capacitor, Electron and VS Code have fixed surfaces and skip the heuristic. The live tablet layout inside the mobile shell belongs to `useTabletLayout` in `device.ts`.
@@ -9,6 +13,7 @@
 - An explicit stamp or `?surface=` override wins over the heuristic, and an override stops the resize watcher.
 - Rotating a phone never changes its surface, so it never reloads the document.
 - Tablets and fine-pointer touch desktops follow the viewport width: a coarse-pointer tablet is mobile up to 768 CSS px wide, so rotating it can still reload into the other shell.
+- Hover styles follow the device class `device.ts` puts on the root. Under `device-desktop` an element under the pointer gets them whatever the browser reports; under `device-mobile`, `device-tablet` or no class they need `@media (hover: hover)` (the `hover` variant in `index.css`). A hover rule written by hand in a stylesheet carries the same two conditions.
 
 ## Decisions
 
@@ -23,6 +28,10 @@ A rotated phone's viewport and `screen.width` both report the long side, so a wi
 ### Why the short-side rule reads only `(pointer: coarse)` and not the wider touch check
 
 `hover: none` and touch points also match touch laptops driven by a mouse. On those the short side would keep the mobile shell at full width, so they stay on the viewport width rule.
+
+### Why hover styles on desktop follow `:hover` and not only `@media (hover: hover)`
+
+Tailwind puts every `hover:` style behind `@media (hover: hover)`, and Chromium on Windows answers `hover: none` on a touch-first machine while a mouse is hovering. The desktop layout was already chosen for that machine, yet every control a row reveals on hover stayed invisible, with its tooltip still opening. The media check alone stays for phones and tablets, where a tap would otherwise leave the hover style stuck on the tapped control.
 
 # OpenChamber control stream
 
@@ -46,17 +55,77 @@ HMR can serve the UI and API from different origins while its local proxy URL to
 
 ## Ownership
 
-`chunkLoadRecovery.ts` owns import retries and recovery navigation; callers own their fallback.
+`chunkLoadRecovery.ts` owns import retries and the signal that a part of the app failed to load. `usePartLoadFailedNotice` turns that signal into the notice in the main window, the mobile app and the mini chat; callers of `importWithChunkRecovery` own their fallback.
 
 ## Invariants
 
-Imports retry once by default. Browser failures can reload; VS Code never navigates. `reloadOnFailure: false` preserves retries and errors while leaving navigation to the caller.
+- Every on-demand view goes through `lazyWithChunkRecovery`. The exceptions are the file previews in `views/files/view/LazyFileArtifacts.tsx` (see `views/files/DOCUMENTATION.md`) and the dev-only motion panel.
+- An import retries once. When it still fails with a missing-file error, the page is never reloaded: the user gets one notice with a Reload button, and a lazy view renders nothing, so the screen around it and any unsaved text stay. Other errors still reach the nearest error boundary.
+- VS Code shows no notice and its lazy views keep throwing: its webview inlines dynamic imports and cannot reload.
 
 ## Decisions
 
-### Why detached work can opt out of recovery navigation
+### Why a notice and not an automatic reload
 
-Image capture still needs the page after its source fallback succeeds, so detached loading preserves the page. Screen recovery stays unchanged.
+A tab left open across a server update asks for files the new build no longer has. Reloading by itself dropped whatever lived only in memory, such as an unsent question or a file edit before its autosave. The notice lets the user save first and reload when ready. Startup imports in `packages/web/src/*main.tsx` go through `importAtStartup` and do not reload either: before the app mounts there is no notice to show, so a missing file replaces the page with "OpenChamber didn't load" and a Reload button, in the stored language (`i18n/bootstrap.ts`). The entrypoints run through `startApp`, which logs a failed start once and leaves no unhandled rejection. A page left blank told the user nothing, and an automatic reload loops while the server is down.
+
+### Why a failed lazy view renders nothing
+
+Throwing sent the failure to the nearest error boundary, which on the phone is the whole drawer and on the desktop the whole window. Rendering nothing keeps the rest of the screen, and the notice says what to do. `React.lazy` keeps the result, so the view stays empty until the reload. An extension's chat block and its Work Status section have their own error line in place, so they load through `LazyPluginPaneWithOwnFallback`: it raises the same notice and still throws to that line.
+
+# Markdown plain-text projection
+
+## Ownership
+
+`markdownText.ts` owns the one-line plain-text form of markdown shown where the source is not rendered: the folded reasoning and notice row header, through `getReasoningSummary` in `components/chat/message/parts/reasoningPresentation.ts`, which the React disclosure and the native assistant and notice rows share. It also writes the body of the system notifications for a finished or failed turn: the VS Code webview calls it directly, and the web server, which may not import this package, runs a copy in `packages/web/server/lib/notifications/plainText.ts` that a parity test holds to the same output. The caller owns the length limit.
+
+## Invariants
+
+- The result is a single whitespace-collapsed line. Code spans and fenced blocks are kept verbatim, without a fence's info string.
+- A delimiter pair is removed only where the renderer would apply it: an emphasis run opens only where it is left-flanking, closes only where it is right-flanking, and a closer takes delimiters from the nearest open run of the same character under the renderer's rule of three, so one run can close several (`**Resolve *the path*** first.`) and `Match **/*.ts, **then** run.` keeps the glob's stars; an underscore run is never intraword. A heading, quote, bullet or thematic-break marker counts only at a line start with at most three leading spaces, so an indented code line keeps its text; inside a list a bullet indented four spaces or a tab is a nested item and loses its marker too. A number followed by a period stays: after a paragraph line it is text, not a list.
+- Fences are read line by line in source order, also after a list or quote marker. A fence opens with a run that carries no delimiter after it (a backtick fence's info string may not contain a backtick) and closes at a line holding only a run of the same character at least as long. Its body, inner fences included, is kept verbatim, and prose after the closer is formatted again.
+- A fence the source bound cuts open owns everything after it, and that body is kept verbatim.
+- Line endings are read as `\n`, so a fence closes on a CRLF line.
+- With `fences: 'drop'` (notification bodies) every fenced block is removed from the whole text first, and only then is the rest cut to `PLAIN_TEXT_SOURCE_CHARS`; prose after a long code block survives. Code spans stay.
+- The sentinel search runs on at most `PLAIN_TEXT_SOURCE_CHARS` (4,000) characters: a keep-mode caller passes no more, and drop mode cuts to it. That bound guarantees a free private-use code point (6,400 exist). The projection is linear in the text and never throws.
+
+## Decisions
+
+### Why a projection and not rendered markdown
+
+A folded row header is one line and is itself a button, so block structure and link targets have no place in it. Rendering a markdown body per folded row would also mount the whole markdown pipeline for text that CSS truncates anyway.
+
+### Why fences are scanned line by line
+
+The first version opened a fence wherever a run appeared. On a 4,000-character backtick or tilde run that costs seconds (measured 3.3 s for one replace) because every start position retries every opener length. A line-anchored regex fixed the cost but missed a fence opened after a list marker (`- ```sh`), read its indented closer as an unclosed opener and kept the prose after it as code. Scanning lines in order gives each line one look, recognizes the fence behind its list or quote marker, and keeps a nested fence as the outer fence's text, as the renderer does.
+
+### Why inline code is matched by run length and not by a regex
+
+The regex form, `(`+)((?:(?!\1)[\s\S])*?)\1`, backtracks over combinations of opener length and content on a line with several long runs: 3,800 characters measured 244 ms. A span opens and closes only at equal-length runs, so the matcher walks the runs in order, pairs each opener with the next run of its length and copies the content verbatim; the same input now takes under 0.1 ms, and the whole projection is linear in the text.
+
+### Why an unclosed fence owns the rest of the text
+
+The folded header projects a 4,000-character slice, so a code block can be cut before its closer. The renderer reads that opening fence as a block running to the end of its input, so the body is code: keeping it verbatim matches what the reader sees, where treating it as prose deleted the comments and underscores that code displays.
+
+### Why notification bodies drop fences before the bound and not after
+
+A notification shows about 250 characters of the reply. Cutting the reply to 4,000 characters first and projecting afterwards let a long code block fill the slice and leave it open, so the body lost every sentence after the block. Fences are found line by line in linear time, so drop mode removes them from the whole reply and cuts only the prose that remains.
+
+### Why the web server keeps a copy and not an import
+
+The server program may not load anything from `packages/ui` (`server-program-boundary.mjs` rejects even a type import), and the projection has no other shared home both programs load. `plainText.test.js` in the server runs both copies over fixed cases and 400 generated mixes in both fence modes, so an edit to one copy alone fails the server tests.
+
+### Why emphasis is paired with a delimiter stack and not a regex
+
+A regex pairs the first opener it meets with the first closer after it, so `Match **/*.ts, **then** run.` lost the glob's stars and kept the bold markers. The projection walks the runs as the renderer does: each closer takes one or two delimiters from the nearest compatible open run, discards the openers in between, and keeps closing while it has delimiters left, so `***` after `**a *b` closes both. A per-kind floor below which no opener can match keeps the pass linear. The flanking rules decide which runs may open or close, so `**a**_b_` and `_a_**b**` both come out as `ab` with no pass order to get right. Unpaired runs stay, which is why `src/*.ts` alone keeps its star, while two such globs in one paragraph lose them exactly as the rendered text does.
+
+### Why code spans are lifted out with a chosen sentinel and not scanned in place
+
+The comment, emphasis and block rules must not touch code content, and the renderer keeps `snake_case` or `<!-- -->` inside a span verbatim. Code is replaced by a placeholder before those rules run and restored afterwards. The placeholder character is the first private-use code point (from U+E000) the text does not contain, so a trace that itself holds U+E000 cannot forge or lose a placeholder.
+
+### Why not parse with `mdast-util-from-markdown`
+
+It is already a dependency, but importing it into the chat's eager graph adds 87 KB minified (24 KB gzip) and costs about 1.3 ms per 4,000 characters, paid by every mounted folded row. The projection instead encodes the renderer's pairing rules directly, and its tests pin those rules; the parser is used as an offline oracle, never at render time.
 
 # Native session notifications
 
@@ -87,6 +156,29 @@ On iOS the push plugin rejects `getDeliveredNotifications` until APNs registrati
 ### Why the loader returns functions and not the plugin
 
 A Capacitor plugin is a proxy that turns every property into a native call, `then` included. A promise resolved with it calls `PushNotifications.then()`, which never settles on a device, so the clear never reads the list. The loader resolves to plain functions that call the plugins, and `nativeNotifications.plugin.test.tsx` runs the session actions through the real proxy.
+
+# Pen motion relay for WSLg drags
+
+## Ownership
+
+`penDragRelay.ts` owns the workaround for WSLg input: it is installed once per window by each app entry (main, mobile, VS Code webview, mini chat) and turns the pen motion WSLg sends during a mouse drag back into mouse motion. Drag handlers stay written for a single pointer.
+
+## Invariants
+
+- The relay runs only on desktop Linux, where WSLg apps run, and acts only while a mouse button is held and only on a primary `pen` move; every other pointer event passes untouched.
+- A relayed move carries the pressed mouse's `pointerId` and `buttons` and goes to the element that took that pointer's capture during the press, or to the innermost element under the pen when nothing captured it.
+- A trusted mouse move with no buttons ends the relay, so a release it never saw (inside an iframe) cannot leave it relaying hover.
+- Drags follow `pointermove`, never compatibility `mousemove`: the relay rewrites only pointer events.
+
+## Decisions
+
+### Why the receiver is fixed during the press and not looked up per move
+
+The drag's own `pointerdown` handlers have run by the window's bubble phase, so the capture they asked for is known there. Looking it up on each pen move would depend on Chromium keeping the mouse's capture through foreign pen motion, which a headless probe showed it may not.
+
+### Why one relay at the window and not a looser pointer match in each drag
+
+WSLg reports a press and release as `mouse` and the motion between them as a primary `pen` with another `pointerId`. Pointer capture is per id, so the pen motion never reaches a grip that captured the mouse, and a per-drag fix would also need window listeners in every handler, about fifteen of them including the terminal. The relay fixes all of them and any drag added later.
 
 # Shared library contracts
 
@@ -124,12 +216,14 @@ The library owns shared session metadata readers, runtime transport and credenti
 - Active-server routes use `runtimeFetch`; explicit candidate probes, app-bundled assets, external origins and data/blob reads use `fetchBypassingRuntimeBridge`. Candidate probes keep their supplied URL and credentials even when another runtime or relay is active.
 - An HTTP 401 requires a debounced `/auth/session` confirmation before session expiry is announced because provider credentials can fail through the same proxy. Login and pairing refusals are excluded. Live streams wait for restored authentication, and focus revalidation shares one throttle without periodic polling.
 - Runtime URL resolution retains the configured subpath and drops saved address query and fragment data. Repeated `URLSearchParams` keys remain repeated; plain-object query values override by key.
+- `authenticatedAsset` and `assetWithUrlToken` attach a URL auth token only to a URL the active runtime owns: its API origin, its realtime or local proxy origin, and the page origin. An absolute asset URL on any other origin is returned unchanged, because that host must not learn the token.
 - A space directory travels in query or directory headers, including when a caller otherwise names it only in the body. Caller headers remain intact, and the server rejects conflicting directory identities. Header normalization waits until non-Latin-1 values can be encoded; encoded directory hints carry an explicit marker.
 - Custom credentials never follow redirects outside their configured address. Relay requests use the same routing and auth as direct requests, while external URLs use the network. Forwarding an existing `Request` preserves stream bodies without reconstructing a request that needs a duplex option.
 - In-flight coalescing shares only overlapping allowlisted GETs and returns independent response clones. Its key includes directory headers; streams and requests with signals stay independent so cancellation cannot affect another reader. Entries disappear on settlement, and direct and relay transports share this policy.
 - Fetches captured for a retired runtime use their captured transport and never resolve through the active runtime's replacement bridge. Read ownership survives a transport change within one instance, but not an instance switch away and back.
 - Runtime keys use normalized bare-origin spelling and cache only against unchanged raw inputs. Disconnected keys own no persisted client state; VS Code's bridge-only `url:default` is its connected identity. Relay activation precedes token minting because the mint itself needs the tunnel.
-- URL auth refresh has one scheduler while consumers exist. Concurrent mints share a request and replace the old token atomically; remaining lifetime avoids device/server clock skew. Guest package tokens are fresh per mount and scoped to one guest because frame scripts can read their URLs.
+- Electron's read-only preload values describe the initial host. A runtime switch sets the URL-token issuer and credentials together and renews the shared token. A pending guest mint survives a route change within its runtime. The local proxy token uses its explicit local origin.
+- URL auth refresh has one scheduler while consumers exist. Concurrent mints share one bounded 8 s flight (covering credential lookup, direct or relay fetch, and JSON body reads through a plain `AbortController` timer for pre-17.4 iOS WebView compatibility) and replace the old token atomically; remaining lifetime avoids device/server clock skew. Callers that pass an `AbortSignal` settle independently on cancel: while other waiters remain the shared flight continues up to its deadline, and when the last waiter leaves the flight detaches and aborts immediately without clearing unrelated tokens. Stale and abandoned flights check flight identity, abandonment, and auth generation before writing or clearing tokens. Guest package tokens are fresh per mount, scoped to one guest because frame scripts can read their URLs, and carry one total deadline across same-runtime credential retries.
 - Browser-owned assets cannot attach runtime headers or enter the relay. Runtime asset reads bound retained bytes even without a trustworthy content length. Raster images may use blob URLs; SVG uses an opaque-origin data URL because opening a blob SVG could execute with the app's origin beyond the route's CSP.
 - Rollback remains assigned to its creating runtime. Disconnected owners retain failed cleanup for their next connection without polling.
 - Pairing redeems one one-time secret over the first working transport. Relay trust pins a public P-256 key, retains no private JWK members, preserves endpoint paths, and never persists the one-time infrastructure grant.
@@ -138,6 +232,7 @@ The library owns shared session metadata readers, runtime transport and credenti
 - Relay probes span transient tunnel reconnects within one total deadline and stop on terminal refusal. Successful callers may take ownership of the live tunnel; other results close it. Displayed latency measures a request on the established tunnel, excluding handshake cost.
 - Host status outlives the switcher and publishes immutable snapshots. Per-host generations and explicit switch results supersede older probes, each answer publishes independently, and only an authoritative configured-host list removes statuses. Snapshots carry which hosts have a probe in flight; a background recheck marks its hosts pending without counting as probing and without marking the cached result stale for a switch, so a periodic recheck neither locks the Refresh control nor turns an instant switch into a check dialog.
 - Local desktop identity comes from the shell's reported server, never the page origin. Relays match by stable runtime key because their virtual API bases share the window origin; unconfigured addresses display only with credential redaction.
+- Desktop connects to an account machine through `importDesktopHostFromAccount`, sharing pairing's redeem loop: direct routes first (HTTPS before HTTP), then the relay, the grant posted to `/api/client-auth/account-grant/redeem`. The host keeps the machine's `instanceId` (also kept by the shell's `buildStoredHostEntry`) and a later connect to the same instance updates that host instead of adding one. `connectDesktopAccountMachine` saves and activates it and returns `rejected` when some route answered below 500 without a token (no account on the host, a refused or spent grant, no access); every other failure, including activation after a successful save, returns `unreachable`.
 - Desktop capabilities depend on trusted local page identity even while a remote API is selected. Mini Chat and notification links preserve the owning instance; queued shell actions are consumed once, and one failure does not block later actions. Pairing changes the default only when none exists.
 - Desktop startup waits for a valid native boot outcome, while a usable app shell need not wait for OpenCode initialization. Recovery before the local HTTP origin exists requires native restart. Update install failures propagate their actionable cause, and native update completion verifies its target version after reauthentication.
 - Which URL schemes count as links to another app is one rule, `appLinkSchemes.ts`, read by the chat and by the VS Code extension host. Inside VS Code it also excludes `command:`, `vscode:`, `vscode-insiders:`, `vscode-*` and the editor's own URI scheme from the bootstrap config, because the host refuses them; the chat must never offer a link the host refuses.
@@ -154,8 +249,9 @@ The library owns shared session metadata readers, runtime transport and credenti
 - Project draft keys distinguish drafts in one folder, with a single-consumer takeover of the legacy folder draft. Btw preparation keys stay in memory because the next side question reuses them, and share-link keys never enter draft storage.
 - Attachment chips own send membership so deleting and undoing text removes and restores the corresponding file. Extracted document images follow their cited source; restored legacy drafts gain missing chips. Names are unique and bracket-safe, while persisted attachment names identify unavailable files after reload without persisting bytes.
 - Project setup merges shared and personal entries with provenance. Settings edits only the selected source; source marks never travel back in writes. Path-derived storage IDs must agree with the server because settings project IDs are not stable file identities.
-- Shared-command trust is bound to the exact command hash so changed repository setup asks again. A teardown prompt keeps its place to avoid leaving a stack running; concurrent removals share its answer. Cancelled creation creates nothing, while irreversible work may skip shared commands. Unreadable teardown blocks removal, and unattended removal cannot approve untrusted commands.
+- Shared-command trust is bound to the exact command hash so changed repository setup asks again. A teardown prompt keeps its place to avoid leaving a stack running; concurrent removals share its answer. A teardown request belongs to the runtime instance it started on: after a switch it stops, whether it was reading the project setup, waiting behind another prompt or waiting for its own answer, so it opens no prompt on the new instance and records no trust there, and a removal on the new instance gets its own prompt. Cancelled creation creates nothing, while irreversible work may skip shared commands. Unreadable teardown blocks removal, and unattended removal cannot approve untrusted commands.
 - OpenCode folder trust groups requests under every path spelling. A declined folder stays paused until trusted, deliberate work may ask again, failed saves leave the prompt visible, and configuration changed during confirmation is shown again before admission.
+- Queued folder trust checks for a live owner again after reading the findings. A guarded registration that loses its owner receives cancellation. Other live callers can still receive a read error or resume a declined folder while that registration is pending.
 - Authoritative project-context, memory and search reads throw on failure so callers cannot erase valid data with false empty success. Memory distinguishes an explicit disabled response from a missing entry and reads both scopes together; project-setup callers retain their explicit best-effort empty fallback while setup editors use the throwing read.
 - Project notes and todos send their storage revision back so a store switch rejects stale whole-list writes. Single-item mutations preserve concurrent agent additions and unrelated fields. Plans travel with their owning project and are addressed by ID, preventing guessed ownership or client-chosen storage paths; a deleted plan is not recreated by an editor save.
 - Magic prompts read one current override snapshot per operation so visible prompts and instructions agree. Read failures never substitute built-ins, empty overrides win by presence, maps preserve arbitrary IDs, and split legacy commit prompts fill only missing split keys. Mutations check their captured runtime immediately before dispatch.
@@ -180,7 +276,7 @@ The library owns shared session metadata readers, runtime transport and credenti
 - Context-file reads permit referenced paths outside the workspace, keep binaries for their dedicated viewer, and avoid conditional empty-body responses. Git path matching preserves checkout subfolder prefixes; the longest exact suffix wins, with the shortest fallback for symlinked paths. Windows drive roots keep their slash because dropping it changes absolute paths into drive-relative ones.
 - OpenCode file watches are shared across clients and expire in memory, so views renew and reconnect without unwatching another window's file. Tree refresh derives from existing tool and step signals, including failed tools that may have written; external changes remain outside that signal. Bursts coalesce and runtime changes drop pending hints.
 - Background network lanes share one fixed aggregate budget with reserved session-list capacity so slow Git and discovery reads cannot fill the browser pool and block interactive session opening. Retired work resolves as unavailable, never authoritative empty success.
-- Project action selections persist per runtime and project because the panel remounts. A deduplicated terminal response belongs to its creating peer, and directory listings use the same normalized keys as every terminal surface.
+- Project action selections persist per runtime and project because the panel remounts. A deduplicated terminal response belongs to its creating peer, and directory listings use the same normalized keys as every terminal surface. Stop, its Ctrl-C, force-kill and close carry the run's directory, because a request without one goes to this computer's server, which does not know a run in an isolated space or on another machine and answers it as gone.
 - Terminal sockets stay open briefly through tab switches to avoid repeated auth, upgrades and replay. Frame decompression preserves arrival order, adjacent output joins before encoding to retain split surrogates, and accepted resizes update retained snapshot geometry. A failed gzip snapshot retries through a fresh attach without compression; pre-open auth failure discards the stale URL token.
 - A browser host terminal with no bearer, extra runtime headers, or relay first checks the resolver's same-origin `/auth/session`; a confirmed tunnel scope opens its same-origin cookie-backed socket without minting a URL token. Other runtimes and space terminals keep URL-token authentication.
 - Preview extraction preserves announced paths and offers every announced server because output chunk order cannot decide which app the user meant. Inferred commands require announcements; loose fallback candidates stay local. Portless names replace their underlying loopback port only where those names resolve on the correct machine; server probes remain loopback-only.
@@ -226,3 +322,13 @@ Pairing and connection checks address a server before selecting it. Routing them
 ### Why a pairing link is cleaned around its edges and inside `p` only, and not across the whole text
 
 A link moved between machines picks up characters it never holds: line breaks from a wrapped mail or terminal line (a text field turns them into spaces), zero-width spaces and word joiners from chat apps, direction marks, a byte order mark. `parsePairingConnectionPayload` and `parsePairingConnectionPayloadString` drop whitespace, control and format characters around the text and from the decoded `p` value, which also covers the percent-encoded forms macOS hands over (`%0A`, `%E2%80%8B`). Removing them from the whole text was rejected: `& p=A&p=B` would become `&p=A&p=B`, and this parser would read A while the desktop shell, which confirms the server from the text as it came, showed B. The browser's `atob` refuses these characters where Node's `Buffer` skips them, so without the cleaning the shell's confirmation dialog accepts a link the window then rejects.
+
+### Why a connect link's request headers refuse the whole link and go to one origin only
+
+A connect link may carry request headers for an instance behind an auth proxy (`pairingHeaders.ts`). Their values are credentials anyone holding the link can read, so the rules sit in the parser rather than in the screens: a forbidden name (`Host`, `Cookie`, `Origin`, `Referer`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `Authorization`, `Content-Type`, `Accept`, any `Sec-*` or `Proxy-*`, matched case-insensitively, or the same name twice in different case), a malformed name or value, a second address or a relay leg, and plain `http://` to a public address each refuse the link. Dropping the bad headers and connecting anyway was rejected: half a proxy setup fails at the same place, and a silent drop hides why. The single direct origin is what the confirmation names, the redeem refuses redirects, and the stored host has no relay leg, so the headers reach no other route. Electron main imports the same module for the `openchamber://connect` prompt, so the prompt never names headers the renderer would refuse. Mobile does not carry link headers through its transports and says so instead of connecting without them.
+
+# Electron runtime capabilities
+
+`desktopRuntime.ts` reads Electron shell identity and the native alpha-channel
+capability from the preload globals. Shared theme rendering uses that capability
+without importing desktop settings or transport code.

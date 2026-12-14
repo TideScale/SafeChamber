@@ -14,6 +14,8 @@ Sections: *Ownership*, *Running it*, *The feature map*, *Steps*, *Invariants*, *
 
 The stand reuses `scripts/perf`: `cdp.mjs` for Chrome, `fixture-provider.mjs` for the model, `fixture-conversations.mjs` for the scratch project and the scripted agent turns.
 
+The API and its children get a stand-local `GH_CONFIG_DIR` so GitHub CLI and OpenChamber resolve the same empty login directory on every platform. The launcher allowlists the child environment and disables Bun's automatic dotenv loading so host token variables do not reach either. Temporary files from processes that use the stand environment live under the stand root, which is removed after the processes stop. Chrome's profile has its own cleanup.
+
 ## Running it
 
 ```bash
@@ -76,6 +78,8 @@ The selection code is `changed.mjs`, tested without a stand in `changed.test.mjs
 
 Pull requests play `--changed` against their base in four parts (`behavior-net` in `.github/workflows/oc-review.yml`), with `--retry-failed`. The check is not required. `.github/workflows/behavior-net.yml` plays the whole net every night on the default branch in six parts, and from those results rewrites `requests.json`; when the file differs it opens a pull request from `ci/net-requests`.
 
+To play only the scenarios selected by a pushed branch without opening a pull request, run `gh workflow run "behavior net" --ref <branch> -f base=origin/bohdan/dev`. The run compares the branch with the supplied Git ref, plays the selection in six parts, and skips the `requests.json` refresh. Omit `base` to play the whole net.
+
 ## The feature map
 
 A zone file:
@@ -121,11 +125,13 @@ Every step waits up to 20 s (`"timeout"` in seconds changes it) and fails with w
 |---|---|
 | `session.create` `as`, `title` | Creates a session in the project; `as` names the variable holding its id |
 | `session.seedMetadata` `session`, `patch` | Writes synthetic metadata through the stand's session API. `session` must name a session created in this scenario. Use for preconditions such as a lead's already-written digest. |
+| `session.notice` `session`, `text`, `description` | Adds a plugin notice to the session as a plugin would (a synthetic message steered into a running turn, without starting one); the transcript labels it with `description` |
 | `session.send` `session`, `prompt`, `model`, `wait`, `goal` | Sends a prompt as another client would; waits for the answer unless `wait` is false; `goal` sends it as a goal the agent keeps working toward |
 | `session.idle`, `session.busy` `session` | Waits for the session's status |
 | `fixture.request` `session`, `prompt` | Waits until the fixture has an active model request for this session whose latest user message contains `prompt` |
 | `file.write` `path`, `content`, `times`; `file.delete` `path` | Changes the project on disk; `content` may be an array of lines; with `times` it writes that many files, `{n}` in the path numbered 01, 02, ... |
 | `file.expect` `path`, `contains`, `equals` or `exists` | Waits for the file's content, or for the path to exist (`true`) or be gone (`false`) |
+| `repository.create` `path`, `files` | Makes the folder at `path` inside the project a Git repository of its own on `main`, with `files` (path to content, relative to it) as its first commit, so it starts clean. Its changes come from `file.write` and `file.delete` on paths under it afterwards. A path inside another such repository gives a repository inside a repository. The reset removes it with the project's other untracked files |
 | `open` `session`, `phone` | Loads the app, at that session when given; `"phone": true` loads the phone layout (`/mobile.html`) at a phone's size with touch, and every later click is a tap |
 | `reload` `ready` | Reloads the page and waits for the composer; `"ready": false` does not wait, for a reload while the server is stopped |
 | `click`, `hover` `on`, `mods`; `button`, `clicks` on a click | Moves the real mouse to the element's centre, once it stands still and nothing covers it; `"button": "right"` opens a context menu, `"button": "long"` presses a finger for 0.8 s (a phone row's menu), `"clicks": 2` double-clicks; `mods` (as on `press`) are held during the move and the click; fails when something still covers it at the timeout |
@@ -134,12 +140,13 @@ Every step waits up to 20 s (`"timeout"` in seconds changes it) and fails with w
 | `dragStart` `on` or `files` | Starts a native HTML drag from the element, or holds `files` (`name`, `content`) as if dragged in from the desktop |
 | `dragOver`, `drop` `on` | Moves the drag over the element; drops it there |
 | `dragCancel` `on` | Ends a row's drag over the element without a drop, as Escape or a release outside a target does |
-| `chooseFiles` `files` | The next file picker the page opens gets these files (`name`, `content`) as if the user chose them |
+| `chooseFiles` `files`, `capture` | The next file picker the page opens gets these files (`name` and `content` or binary `base64`) as if the user chose them. An empty list selects nothing. Supply `capture: "environment"` to require a single-image capture input |
+| `fileChooserDone` | Waits for the armed picker to open and finish without error, including a picker that returns no selection |
 | `download` `name`, `contains` | Waits for the browser to finish downloading a file of that name and checks its content |
 | `type` `text`; `press` `key`, `mods`, `times` | Types into the focused element; presses a key (`mods`: `shift`, `alt`, `ctrl`, `meta`, `mod` for Cmd on macOS and Ctrl elsewhere) |
 | `type` `command`, `shell`; `clipboard` `command` | Builds a host-shell-safe Node command from `output`, `repeat`, `read`, `file`, `content`, `append`, `gate`, `hold`, `rawInput` and `fail`. Type inserts it through real keys; `shell: true` enters the composer's `!` mode and waits for its shell editor before inserting. Clipboard puts it on the clipboard for Paste. Read prints a file's bytes; gate waits for a project-relative file; hold stays running until stopped; fail exits with status 1. `rawInput: {output, file}` reads raw terminal input until Ctrl+C, flushes its final output while still raw, restores cooked input and writes a ready file before exit. |
 | `see` `on`, `count`, `disabled`, `inView` | Waits until the element shows (exactly `count` of them; `count: 0` asserts none; `inView` on screen: some innermost element holding `text` intersects the viewport) |
-| `gone` `on` | Waits until no such element shows |
+| `gone` `on`, optional `detached` | Waits until no such element shows; with `detached: true`, until none is left in the page at all, hidden ones included |
 | `steady` `on`, `count`, `ms` | Fails if the count changes during `ms` |
 | `above` `on`, `to` | Waits until the element's top is above that of `to` (an object with its own `on`, `text`, `index`): the order of sidebar sections and rows. Compares rendered elements by layout position, on screen or scrolled off |
 | `editor` `equals`, `contains`, `empty`, `caret` | Waits for the composer's text; `caret: "start"` or `"end"` also waits for the focused, collapsed cursor at that edge |
@@ -149,6 +156,7 @@ Every step waits up to 20 s (`"timeout"` in seconds changes it) and fails with w
 | `field` `on`, `equals` or `contains` | Waits for an input or textarea's current value, such as a commit message retained after a failed save |
 | `url` `contains` | Waits for the address; `{var}` placeholders allowed |
 | `remember` `on`, `attr`, `as` | Stores an attribute of the element in a variable |
+| `remember` `on`, `property`, `as` | Stores an element's computed CSS property, such as `height`, in a variable |
 | `clipboard` `equals`, `contains`, or `set` | Waits for the clipboard text, `{var}` placeholders allowed; `set` writes a marker first, so a copy that does nothing cannot pass on old content |
 | `clipboard.permission` `state` | Sets this browser context's clipboard-read permission to `granted`, `denied` or `prompt`, as a browser permission choice; the next scenario starts with fresh permissions |
 | `settings` `values` or `expect` | `values` saves profile settings before `open`, such as `{"showTurnChangedFiles": true}`; `expect` only reads settings and waits for the named saved values, including global switches changed through the UI |
@@ -156,7 +164,7 @@ Every step waits up to 20 s (`"timeout"` in seconds changes it) and fails with w
 | `network.block` `urls`; `network.allow` | Refuses matching browser requests using Chrome's URL patterns, then clears the block. Variable placeholders such as `{s}` resolve to scenario variables. A fresh browser context clears the block between scenarios. |
 | `screenshot` `name` | Saves a screenshot next to the result |
 | `inspect` `selector`, `props`, `full` | Writes the matching elements' attributes, text and properties to a JSON file; for writing scenarios, not for keeping |
-| `style` `on`, `property`, `equals` | Waits for a visible element's computed CSS property to equal the given string, such as `background-color` and `rgb(21, 23, 32)` |
+| `style` `on`, `property`, `equals` | Waits for a visible element's computed CSS property to equal the given string, such as `background-color` and `rgb(21, 23, 32)`. `equals` can use `{var}` placeholders to compare against a remembered value. |
 | `pause` `ms` | Waits; only where the time itself is the behavior (a debounced save, a cache window) |
 
 "Shows" means rendered, not `display: none` or `visibility: hidden`, with opacity above zero, searched through open shadow roots (the diff viewer renders its lines in one).
@@ -170,7 +178,7 @@ Every step waits up to 20 s (`"timeout"` in seconds changes it) and fails with w
 - Nothing touches the user's data: the stand runs from a fresh folder under `/private/tmp` on macOS or the OS temp directory elsewhere with its own `HOME`, `XDG_*` and `OPENCHAMBER_DATA_DIR`, and its processes get only `PATH`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG` and `TERM` from the shell. Windows also keeps `SystemRoot`, `ComSpec`, `PATHEXT`, `TEMP` and `TMP`, and redirects `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` into the stand. No provider key, token or app variable reaches it or `stand.json`. It refuses to start, and `--attach` refuses to run, when the server lists sessions of the checkout itself. Ports are free ones picked per run.
 - A `settings` step refuses a key that is not a profile setting (`scope: "profile"` in `settings-registry.json`), since the reset drops only those.
 - The reset deletes only sessions under the stand's folder; a server holding any other session is not this stand, and the reset refuses before deleting anything.
-- Every scenario starts from the same state: all sessions deleted, linked worktrees removed, unfinished rebases and merges cleared, the project's starting branch and commit restored with a clean index and tree, saved drafts removed, scenario branches and stashes removed, the repository configuration restored, the server's settings put back as they were when the stand started and the user's profile settings (Settings > Chat and the like) dropped back to the stand's, the sidebar's folders removed, a fresh browser context. A scenario's result does not depend on which ran before it, so one that changes a setting needs no step to change it back. Worktree cleanup refuses any linked directory outside the stand before removing anything. A failed Git reset rebuilds the fixture and records the reason as a failed scenario; later scenarios still run. Other reset failures also become scenario results.
+- Every scenario starts from the same state: all sessions deleted, linked worktrees removed, unfinished rebases and merges cleared, the project's starting branch and commit restored with a clean index and tree (which removes the repositories a scenario made inside it), saved drafts removed, scenario branches and stashes removed, the repository configuration restored, the server's settings put back as they were when the stand started and the user's profile settings (Settings > Chat and the like) dropped back to the stand's, the sidebar's folders removed, a fresh browser context. A scenario's result does not depend on which ran before it, so one that changes a setting needs no step to change it back. Worktree cleanup refuses any linked directory outside the stand before removing anything. A failed Git reset rebuilds the fixture and records the reason as a failed scenario; later scenarios still run. Other reset failures also become scenario results.
 - The model is the fixture provider, so answers are the same every run. `offline/no-answer` is a provider whose server refuses connections. No scenario calls a real model.
 - Tools run without asking, except a read of a `*.secret` file and a web fetch: those ask, so a scenario can raise a permission request by having the agent read such a file, or hold a session on the user with a scripted fetch.
 - A stopped run leaves nothing: the API, Vite, OpenCode, PTY daemons, fixture, Chrome and its helpers are tracked through OS process identities and the stand's isolated directories. Cleanup continues after a wrapper or group leader exits, escalates remaining processes, and removes the stand folder, Chrome profile and port-specific Vite cache only after the tree is gone. Failure in browser cleanup still runs stand cleanup. Startup errors and both runner signals take the same path.
@@ -221,6 +229,10 @@ Ctrl+Enter cleanup uses the same request precondition before Stop.
 
 The request-control test keeps each streamed `Response` until teardown. An unreferenced response can be garbage-collected, closing its request before the test aborts it. `node --expose-gc --test scripts/verify/fixture-request.test.mjs` forces that collection while the follow-up must remain active.
 
+### Why the waiting-notice scenario allows 45 s after Stop
+
+The user's Stop resumes with steered items still in OpenCode's inbox (`sync/DOCUMENTATION.md`), and the plugin notice in `chat.notices.waiting` is one. Stop therefore starts a new `think-30s` turn that reads the notice, and the session goes idle only after its silent 30 s.
+
 ### Why Windows stops process trees
 
 Windows has no POSIX process groups or group signals. The stand uses `taskkill /PID <owned pid> /T /F` there, and macOS/Linux send signals to identified members, escalating survivors to SIGKILL. Windows uses the installed OpenChamber app's bundled OpenCode when present, resolving its path before redirecting the stand's user directories.
@@ -235,7 +247,7 @@ Windows browser teardown asks Chrome to close over CDP before falling back to ki
 
 The Windows runner explicitly gives itself, its API, Vite and Chrome High process priority. `start /high bun run verify` alone leaves these children at Normal, where windowless runs became slow enough to exceed control API timeouts. Vite runs through its Node entrypoint on Windows so the priority applies to the actual server. Other platforms retain the existing process launches and priorities.
 
-Windows reset reads the global session list directly, including archived and child sessions. The CLI's 4 s control-request budget was too short for cleanup after a server restart; housekeeping can wait up to 120 s for the same raw list the reset already uses for child sessions. Scenario actions retain the CLI and its existing request budgets. Reset follows continuation cursors through the terminal empty page: OpenCode can return a cursor even on a short page. A failed or malformed page, or a repeated cursor, stops the reset before anything is deleted.
+Reset reads the global session list directly, including archived and child sessions. The CLI's 4 s control-request budget was too short for cleanup after a server restart on Windows and on a starved CI runner; housekeeping waits up to 120 s for the raw list instead. Scenario actions retain the CLI and its existing request budgets. Reset follows continuation cursors through the terminal empty page: OpenCode can return a cursor even on a short page. A failed or malformed page, or a repeated cursor, stops the reset before anything is deleted.
 
 ### Why a wrapper's exit does not finish cleanup
 
@@ -316,6 +328,38 @@ A leftover Git lock or damaged metadata can prevent ordinary cleanup. Rebuilding
 Staging can leave Commit disabled while the index refreshes. A branch header can update before branch creation finishes and closes its form. Creating a stash shows its row before Apply is re-enabled, and Apply restores a stashed file before its refresh finishes and re-enables Pop. The scenarios wait for enabled actions and for the creation form to disappear before the next action, so faster steps in a warmed-up run cannot click a disabled button or close a picker that is still completing creation.
 
 Stage and unstage move rows at once, before the index changes. After Unstage all nothing is staged, so no button changes when the request finishes; the changed-files list is `aria-busy` until then, and the scenario waits for `git.listBusy` to go before it reloads. On a stand whose Git commands each took 2 s, a reload during the request showed both files staged again.
+
+### Why session removals wait for the sidebar to settle
+
+Delete and Archive hide the row at once and remove the session only after the server confirms. On a CI runner where the review cleanup and the delete took seconds, a reload right after the row went showed the session again. The sidebar's session list is `aria-busy` until every pending removal is settled, and scenarios wait for `sidebar.listBusy` to go before they reload.
+
+### Why a nested repository is a step and not written files
+
+`file.write` can lay out a folder, and a repository with a first commit is
+objects Git has to write. `repository.create` runs `git init` and one commit
+in a folder of the project, with the stand's isolated Git environment, and
+does nothing else: a scenario's changes are still `file.write` under that
+folder, and its author for a commit made in the app is a `file.write` of that
+repository's `.git/config`, as for the project's own. The reset needs nothing
+new, because to the project such a folder is an untracked one and
+`git clean -ff` removes untracked repositories. The step refuses a path
+outside the project and the project itself, which would re-initialize the
+fixture.
+
+### Why repository scenarios look at a staged file again once the list is idle
+
+A file staged in a repository that was not the active one moved to Staged at
+once and dropped back to Changes for 15 seconds, because a status read begun
+by making the repository active answered with the old index. A wait for
+Unstage with the default limit saw the optimistic row or simply waited the 15
+seconds out. Those scenarios wait for Unstage with a 5 second limit, then for
+`git.listBusy` to go, then for Unstage again and for it to stay.
+
+`repositories.stage-commit` proves on disk that the commit landed in one
+repository: Git writes the message of a commit to that repository's
+`.git/COMMIT_EDITMSG`. The reset leaves that file as the last scenario's
+commit wrote it, so the scenario writes the project's own first and expects
+it unchanged at the end.
 
 ### Why an unreachable MCP server's toast is matched by its kind
 

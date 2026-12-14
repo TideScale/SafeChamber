@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import type { MessagePage } from "@/lib/opencode/client"
+import { translateWireEvent } from "@/lib/opencode/events"
 import { projectInboxMessage, type InboxMessageItem } from "@/lib/opencode/projection"
 import { isWaitingSteer, type Message, type Part, type Session, type UserMessage } from "@/lib/opencode/model"
 import { ChildStoreManager } from "./child-store"
+import { applyDirectoryEvent } from "./event-reducer"
 import { SessionMessageLoader, type SessionMessagePageSource } from "./session-message-loader"
+import { clearSessionPrefetch, setSessionPrefetch } from "./session-prefetch-cache"
+import { markCachedTranscript } from "./transcript-cache"
 import { olderMessagesCursor } from "@/lib/opencode/messageCursor"
 import {
   createFirstVisibleSessionPerformanceTracker,
@@ -65,6 +69,134 @@ const createLoader = (
 }
 
 describe("SessionMessageLoader", () => {
+  test("requests history while a pending prompt's inbox read is outstanding and reuses the result", async () => {
+    const target = { directory: "/nodes/aaaaaaaaaaaa/repo", sessionID: "machine-inbox" }
+    const history = createRecord(target.sessionID, "history")
+    const pending = { ...history.info, id: "pending", role: "user", pending: true } as UserMessage
+    const inbox = deferred<InboxFixture[]>()
+    let inboxReads = 0
+    let historyReads = 0
+    const { loader, childStores } = createLoader(async () => { historyReads++; return response([history]) }, () => {
+      inboxReads++
+      return inbox.promise
+    })
+    const store = childStores.ensureChild(target.directory, { bootstrap: false })
+    store.setState({ message: { [target.sessionID]: [pending] } })
+    const opening = loader.ensure(target, { force: true, reason: "navigation" })
+    expect(historyReads).toBe(1)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(messageIDs(childStores, target)).toEqual(["history", "pending"])
+    inbox.reject(new Error("machine inbox offline"))
+    await opening
+    expect(inboxReads).toBe(1)
+    expect(messageIDs(childStores, target)).toEqual(["history", "pending"])
+    loader.dispose()
+    childStores.disposeAll()
+  })
+  test("confirms a queued prompt delivered between the history and inbox snapshots", async () => {
+    const target = { directory: "/nodes/aaaaaaaaaaaa/repo", sessionID: "machine-delivery" }
+    const history = createRecord(target.sessionID, "history")
+    const delivered = createRecord(target.sessionID, "pending", 2)
+    const pending = { ...delivered.info, pending: true } as UserMessage
+    const inbox = deferred<InboxFixture[]>()
+    let historyReads = 0
+    let inboxReads = 0
+    const { loader, childStores } = createLoader(async () => response(++historyReads === 1 ? [history] : [history, delivered]), () => {
+      inboxReads++
+      return inbox.promise
+    })
+    const store = childStores.ensureChild(target.directory, { bootstrap: false })
+    store.setState({ message: { [target.sessionID]: [pending] } })
+    const opening = loader.ensure(target, { force: true, reason: "navigation" })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(messageIDs(childStores, target)).toEqual(["history", "pending"])
+    inbox.resolve([])
+    await opening
+    expect(historyReads).toBe(2)
+    expect(inboxReads).toBe(1)
+    expect(store.getState().message[target.sessionID]).toEqual([history.info, delivered.info])
+    loader.dispose()
+    childStores.disposeAll()
+  })
+  test("shows the machine's latest turn while older history is still in flight", async () => {
+    const target = { directory: "/nodes/aaaaaaaaaaaa/repo", sessionID: "machine-open" }
+    const older = deferred<MessagePage>()
+    const inbox = deferred<InboxFixture[]>()
+    const requestedOlder = deferred<void>()
+    const latest = Array.from({ length: 30 }, (_, i) => createRecord(target.sessionID, `latest_${i}`, i, i % 12 === 0 ? "user" : "assistant"))
+    const first = createRecord(target.sessionID, "first")
+    const limits: (number | undefined)[] = []
+    const { loader, childStores } = createLoader(async ({ cursor, limit }) => {
+      limits.push(limit)
+      if (!cursor) return response(latest, "older")
+      requestedOlder.resolve()
+      return older.promise
+    }, () => inbox.promise)
+    const opening = loader.ensure(target, { reason: "navigation" })
+    await requestedOlder.promise
+    expect(limits).toEqual([30, 100])
+    expect(messageIDs(childStores, target)).toEqual(latest.map((row) => row.info.id))
+    expect(loader.getSnapshot(target).complete).toBe(false)
+    older.resolve(response([first]))
+    await loader.loadOlder(target)
+    expect(messageIDs(childStores, target)).toEqual(["first", ...latest.map((row) => row.info.id)])
+    expect(loader.getSnapshot(target).complete).toBe(true)
+    loader.optimisticConfirm({ ...target, messageID: "cancelled", removed: true })
+    inbox.resolve([{ id: "cancelled", sessionID: target.sessionID, type: "user", delivery: "queue", time: { created: 5 }, payload: { text: "no longer pending" } }])
+    await opening
+    expect(messageIDs(childStores, target)).not.toContain("cancelled")
+    loader.dispose()
+    childStores.disposeAll()
+  })
+  test("opening during a pressed row's background prepend still seeds its inbox", async () => {
+    const target = { directory: "/nodes/aaaaaaaaaaaa/repo", sessionID: "press-open" }
+    const requested = deferred<void>()
+    const older = deferred<MessagePage>()
+    const prompt = createRecord(target.sessionID)
+    const { loader, childStores } = createLoader(async ({ cursor }) => {
+      if (!cursor) return response([prompt], "older")
+      requested.resolve()
+      return older.promise
+    }, async () => [{ id: "waiting", sessionID: target.sessionID, type: "user", delivery: "queue", time: { created: 3 }, payload: { text: "Waiting" } }])
+    await loader.prefetch(target, { opening: true })
+    await requested.promise
+    const opened = loader.ensure(target, { reason: "navigation" })
+    older.resolve(response([]))
+    await opened
+    expect(messageIDs(childStores, target)).toEqual([prompt.info.id, "waiting"])
+    loader.dispose()
+    childStores.disposeAll()
+  })
+
+  test("continues the opening window across a reconnect queued during the first prepend", async () => {
+    const target = { directory: "/nodes/aaaaaaaaaaaa/repo", sessionID: "reconnect-prepend" }
+    const first = createRecord(target.sessionID, "latest", 3)
+    const middle = createRecord(target.sessionID, "middle", 2)
+    const oldest = createRecord(target.sessionID, "oldest", 1)
+    const started = deferred<void>()
+    const held = deferred<MessagePage>()
+    const finished = deferred<void>()
+    const cursors: (string | undefined)[] = []
+    const { loader, childStores } = createLoader(async ({ cursor }) => {
+      cursors.push(cursor)
+      if (!cursor) return response([first], "middle")
+      if (cursor === "middle") { started.resolve(); return held.promise }
+      finished.resolve()
+      return response([oldest])
+    })
+    await loader.ensure(target, { reason: "navigation" })
+    await started.promise
+    const refresh = loader.refreshTail(target, 30)
+    held.resolve(response([middle], "oldest"))
+    await refresh
+    await finished.promise
+    await loader.loadOlder(target)
+    expect(cursors.filter((cursor) => cursor === "oldest")).toHaveLength(1)
+    expect(messageIDs(childStores, target)).toEqual(["oldest", "middle", "latest"])
+    loader.dispose()
+    childStores.disposeAll()
+  })
+
   test("preserves server order through clock skew, older pages, refresh and optimistic sends", async () => {
     const target = { directory: "/clock-skew", sessionID: "session-clock-skew" }
     const older = createRecord(target.sessionID, "msg_ffffOlder", 50_000)
@@ -243,6 +375,45 @@ describe("SessionMessageLoader", () => {
     expect(loader.getSnapshot(target).status).toBe("ready")
     expect(loader.coversHistory(target)).toBe(true)
     expect(store.getState().message[target.sessionID]).toEqual([prompt.info, notice])
+    loader.dispose()
+    childStores.disposeAll()
+  })
+
+  test("coverage recorded by a previous run does not hide a transcript rebuilt from one live event", async () => {
+    const target = { directory: "/stale-coverage", sessionID: "session-stale-coverage" }
+    const history = [
+      createRecord(target.sessionID, "prompt", 1),
+      createRecord(target.sessionID, "answer", 2, "assistant"),
+    ]
+    let calls = 0
+    const { childStores, loader } = createLoader(async () => {
+      calls += 1
+      return response(history)
+    })
+    // A previous run recorded coverage, but its messages did not survive the store reset.
+    setSessionPrefetch({
+      directory: target.directory,
+      sessionID: target.sessionID,
+      limit: history.length,
+      complete: true,
+      runtimeKey: "runtime-a",
+    })
+    const store = childStores.ensureChild(target.directory, { bootstrap: false })
+    const liveStep: Message = {
+      id: "live-step", sessionID: target.sessionID, role: "assistant",
+      time: { created: 3 }, agent: "build", providerID: "test", modelID: "test",
+    }
+    store.setState({ message: { [target.sessionID]: [liveStep] } })
+
+    expect(loader.coversHistory(target)).toBe(false)
+    await loader.ensure(target, { reason: "navigation" })
+
+    expect(calls).toBe(1)
+    expect(store.getState().message[target.sessionID].map((message) => message.id)).toEqual([
+      "prompt", "answer", "live-step",
+    ])
+    expect(loader.coversHistory(target)).toBe(true)
+    clearSessionPrefetch(target.directory, [target.sessionID], "runtime-a")
     loader.dispose()
     childStores.disposeAll()
   })
@@ -524,7 +695,8 @@ describe("SessionMessageLoader", () => {
     await loading
     await Promise.resolve()
     expect(calls).toBe(2)
-    expect(limits).toEqual([100, 80])
+    // A cold open asks for the whole cold window in its first page.
+    expect(limits).toEqual([200, 80])
 
     refresh.resolve(response([createRecord(target.sessionID, "msg_2")]))
     await Promise.all([refreshing, duplicateRefresh])
@@ -572,6 +744,57 @@ describe("SessionMessageLoader", () => {
     expect(store.getState().message[target.sessionID]).toEqual([live])
     loader.dispose()
     childStores.disposeAll()
+  })
+
+  for (const { name, moved, pending } of [
+    { name: "a same-time delivery survives enqueue replay and gains its skills from history", moved: false },
+    { name: "a moved prompt stays settled above a reply received during the history read", moved: true },
+    { name: "history places a moved steer after replies that preceded its delivery", moved: true, pending: true },
+  ]) test(name, async () => {
+    const target = { directory: "/repo/app", sessionID: "ses_1" }
+    const { sessionID } = target
+    const delivered: UserMessage = { id: "msg_u", role: "user", sessionID, time: { created: 30 } }
+    const local: UserMessage = pending ? { ...delivered, time: { created: 10 }, pending: true, steer: true } : { ...delivered }
+    const prior = createRecord(sessionID, "msg_prior", 20, "assistant")
+    const reply = createRecord(sessionID, "msg_a", 50, "assistant")
+    const skills = [{ id: "demo", name: "Demo" }]
+    const page = deferred<MessagePage>()
+    const started = deferred<void>()
+    const { childStores, loader } = createLoader(async () => { started.resolve(); return page.promise })
+    const source = moved ? { ...target, directory: "/repo" } : target
+    loader.optimisticAdd({ ...source, message: local, parts: [] })
+    loader.initializeCreatedSession(target)
+    const store = childStores.getChild(target.directory)!
+    if (moved) {
+      loader.invalidateSession(source)
+      store.setState({ message: { [sessionID]: pending ? [local, prior.info, reply.info] : [local] } })
+    } else {
+      applyDirectoryEvent(store.getState(), { type: "message.patched", properties: { sessionID, messageID: local.id, patch: { time: { created: 30 } } } })
+    }
+
+    const replayEnqueue = () => {
+      for (const event of translateWireEvent({
+        id: "evt_enqueue", type: "session.inbox.enqueued", created: 20, location: { directory: target.directory },
+        durable: { aggregateID: sessionID, seq: 1, version: 1 },
+        data: { sessionID, inboxID: local.id, item: { type: "user", delivery: "queue", payload: { text: "hello", skills } } },
+      })) applyDirectoryEvent(store.getState(), event)
+    }
+
+    const loading = loader.refreshTail(target, 30)
+    await started.promise
+    if (!pending) applyDirectoryEvent(store.getState(), { type: "message.updated", properties: { info: reply.info } })
+    if (!moved) replayEnqueue()
+    const duringRead = [...store.getState().message[sessionID]]
+    const record = { info: pending ? delivered : { ...delivered, skills }, parts: [] }
+    page.resolve(response(!moved || pending ? [record, reply] : [record]))
+    await loading
+
+    if (moved && !pending) replayEnqueue()
+    const visible = store.getState().message[sessionID]
+    loader.dispose()
+    childStores.disposeAll()
+    if (!moved) expect(duringRead).toEqual([delivered, reply.info])
+    expect(visible).toEqual([...(pending ? [prior.info] : []), record.info, reply.info])
   })
 
   test("preserves complete history coverage across a tail refresh", async () => {
@@ -753,7 +976,7 @@ describe("SessionMessageLoader", () => {
       const pageEvents = events.filter((event) => event.operation === "session-messages.page")
       expect(calls).toBe(3)
       // The first page holds no prompt: one maximal page reads back to it.
-      expect(pageEvents.map((event) => event.requestLimit)).toEqual([100, 200])
+      expect(pageEvents.map((event) => event.requestLimit)).toEqual([200, 200])
       expect(pageEvents.map((event) => event.cursorPresent)).toEqual([false, true])
       expect(pageEvents.map((event) => event.recordCount)).toEqual([1, 1])
       expect(initialEvent?.outcome).toBe("complete")
@@ -786,9 +1009,16 @@ const createHistoryServer = (sessionID: string) => {
       records.push(record)
     }
   }
+  // Numeric cursors are this fixture's own; a cut window's cursor is OpenCode's
+  // shape (`olderMessagesCursor`), naming the oldest record the client keeps.
+  const cursorEnd = (cursor: string): number => {
+    if (/^\d+$/.test(cursor)) return Number(cursor)
+    const id = String(JSON.parse(atob(cursor.replace(/-/g, "+").replace(/_/g, "/"))).id)
+    return records.findIndex((record) => record.info.id === id)
+  }
   const getPage = async ({ limit, cursor }: PageRequest): Promise<MessagePage> => {
     if (limit === undefined || limit > 200) return failure(400, "limit out of range")
-    const end = cursor === undefined ? records.length : Number(cursor)
+    const end = cursor === undefined ? records.length : cursorEnd(cursor)
     const start = Math.max(0, end - limit)
     const items = records.slice(start, end)
     requests.push({ limit, cursor, records: items.length })
@@ -812,13 +1042,14 @@ describe("cached transcripts after a stream gap", () => {
     expect(server.requests.length).toBe(1)
 
     // No gap: reopening is served from the cache.
+    loader.markHistoryStale(directory => directory !== target.directory)
     await loader.ensure(target, { reason: "navigation" })
     expect(loader.revalidateIfStale(target)).toBe(false)
     expect(server.requests.length).toBe(1)
 
     // Another client continued the session while the stream was down.
     server.append(5, 4)
-    loader.markHistoryStale()
+    loader.markHistoryStale(directory => directory === target.directory)
     const before = messageIDs(childStores, target)
     const opened = loader.ensure(target, { reason: "navigation" })
     // The cached transcript is still what is on screen while the tail loads.
@@ -1144,31 +1375,51 @@ describe("cold history window", () => {
     return { requests: server.requests, held: held.length, turns }
   }
 
-  // Before: 100-record pages one at a time.
+  // Before: 100-record pages one at a time, then a 100-record first page.
   test("sizes the extension from turn density instead of reading 100 records at a time", async () => {
-    // Before: [100, 100, 100], 3 serial requests for the same 300 records.
+    // Before: [100, 100, 100], then [100, 200]. Eight prompts in the first
+    // page size the extension; the window keeps back to the tenth prompt.
     const sparse = await coldOpen(600, 25)
-    expect(sparse.requests.map((request) => request.limit)).toEqual([100, 200])
-    expect(sparse.held).toBe(300)
-    expect(sparse.turns).toBeGreaterThanOrEqual(10)
-
-    // Before: [100, 100], 200 records. Eight prompts in the first page size
-    // the extension to the two turns still missing.
-    const medium = await coldOpen(600, 12)
-    expect(medium.requests.map((request) => request.limit)).toEqual([100, 50])
-    expect(medium.held).toBe(150)
-    expect(medium.turns).toBeGreaterThanOrEqual(10)
+    expect(sparse.requests.map((request) => request.limit)).toEqual([200, 100])
+    expect(sparse.held).toBe(250)
+    expect(sparse.turns).toBe(10)
   })
 
-  test("a dense session still needs one request", async () => {
+  test("ten turns within 200 records open after one request", async () => {
+    // Before: [100, 50]. The page is cut back to the tenth prompt.
+    const medium = await coldOpen(600, 12)
+    expect(medium.requests.map((request) => request.limit)).toEqual([200])
+    expect(medium.held).toBe(120)
+    expect(medium.turns).toBe(10)
+  })
+
+  test("a pressed row loads the window in one request, a hovered one keeps the small first page", async () => {
+    const prefetch = async (opening: boolean) => {
+      const target = { directory: "/repo", sessionID: `session-press-${opening}` }
+      const server = createHistoryServer(target.sessionID)
+      server.append(600, 12)
+      const { childStores, loader } = createLoader(server.getPage)
+      await loader.prefetch(target, { opening })
+      const held = messageIDs(childStores, target).length
+      loader.dispose()
+      childStores.disposeAll()
+      return { limits: server.requests.map((request) => request.limit), held }
+    }
+    expect(await prefetch(true)).toEqual({ limits: [200], held: 120 })
+    expect(await prefetch(false)).toEqual({ limits: [100, 50], held: 150 })
+  })
+
+  test("a dense session keeps the newest 100 records of its one page", async () => {
     const dense = await coldOpen(600, 5)
-    expect(dense.requests.map((request) => request.limit)).toEqual([100])
+    expect(dense.requests.map((request) => request.limit)).toEqual([200])
+    expect(dense.held).toBe(100)
+    expect(dense.turns).toBe(20)
   })
 
   test("a last turn with no prompt in the first page reads one maximal page", async () => {
-    // Before: [100, 100, 100] to reach the prompt 250 records back.
+    // Before: [100, 100, 100], then [100, 200], to reach the prompt 250 records back.
     const long = await coldOpen(600, 350)
-    expect(long.requests.map((request) => request.limit)).toEqual([100, 200])
+    expect(long.requests.map((request) => request.limit)).toEqual([200, 200])
     expect(long.turns).toBeGreaterThanOrEqual(1)
   })
 
@@ -2057,6 +2308,92 @@ describe("SessionMessageLoader before OpenCode is ready", () => {
     await loader.ensure(target, { force: true, reason: "navigation" })
     expect(messageIDs(childStores, target)).toEqual(["msg_history", "msg_inflight"])
 
+    loader.dispose()
+    childStores.disposeAll()
+  })
+
+  test("a tail refresh on an unopened session extends back to a user prompt, including when ensure or loadComplete joins it", async () => {
+    const target = { directory: "/repo-unopened-tail", sessionID: "session-unopened-tail" }
+    const server = createHistoryServer(target.sessionID)
+    server.records.push(createRecord(target.sessionID, "msg_old_prompt", 1, "user"))
+    for (let index = 1; index <= 250; index += 1) {
+      server.records.push(createRecord(target.sessionID, `msg_early_${index}`, index + 1, "assistant"))
+    }
+    server.records.push(createRecord(target.sessionID, "msg_prompt", 300, "user"))
+    for (let index = 1; index <= 60; index += 1) {
+      server.records.push(createRecord(target.sessionID, `msg_step_${index}`, 300 + index, "assistant"))
+    }
+    const { childStores, loader } = createLoader(server.getPage)
+
+    // ensure() joining an in-flight tail refresh resolves with a prompt-anchored window.
+    const refresh = loader.refreshTail(target, 30)
+    const opened = loader.ensure(target, { reason: "navigation" })
+    await Promise.all([refresh, opened])
+    expect(loader.getSnapshot(target)).toMatchObject({ status: "ready", resolved: true, complete: false })
+    expect(messageIDs(childStores, target)).toContain("msg_prompt")
+
+    // loadComplete() joining an in-flight tail refresh on an unopened session walks all the way back cleanly.
+    const completeTarget = { directory: "/repo-unopened-tail", sessionID: "session-unopened-complete" }
+    const completeServer = createHistoryServer(completeTarget.sessionID)
+    completeServer.records.push(createRecord(completeTarget.sessionID, "msg_first_prompt", 1, "user"))
+    for (let index = 1; index <= 250; index += 1) {
+      completeServer.records.push(createRecord(completeTarget.sessionID, `msg_c_${index}`, index + 1, "assistant"))
+    }
+    const completeLoader = createLoader(completeServer.getPage)
+    const tail = completeLoader.loader.refreshTail(completeTarget, 30)
+    const full = completeLoader.loader.loadComplete(completeTarget)
+    await Promise.all([tail, full])
+    expect(completeLoader.loader.getSnapshot(completeTarget)).toMatchObject({ status: "ready", resolved: true, complete: true })
+    expect(messageIDs(completeLoader.childStores, completeTarget)).toHaveLength(251)
+
+    // Reconnect refreshTail on an unresolved session with cached turns preserves the cached window boundary.
+    const cachedTarget = { directory: "/repo-unopened-tail", sessionID: "session-cached-reconnect" }
+    const cachedServer = createHistoryServer(cachedTarget.sessionID)
+    cachedServer.append(80, 4) // 20 user prompts, 4 messages each
+    const cachedLoader = createLoader(cachedServer.getPage)
+    const store = cachedLoader.childStores.ensureChild(cachedTarget.directory, { bootstrap: false })
+    const cachedRecords = cachedServer.records.slice(-40).map((record) => ({ info: { ...record.info }, parts: [...record.parts] }))
+    markCachedTranscript(cachedRecords)
+    store.setState({
+      message: { [cachedTarget.sessionID]: cachedRecords.map((record) => record.info) },
+      part: Object.fromEntries(cachedRecords.map((record) => [record.info.id, record.parts])),
+    })
+    await cachedLoader.loader.refreshTail(cachedTarget, 30)
+    expect(cachedLoader.loader.getSnapshot(cachedTarget)).toMatchObject({ status: "ready", resolved: true, complete: false })
+    expect(messageIDs(cachedLoader.childStores, cachedTarget)).toEqual(cachedServer.records.slice(-40).map((record) => record.info.id))
+
+    // A live assistant message arriving during an unresolved refreshTail stays after the fetched history.
+    const liveTarget = { directory: "/repo-unopened-tail", sessionID: "session-cached-live" }
+    const liveServer = createHistoryServer(liveTarget.sessionID)
+    liveServer.append(40, 4)
+    const pendingPage = deferred<MessagePage>()
+    const liveLoader = createLoader(() => pendingPage.promise)
+    const liveStore = liveLoader.childStores.ensureChild(liveTarget.directory, { bootstrap: false })
+    const liveCached = liveServer.records.map((record) => ({ info: { ...record.info }, parts: [...record.parts] }))
+    markCachedTranscript(liveCached)
+    liveStore.setState({
+      message: { [liveTarget.sessionID]: liveCached.map((record) => record.info) },
+      part: Object.fromEntries(liveCached.map((record) => [record.info.id, record.parts])),
+    })
+    const refreshing = liveLoader.loader.refreshTail(liveTarget, 30)
+    const liveReply = createRecord(liveTarget.sessionID, "msg_live_after_cache", 999, "assistant")
+    liveStore.setState({
+      message: { [liveTarget.sessionID]: [...liveStore.getState().message[liveTarget.sessionID], liveReply.info] },
+      part: { ...liveStore.getState().part, [liveReply.info.id]: liveReply.parts },
+    })
+    pendingPage.resolve(response(liveServer.records))
+    await refreshing
+    expect(messageIDs(liveLoader.childStores, liveTarget)).toEqual([
+      ...liveServer.records.map((record) => record.info.id),
+      "msg_live_after_cache",
+    ])
+
+    liveLoader.loader.dispose()
+    liveLoader.childStores.disposeAll()
+    cachedLoader.loader.dispose()
+    cachedLoader.childStores.disposeAll()
+    completeLoader.loader.dispose()
+    completeLoader.childStores.disposeAll()
     loader.dispose()
     childStores.disposeAll()
   })

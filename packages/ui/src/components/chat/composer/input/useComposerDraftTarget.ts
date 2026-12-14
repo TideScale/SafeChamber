@@ -12,7 +12,9 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useDraftHeading } from '../../useDraftHeading';
 import { useDraftTarget } from '../../composer/state/useDraftTarget';
 import { isSpaceCreationRequest } from '@/lib/spaces/space-creation-requests';
+import { spaceHostProjectOf } from '../state/machineTargetOptions';
 import { isDraftSendWaiting, subscribeDraftSendWaiting } from '@/lib/worktrees/pendingDraftWorktree';
+import { createWorktreeDraft } from '@/lib/worktreeSessionCreator';
 import type { ChatInputProps } from './chatInputProps';
 
 type Dependencies = {
@@ -38,6 +40,9 @@ export function useComposerDraftTarget({
 
     const {
         projects: draftProjects,
+        selectedMachineId,
+        machineOptions,
+        handleDraftMachineChange,
         selectedDraftProject,
         draftProjectLabel,
         selectedDraftDirectory,
@@ -47,6 +52,9 @@ export function useComposerDraftTarget({
         projectRootBranchOption,
         worktreeBranchOptions,
         spaceBranchOptions,
+        machineBranchOptions,
+        machineWorktreeOptions,
+        unavailableDraftMachine,
         draftBranchItems,
         shouldShowDraftBranchSelector,
         handleDraftProjectChange,
@@ -56,7 +64,7 @@ export function useComposerDraftTarget({
 
     const draftHeading = useDraftHeading(draftProjectLabel);
 
-    const handleMobileDraftPickerChange = React.useCallback((picker: 'project' | 'branch' | null) => {
+    const handleMobileDraftPickerChange = React.useCallback((picker: 'machine' | 'project' | 'branch' | null) => {
         if (picker === 'branch') {
             refreshDraftTarget();
         }
@@ -75,9 +83,8 @@ export function useComposerDraftTarget({
     );
 
     const handleCreateSpace = React.useMemo(() => {
-        if (!isolatedSpacesEnabled || isVSCode || !selectedDraftProject || selectedDraftProject.kind === 'chat') return undefined;
-        const project = { id: selectedDraftProject.id, path: selectedDraftProject.path };
-        return () => setNewSpaceProject(project);
+        const project = isolatedSpacesEnabled && !isVSCode ? spaceHostProjectOf(selectedDraftProject) : null;
+        return project ? () => setNewSpaceProject(project) : undefined;
     }, [isVSCode, isolatedSpacesEnabled, selectedDraftProject]);
 
     const [newWorktreeProject, setNewWorktreeProject] = React.useState<{ id: string; path: string } | null>(null);
@@ -86,6 +93,15 @@ export function useComposerDraftTarget({
         if (!selectedDraftProject || selectedDraftProject.kind === 'chat') return undefined;
         const project = { id: selectedDraftProject.id, path: selectedDraftProject.path };
         return () => setNewWorktreeProject(project);
+    }, [selectedDraftProject]);
+
+    const handleCreateMachineWorktree = React.useMemo(() => {
+        if (!selectedDraftProject || selectedDraftProject.kind === 'chat') return undefined;
+        const projectId = selectedDraftProject.id;
+        return (root: string, kind: 'quick' | 'custom') => {
+            if (kind === 'custom') setNewWorktreeProject({ id: projectId, path: root });
+            else void createWorktreeDraft({ project: { id: projectId, path: root } });
+        };
     }, [selectedDraftProject]);
 
     const handleCustomWorktreeCreated = React.useCallback((worktreePath: string) => {
@@ -147,10 +163,11 @@ export function useComposerDraftTarget({
     return {
         showDraftTargetSelectors, messageWaitsForSpace, showDesktopDraftPresentation,
         draftPresentationClassName, draftHeading, draftProjectLabel, selectedDraftProject, draftProjects,
+        selectedMachineId, machineOptions, handleDraftMachineChange,
         selectedDraftDirectory, selectedDraftBranchLabel, selectedDraftBranchIsKnown,
         selectedDraftDirectoryHasUncommittedChanges, projectRootBranchOption, worktreeBranchOptions,
-        spaceBranchOptions, draftBranchItems, shouldShowDraftBranchSelector, handleDraftProjectChange,
-        handleDraftDirectoryChange, refreshDraftTarget, handleCreateSpace, handleCreateCustomWorktree,
+        spaceBranchOptions, machineBranchOptions, machineWorktreeOptions, unavailableDraftMachine, draftBranchItems, shouldShowDraftBranchSelector, handleDraftProjectChange,
+        handleDraftDirectoryChange, refreshDraftTarget, handleCreateSpace, handleCreateCustomWorktree, handleCreateMachineWorktree,
         handleMobileDraftPickerChange, newSpaceProject, setNewSpaceProject,
         newWorktreeProject, setNewWorktreeProject, handleCustomWorktreeCreated,
     };

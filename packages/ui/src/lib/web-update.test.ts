@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { installWebUpdate, waitForUpdateApplied } from './web-update';
+import { installWebUpdate, reportedUnreachable, waitForUpdateApplied } from './web-update';
 
 describe('browser host updates', () => {
   test('keeps the native target version returned by the install request', async () => {
@@ -17,6 +17,13 @@ describe('browser host updates', () => {
 
   test('rejects malformed success instead of starting the reconnect loop', async () => {
     expect(await installWebUpdate(async () => Response.json({}))).toEqual({ success: false });
+  });
+
+  test('preserves the denied npm directory for localized update guidance', async () => {
+    const error = "Can't write to /usr/local/bin.\nRun the update as root: sudo openchamber update";
+    expect(await installWebUpdate(async () => Response.json({
+      code: 'UPDATE_NPM_PERMISSION_DENIED', directory: '/usr/local/bin', error,
+    }, { status: 409 }))).toEqual({ success: false, error, unwritableDirectory: '/usr/local/bin' });
   });
 
   test('keeps native polling on the web host route until the target is installed', async () => {
@@ -43,6 +50,20 @@ describe('browser host updates', () => {
       }, { status: 503 }),
     });
     expect(result).toEqual({ status: 'failed', error: 'Signature rejected' });
+  });
+
+  test('reports a failed package install with the version the restarted server still runs', async () => {
+    let requests = 0;
+    const result = await waitForUpdateApplied({ owner: 'package-manager' }, '1.22.2', {
+      intervalMs: 1, maxWaitMs: 1000,
+      fetchUpdate: async () => {
+        requests += 1;
+        // The server is down while the install runs, then comes back on the old version.
+        if (requests === 1) throw new TypeError('Failed to fetch');
+        return Response.json({ code: 'UPDATE_INSTALL_FAILED', error: 'Update failed', currentVersion: '1.22.2' }, { status: 503 });
+      },
+    });
+    expect(result).toEqual({ status: 'install-failed', currentVersion: '1.22.2' });
   });
 
   test('does not accept authentication loss as native upgrade completion', async () => {
@@ -79,5 +100,25 @@ describe('browser host updates', () => {
       fetchUpdate: async () => Response.json({ available: false, currentVersion: '1.22.3' }),
     });
     expect(result).toEqual({ status: 'applied' });
+  });
+
+  test('settles when the server went down and came back on the version it ran before', async () => {
+    const answers = (down: () => Response) => {
+      let requests = 0;
+      return async () => {
+        requests += 1;
+        if (requests === 2) return down();
+        return Response.json({ available: true, currentVersion: '1.22.2' });
+      };
+    };
+    const refused = () => { throw new TypeError('Failed to fetch'); };
+    const slow = () => { throw new DOMException('The operation timed out.', 'TimeoutError'); };
+    const unreachable = () => Response.json({ code: 'node_unreachable', error: 'down' }, { status: 502 });
+    const wait = (down: () => Response, wentDownWhen?: ReturnType<typeof reportedUnreachable>) =>
+      waitForUpdateApplied({ owner: 'package-manager' }, '1.22.2', { intervalMs: 1, maxWaitMs: 200, fetchUpdate: answers(down), wentDownWhen });
+    expect(await wait(refused)).toEqual({ status: 'unchanged', currentVersion: '1.22.2' });
+    expect(await wait(slow)).toEqual({ status: 'timeout' });
+    expect(await wait(unreachable, reportedUnreachable('node_unreachable'))).toEqual({ status: 'unchanged', currentVersion: '1.22.2' });
+    expect(await wait(() => Response.json({ error: 'slow feed' }, { status: 500 }), reportedUnreachable('node_unreachable'))).toEqual({ status: 'timeout' });
   });
 });

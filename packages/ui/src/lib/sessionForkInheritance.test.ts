@@ -60,16 +60,23 @@ describe('a fork of an agent\'s worker session', () => {
   });
 });
 
+test('a fork drops the copied machine-move pointer and keeps unrelated metadata', async () => {
+  const fork = forkWith({ openchamber: { movedTo: { sourceSessionId: 'ses_source', sessionId: 'ses_remote' }, goal: goal(false) } });
+  const { deps, patches } = harness(fork);
+  await applyForkInheritance('ses_source', fork, deps);
+  expect(patches).toEqual([{ openchamber: { goal: goal(false) } }]);
+});
+
 describe('withoutSourceOwnedLinks', () => {
   test('pauses an active goal so the fork does not pursue it in parallel', () => {
     const result = withoutSourceOwnedLinks({ openchamber: { goal: { ...goal(false), status: 'active' } } });
     expect(result).toEqual({ openchamber: { goal: { ...goal(false), status: 'paused', statusReason: 'paused in fork' } } });
   });
 
-  test('keeps the goal and drops the source btw and review links and its lead mark', () => {
+  test('keeps the goal and drops the source btw and review links, its lead mark and the status it reported', () => {
     const metadata: Metadata = {
       other: 1,
-      openchamber: { goal: goal(false), btwSessionID: 'ses_btw', reviewSessionID: 'ses_review', lead: { at: 1, digest: { now: ['x'], updatedAt: 1 } } },
+      openchamber: { goal: goal(false), btwSessionID: 'ses_btw', reviewSessionID: 'ses_review', lead: { at: 1, digest: { now: ['x'], updatedAt: 1 } }, report: { state: 'done', summary: 'Done', at: 1 } },
     };
     expect(withoutSourceOwnedLinks(metadata)).toEqual({ other: 1, openchamber: { goal: goal(false) } });
   });

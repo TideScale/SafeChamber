@@ -11,10 +11,10 @@ El modo de voz te permite dictar mensajes y que las respuestas se te lean en voz
 
 Elige cómo se pronuncian las respuestas:
 
-- **browser** usa las voces disponibles en tu navegador. En Linux de escritorio, instala `speech-dispatcher`, su biblioteca cliente `libspeechd` y un motor de voz como `espeak-ng`. Activa el servicio speech-dispatcher si tu distribución no lo inicia automáticamente y reinicia OpenChamber.
+- **Navegador** usa las voces disponibles en tu navegador. En Linux de escritorio, instala `speech-dispatcher`, su biblioteca cliente `libspeechd` y un motor de voz como `espeak-ng`. Activa el servicio speech-dispatcher si tu distribución no lo inicia automáticamente y reinicia OpenChamber.
 - **OpenAI** — las voces de OpenAI; pega tu clave de API y elige una voz
-- **compatible con OpenAI** — cualquier servicio que hable el formato de OpenAI; introduce su URL y, si la necesita, una clave de API. Si el servicio publica la lista de sus voces, **Voz** es un desplegable que termina en **Personalizada…** para cualquier otro nombre de voz; si no, escribe el nombre
-- **macOS say** — el comando `say` integrado, en los Mac que lo tienen
+- **Personalizado** — cualquier servicio que hable el formato de OpenAI; introduce su URL y, si la necesita, una clave de API. Si el servicio publica la lista de sus voces, **Voz** es un desplegable que termina en **Personalizada…** para cualquier otro nombre de voz; si no, escribe el nombre
+- **Decir** — el comando `say` integrado, en los Mac que lo tienen
 
 Una vez activado, obtienes un botón de reproducción en los mensajes para escucharlos en voz alta.
 
@@ -27,7 +27,8 @@ Elige cómo se transcribe tu voz:
 
 Modelos locales:
 
-- **Parakeet v3** es el predeterminado. Reconoce 25 idiomas europeos, entre ellos el inglés y el ucraniano, y es el más rápido. Si ya dictabas con Parakeet v2 antes de que v3 fuera el predeterminado, sigues con v2 hasta que elijas otro modelo.
+- **Parakeet Ultra** es el predeterminado si no has elegido un modelo. Es la versión de Parakeet v3 de Moondream, con los mismos 25 idiomas europeos y la misma velocidad, y menos errores. Si tienes Parakeet v2 instalado, sigues con v2 hasta que elijas otro modelo. Si no, y tienes Parakeet v3 instalado, sigues dictando con v3 mientras se descarga Ultra y después pasas a Ultra.
+- **Parakeet v3** reconoce los mismos 25 idiomas. Elígelo para quedarte en v3.
 - **Parakeet v2** solo reconoce inglés.
 - **Whisper large-v3 turbo** reconoce 99 idiomas. Es unas nueve veces más lento que Parakeet, así que los dictados largos tardan unos segundos en aparecer.
 - **Qwen3-ASR 0.6B** reconoce 30 idiomas, entre ellos chino, japonés, coreano y árabe. No reconoce el ucraniano.

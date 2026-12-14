@@ -18,11 +18,20 @@ for (const [key, value] of Object.entries({
   Object.defineProperty(globalThis, key, { value, configurable: true });
 }
 const originalFetch = globalThis.fetch;
-globalThis.fetch = async () => Response.json({ data: [], project: { directory: '/project' } });
+// Returning a 200 JSON body for settings writes makes applyServerSettings reset
+// omitted instance fields (such as overviewFeatureAvailable) after the 200ms debounce.
+globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = input instanceof Request ? input.url : String(input);
+  if (url.includes('/api/config/settings') || init?.method === 'PUT') {
+    return new Response(null, { status: 204 });
+  }
+  return Response.json({ data: [], project: { directory: '/project' } });
+}, originalFetch);
 const { createRoot } = await import('react-dom/client');
 const { I18nProvider } = await import('@/lib/i18n');
-const { getEffectiveShortcutCombo, shortcutRegistry, ShortcutDispatcher } = await import('@/lib/shortcuts');
+const { getEffectiveShortcutCombo, shortcutRegistry, ShortcutDispatcher, UNASSIGNED_SHORTCUT } = await import('@/lib/shortcuts');
 const { isMacOS } = await import('@/lib/utils');
+const { useUIStore } = await import('@/stores/useUIStore');
 const { KeyboardShortcutsSettings } = await import('./KeyboardShortcutsSettings');
 
 type KeyOptions = { key: string; code?: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean };
@@ -58,6 +67,27 @@ const press = (options: KeyOptions) => act(async () => {
 const visibleRows = () => [...document.querySelectorAll<HTMLElement>('[data-settings-item^="shortcuts.action."]')]
   .map((row) => row.dataset.settingsItem?.replace('shortcuts.action.', ''));
 const renderPage = () => act(async () => root.render(<I18nProvider><KeyboardShortcutsSettings /></I18nProvider>));
+const shortcutButton = (action: string, label: string) => {
+  const target = [...document.querySelectorAll<HTMLButtonElement>(`[data-settings-item="shortcuts.action.${action}"] button`)]
+    .find((candidate) => candidate.textContent?.trim() === label);
+  if (!target) throw new Error(`${label} button missing for ${action}`);
+  return target;
+};
+// Base UI mounts the dialog's portal after the click's render, so a loaded machine can end the act first.
+const dialogMounted = () => new Promise<void>((resolve) => {
+  const mounted = () => Boolean(document.querySelector('[role="dialog"]'));
+  if (mounted()) return resolve();
+  const observer = new MutationObserver(() => {
+    if (!mounted()) return;
+    observer.disconnect();
+    resolve();
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+});
+const openRecorder = async (action: string) => {
+  await click(shortcutButton(action, 'Edit'));
+  await act(dialogMounted);
+};
 
 beforeEach(() => {
   const host = document.createElement('div');
@@ -112,6 +142,27 @@ test('Backspace stays recorded and the clear control empties the filter', async 
   expect(visibleRows()).toHaveLength(allRows);
 });
 
+test('Backspace right after a chord removes it in a digit-prefix recorder', async () => {
+  await renderPage();
+  await openRecorder('switch_session_tab');
+  const recorder = document.querySelector<HTMLElement>('[role="dialog"] [tabindex="0"]');
+  if (!recorder) throw new Error('Recorder missing');
+  const recordKey = (options: KeyOptions) => act(async () => {
+    recorder.dispatchEvent(new KeyboardEvent('keydown', { ...options, bubbles: true, cancelable: true }));
+  });
+  const recorded = () => [...recorder.querySelectorAll('kbd')].map((chord) => chord.textContent);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Press one key combination');
+
+  await recordKey({ ...letter('u'), ...mod });
+  const prefix = recorded();
+  expect(prefix).toHaveLength(1);
+  // Trying the whole gesture, prefix plus a digit, keeps the prefix.
+  await recordKey({ ...digit('1'), ...mod });
+  expect(recorded()).toEqual(prefix);
+  await recordKey(backspace);
+  expect(recorded()).toEqual([]);
+});
+
 test('text search does not match the unassigned marker', async () => {
   await renderPage();
   const input = searchInput();
@@ -122,6 +173,92 @@ test('text search does not match the unassigned marker', async () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   expect(visibleRows()).toEqual([]);
+});
+
+test('disabling Overview closes its recorder without discarding its saved shortcut', async () => {
+  const { overviewFeatureAvailable, shortcutOverrides, setOverviewFeatureAvailable } = useUIStore.getState();
+  try {
+    useUIStore.setState({ overviewFeatureAvailable: true, shortcutOverrides: { open_overview: 'f8' } });
+    await renderPage();
+    await openRecorder('open_overview');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Edit Overview');
+
+    await act(async () => setOverviewFeatureAvailable(false));
+    expect(Boolean(document.querySelector('[role="dialog"]'))).toBe(false);
+    expect(visibleRows()).not.toContain('open_overview');
+
+    await act(async () => setOverviewFeatureAvailable(true));
+    expect(Boolean(document.querySelector('[role="dialog"]'))).toBe(false);
+    expect(document.querySelector('[data-settings-item="shortcuts.action.open_overview"] kbd')?.textContent).toBe('F8');
+  } finally {
+    await act(async () => useUIStore.setState({ overviewFeatureAvailable, shortcutOverrides }));
+  }
+});
+
+test('confirming a chord reveals that it would replace a hidden Overview binding before saving', async () => {
+  const { overviewFeatureAvailable, shortcutOverrides } = useUIStore.getState();
+  try {
+    useUIStore.setState({ overviewFeatureAvailable: false, shortcutOverrides: { open_overview: 'f8' } });
+    await renderPage();
+    await openRecorder('new_chat');
+    const recorder = document.querySelector('[role="dialog"] [tabindex="0"]');
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find((candidate) => candidate.textContent?.trim() === 'Confirm');
+    if (!recorder || !confirm) throw new Error('Shortcut recorder missing');
+    await act(async () => {
+      recorder.dispatchEvent(new KeyboardEvent('keydown', { key: 'F8', code: 'F8', bubbles: true, cancelable: true }));
+    });
+    expect(confirm.disabled).toBe(false);
+    await click(confirm);
+
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Overview');
+    expect(useUIStore.getState().shortcutOverrides.open_overview).toBe('f8');
+    expect(useUIStore.getState().shortcutOverrides.new_chat).toBeUndefined();
+  } finally {
+    await act(async () => useUIStore.setState({ overviewFeatureAvailable, shortcutOverrides }));
+  }
+});
+
+test('a prefix of a hidden Overview sequence replaces it on Save and leaves it on Cancel', async () => {
+  const { overviewFeatureAvailable, shortcutOverrides } = useUIStore.getState();
+  const record = async (actionId: string) => {
+    await openRecorder(actionId);
+    const recorder = document.querySelector('[role="dialog"] [tabindex="0"]');
+    if (!recorder) throw new Error('Shortcut recorder missing');
+    await act(async () => {
+      recorder.dispatchEvent(new KeyboardEvent('keydown', { key: 'F8', code: 'F8', bubbles: true, cancelable: true }));
+    });
+    const dialogButton = (label: string) => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+        .find((candidate) => candidate.textContent?.trim() === label);
+      if (!found) throw new Error(`${label} button missing`);
+      return found;
+    };
+    await click(dialogButton('Confirm'));
+    return dialogButton;
+  };
+  try {
+    useUIStore.setState({ overviewFeatureAvailable: false, shortcutOverrides: { open_overview: 'f8 x' } });
+    await renderPage();
+
+    let dialogButton = await record('new_chat');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('already used by Overview');
+    await click(dialogButton('Cancel'));
+    expect(useUIStore.getState().shortcutOverrides).toEqual({ open_overview: 'f8 x' });
+
+    dialogButton = await record('new_chat');
+    expect(dialogButton('Confirm').disabled).toBe(false);
+    await click(dialogButton('Confirm'));
+    expect(useUIStore.getState().shortcutOverrides.new_chat).toBe('f8');
+    expect(useUIStore.getState().shortcutOverrides.open_overview).toBe(UNASSIGNED_SHORTCUT);
+
+    await act(async () => useUIStore.setState({ overviewFeatureAvailable: true, shortcutOverrides: { open_overview: 'f8 x' } }));
+    dialogButton = await record('new_chat');
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('conflicts with the sequence used by Overview');
+    expect(dialogButton('Confirm').disabled).toBe(true);
+  } finally {
+    await act(async () => useUIStore.setState({ overviewFeatureAvailable, shortcutOverrides }));
+  }
 });
 
 test('toolbar keeps its empty-state margin and uses section spacing for results', async () => {

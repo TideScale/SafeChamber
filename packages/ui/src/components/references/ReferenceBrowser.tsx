@@ -25,7 +25,9 @@ import {
     referencePickerItemKey,
     repositoryKindOfTab,
     repositoryKindTabs,
+    peopleQualifierIn,
     stateQualifierIn,
+    trackerSavedFilterOptions,
     trackerStateFilterLabel,
     type ReferencePickerItem,
 } from './referencePickerItems';
@@ -55,14 +57,13 @@ export const ReferenceBrowserTabs: React.FC<{ browser: ReferenceBrowser }> = ({ 
     );
 };
 
-const QUALIFIER_PEOPLE = /(^|\s)(assignee|author|mentions|review-requested|reviewed-by):\S+/i;
 
 const NO_LABEL_NAMES: readonly string[] = [];
 
 const ReferenceFilterMenu: React.FC<{ browser: ReferenceBrowser }> = ({ browser }) => {
     const { t } = useI18n();
     const { source, trackerDescriptor } = browser;
-    const { state, people, priority } = browser.trackerFilter;
+    const { state, people, priority, saved } = browser.trackerFilter;
     const { filters } = trackerDescriptor.capabilities;
     const repository = browser.repositoryFilter;
     const applied = repository.labels;
@@ -72,7 +73,7 @@ const ReferenceFilterMenu: React.FC<{ browser: ReferenceBrowser }> = ({ browser 
     const appliedNames = shownLabels.join(', ');
     const advancedSearch = source === 'repository' && browser.descriptor.features.advancedSearch;
     const stateQualifier = advancedSearch ? stateQualifierIn(browser.query) : null;
-    const peopleQualifier = advancedSearch ? browser.query.match(QUALIFIER_PEOPLE)?.[0].trim() ?? null : null;
+    const peopleQualifier = advancedSearch ? peopleQualifierIn(browser.query) : null;
     const stateFromSearch = stateQualifier !== null;
     const peopleFromSearch = peopleQualifier !== null;
 
@@ -82,7 +83,11 @@ const ReferenceFilterMenu: React.FC<{ browser: ReferenceBrowser }> = ({ browser 
     const peopleText = peopleFromSearch ? peopleQualifier : source === 'repository'
         ? (repository.people === 'any' ? null : t(REPOSITORY_PEOPLE_LABEL_KEYS[repository.people]))
         : (people === 'any' ? null : t(TRACKER_PEOPLE_LABEL_KEYS[people]));
-    const summary = [statusText, peopleText, source === 'repository' ? labelSummary : priority === 'all' ? null : t(TRACKER_PRIORITY_LABEL_KEYS[priority])]
+    const savedName = saved
+        ? browser.savedFilters.find((filter) => filter.id === saved)?.name
+            ?? (browser.savedFiltersSettled && browser.savedFiltersConnected ? null : t('references.picker.filter.group.saved'))
+        : null;
+    const summary = [savedName, statusText, peopleText, source === 'repository' ? labelSummary : priority === 'all' ? null : t(TRACKER_PRIORITY_LABEL_KEYS[priority])]
         .filter(Boolean)
         .join(' · ');
     const title = source === 'repository' ? [statusText, peopleText, appliedNames || null].filter(Boolean).join(' · ') : summary;
@@ -111,6 +116,14 @@ const ReferenceFilterMenu: React.FC<{ browser: ReferenceBrowser }> = ({ browser 
             group(t('references.picker.filter.group.people'), repository.people, REPOSITORY_PEOPLE[browser.repositoryKind], (option) => t(REPOSITORY_PEOPLE_LABEL_KEYS[option]), (option) => browser.selectRepositoryFilter({ people: option }), peopleQualifier),
         ]
         : [
+            ...(filters.saved ? [{
+                label: t('references.picker.filter.group.saved'),
+                value: saved,
+                options: trackerSavedFilterOptions(browser.savedFilters, t('references.picker.filter.state.all')),
+                onSelect: (next: string) => browser.selectTrackerFilter({ saved: next }),
+                taken: false,
+                searchable: true,
+            }] : []),
             group(t('references.picker.filter.group.status'), state, trackerDescriptor.stateFilters, (option) => trackerStateFilterLabel(option, t), (option) => browser.selectTrackerFilter({ state: option })),
             ...(filters.people ? [group(t('references.picker.filter.group.people'), people, TRACKER_PEOPLE_FILTERS, (option) => t(TRACKER_PEOPLE_LABEL_KEYS[option]), (option) => browser.selectTrackerFilter({ people: option }))] : []),
             ...(filters.priority ? [group(t('references.picker.filter.group.priority'), priority, TRACKER_PRIORITY_FILTERS, (option) => t(TRACKER_PRIORITY_LABEL_KEYS[option]), (option) => browser.selectTrackerFilter({ priority: option }))] : []),

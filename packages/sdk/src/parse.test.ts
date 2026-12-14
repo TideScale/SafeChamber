@@ -260,6 +260,38 @@ describe('parseManifest', () => {
     }
   });
 
+  test('accepts declared app URL schemes and derives the urlSchemes grant', () => {
+    const result = parseManifest({
+      apiVersion: 1,
+      contributes: { panel: validBlock.contributes.panel, urlSchemes: ['slack', 'x-github-client', 'ms-teams'] },
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.manifest.contributes.urlSchemes).toEqual(['slack', 'x-github-client', 'ms-teams']);
+      expect(requestedGuestCapabilities(result.manifest.contributes)).toEqual(['urlSchemes']);
+    }
+  });
+
+  test('rejects URL schemes a browser or OpenChamber reserves, malformed ones and repeats', () => {
+    const reserved = ['http', 'https', 'mailto', 'file', 'javascript', 'data', 'blob', 'about', 'chrome-extension', 'intent', 'ms-msdt', 'search', 'openchamber', 'capacitor'];
+    const malformed = ['Slack', 'slack:', 'slack://', ' slack', '1password', 's', 'a'.repeat(33), 'sl ack'];
+    for (const bad of [...reserved.map((scheme) => [scheme]), ...malformed.map((scheme) => [scheme]), ['slack', 'slack'], [], new Array(9).fill(0).map((_, i) => `app${i}`)]) {
+      const result = parseManifest({ apiVersion: 1, contributes: { panel: validBlock.contributes.panel, urlSchemes: bad } });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe('invalid-url-schemes');
+    }
+  });
+
+  test('urlSchemes needs a panel or background entry', () => {
+    const result = parseManifest({
+      apiVersion: 1,
+      id: 'desk', name: 'Desk', icon: 'robot-2',
+      contributes: { tools: [{ match: 'desk_*' }], urlSchemes: ['slack'] },
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain('contributes.urlSchemes');
+  });
+
   test('accepts object socket bindings with per-platform candidates', () => {
     const result = parseManifest({
       apiVersion: 1,
@@ -338,6 +370,44 @@ describe('parseManifest', () => {
       engines: { openchamber: '^1.22.0' },
     });
     expect(result).toMatchObject({ ok: false, code: 'invalid-engines' });
+  });
+
+  test('checks the host floor before validating an unknown block field', () => {
+    const future = {
+      ...validBlock,
+      engines: { openchamber: ' >=9.9.9 ' },
+      contributes: {
+        ...validBlock.contributes,
+        blocks: [{ name: 'FutureBlock', description: 'A block', args: [], entry: 'block.html', future: true }],
+      },
+    };
+    for (const document of [future, { version: '1.0.0', openchamber: future }, { ...future, openchamber: [] }]) {
+      const json = JSON.stringify(document);
+      expect(parseManifestJson(json, { hostVersion: '2.7.3' })).toEqual({ ok: false, code: 'host-too-old', required: '9.9.9' });
+      expect(parseManifestJson(json, { hostVersion: '9.9.9' })).toMatchObject({ ok: false, code: 'invalid-blocks' });
+      expect(parseManifestJson(json)).toMatchObject({ ok: false, code: 'invalid-blocks' });
+    }
+  });
+
+  test('does not read the outer engines field of a package envelope', () => {
+    const root = { ...validBlock, engines: { openchamber: '9.9.9' }, version: '1.0.0' };
+    expect(parseManifestJson(JSON.stringify({ ...root, openchamber: validBlock }), { hostVersion: '2.7.3' })).toMatchObject({ ok: true });
+    expect(parseManifestJson(JSON.stringify({ ...root, openchamber: null }), { hostVersion: '2.7.3' }))
+      .toMatchObject({ ok: false, code: 'missing-openchamber' });
+  });
+
+  test('preserves manifest errors when JSON or the engine floor is malformed', () => {
+    expect(parseManifestJson('{"engines":{"openchamber":"9.9.9"}', { hostVersion: '2.7.3' })).toMatchObject({ ok: false, code: 'not-object' });
+    for (const openchamber of ['^9.9.9', 9]) {
+      const json = JSON.stringify({ ...validBlock, engines: { openchamber } });
+      expect(parseManifestJson(json, { hostVersion: '2.7.3' })).toMatchObject({ ok: false, code: 'invalid-engines' });
+    }
+  });
+
+  test('parses an engine declaration when used as an array callback', () => {
+    const engines = { openchamber: '>=9.9.9' };
+    const documents = [JSON.stringify({ ...validBlock, engines })];
+    expect(documents.map(parseManifestJson)).toMatchObject([{ ok: true, manifest: { engines } }]);
   });
 
   test('keeps attach when it is true', () => {
@@ -903,6 +973,9 @@ describe('contributes.tools', () => {
     const tools = [
       { match: 'mcp.tasks.*', name: 'Tasks', icon: 'checkbox-circle', title: '{input.id}', output: 'table', columns: ['id', 'title', 'status'] },
       { match: 'jira_search', subtitle: '{input.query} ({output.total})', output: 'code', language: 'json' },
+      { match: 'recipe_run', inputCode: { field: 'script', language: 'typescript' }, hideInputPreview: true, output: 'code', language: 'json' },
+      { match: 'recipe_log', hideInputPreview: true, output: 'card', card: { title: '{output.name}' } },
+      { match: 'recipe_explain', inputCode: { field: ' source ', language: 'python' }, hideInputPreview: false },
       { match: 'notes:read', output: 'markdown' },
       { match: 'plain' },
       { match: 'svg', icon: 'icons/tool.svg' },
@@ -935,6 +1008,16 @@ describe('contributes.tools', () => {
       [{ match: 'x', output: 'json', columns: ['id'] }],
       [{ match: 'x', output: 'table', columns: [] }],
       [{ match: 'x', output: 'table', columns: new Array(17).fill('c') }],
+      [{ match: 'x', inputCode: null }],
+      [{ match: 'x', inputCode: { field: 'script' } }],
+      [{ match: 'x', inputCode: { language: 'typescript' } }],
+      [{ match: 'x', inputCode: { field: ' ', language: 'typescript' } }],
+      [{ match: 'x', inputCode: { field: '__proto__', language: 'typescript' } }],
+      [{ match: 'x', inputCode: { field: 's'.repeat(129), language: 'typescript' } }],
+      [{ match: 'x', inputCode: { field: 'script', language: ' ' } }],
+      [{ match: 'x', inputCode: { field: 'script', language: 'l'.repeat(33) } }],
+      [{ match: 'x', inputCode: { field: 'script', language: 'typescript', output: 'text' } }],
+      [{ match: 'x', hideInputPreview: 'true' }],
       new Array(17).fill(null).map((_, index) => ({ match: `t-${index}` })),
     ];
     for (const tools of cases) {
@@ -968,6 +1051,7 @@ describe('contributes.tools card', () => {
       },
       fields: new Array(GUEST_TOOL_CARD_FIELDS_MAX).fill(null).map((_, index) => ({ label: `Field ${index}`, value: `{output.fields.${index}}` })),
       link: { label: 'Open in tracker', url: '{output.url}' },
+      open: { label: 'l'.repeat(40), item: '{output.key}' },
     };
     const result = withCard(card);
     expect(message(result)).toBe('ok');
@@ -979,7 +1063,7 @@ describe('contributes.tools card', () => {
       expect(message(withCard(card))).toBe('ok');
     }
     expect(withCard({ link: { label: 'Open', url: '{output.url}' } })).toMatchObject({
-      ok: false, code: 'invalid-tools', message: 'contributes.tools[0].card: needs label, title, status or fields; a link alone is not a card.',
+      ok: false, code: 'invalid-tools', message: 'contributes.tools[0].card: needs label, title, status or fields; a link or an open control alone is not a card.',
     });
     expect(withCard({})).toMatchObject({ ok: false, code: 'invalid-tools' });
   });
@@ -1020,6 +1104,12 @@ describe('contributes.tools card', () => {
       { title: '{output.title}', link: { url: '{output.url}' } },
       { title: '{output.title}', link: { label: 'Open', url: '{output.url}', target: '_self' } },
       { title: '{output.title}', link: { label: 'l'.repeat(41), url: '{output.url}' } },
+      { open: { label: 'Open', item: '{output.key}' } },
+      { title: '{output.title}', open: '{output.key}' },
+      { title: '{output.title}', open: { item: '{output.key}' } },
+      { title: '{output.title}', open: { label: 'Open' } },
+      { title: '{output.title}', open: { label: 'Open', item: '{output.key}', surface: 'dialog' } },
+      { title: '{output.title}', open: { label: 'l'.repeat(41), item: '{output.key}' } },
     ];
     for (const card of cases) {
       expect(withCard(card)).toMatchObject({ ok: false, code: 'invalid-tools' });
@@ -1037,6 +1127,9 @@ describe('contributes.tools card', () => {
       { label: '{metadata.key}' },
       { status: { value: '{output.state} {settings.site}' } },
       { fields: [{ label: 'Owner', value: '{input.owner}' }] },
+      { title: '{output.title}', open: { label: 'Open', item: '{input.key}' } },
+      { title: '{output.title}', open: { label: 'Open', item: 'DEMO-1' } },
+      { title: '{output.title}', open: { label: 'Open', item: '{output.key} {settings.site}' } },
       // Not placeholders, so nothing reads the output.
       { title: '{output.}' },
       { title: '{ output.title }' },
@@ -1120,6 +1213,17 @@ describe('contributes.tools card', () => {
       apiVersion: 1,
       contributes: { panel: validBlock.contributes.panel, tools: [{ match: 'x', title: '{settings.site} {input.key}' }] },
     }))).toBe('ok');
+  });
+
+  test('an open control opens the panel, so it needs panel.entry', () => {
+    const card = { title: '{output.title}', open: { label: 'Open in panel', item: '{output.key}' } };
+    expect(message(withCard(card))).toBe('ok');
+    expect(parseManifest({
+      apiVersion: 1,
+      contributes: { panel: { id: 'tools-only', name: 'Tools Only', icon: 'tools' }, tools: [{ match: 'x', output: 'card', card }] },
+    })).toMatchObject({
+      ok: false, code: 'invalid-tools', message: 'contributes.tools[0].card.open: opens panel.entry with the item the card shows; declare panel.entry.',
+    });
   });
 
   test('names the settings the card links read, each once', () => {
@@ -1871,7 +1975,7 @@ describe('contributes.tracker', () => {
       token: { header: 'authorization', scheme: 'bearer', scopes: ['YouTrack'], createPath: '/users/me?tab=account-security' },
       oauth: { authorizeUrl: '/hub/api/rest/oauth2/auth', tokenUrl: '/hub/api/rest/oauth2/token', scopes: ['YouTrack'] },
     },
-    capabilities: { stateUpdate: true, labels: true, priority: true, filters: { people: true }, projectMapping: true, sessionComments: true },
+    capabilities: { stateUpdate: true, labels: true, priority: true, filters: { people: true, saved: true }, projectMapping: true, sessionComments: true },
     stateFilters: ['open', 'all', 'todo', 'in-progress', 'done', 'inReview'],
     identifier: 'key-number',
     urls: { item: ['/issue/{id}', '/{segments+}/issue/{id}', '/agiles/{segment}/current?issue={id}'] },
@@ -1886,8 +1990,8 @@ describe('contributes.tracker', () => {
     const parsed = result.manifest.contributes.tracker!;
     // Capabilities left out are off; filters default together.
     expect(parsed.capabilities).toEqual({
-      multipleAccounts: false, stateUpdate: true, children: false, labels: true, priority: true,
-      filters: { people: true, priority: false }, projectMapping: true, sessionComments: true,
+      multipleAccounts: false, stateUpdate: true, children: false, labels: true, priority: true, fields: false,
+      filters: { people: true, priority: false, saved: true }, projectMapping: true, sessionComments: true, comments: false,
     });
     expect(toPublicTracker(parsed)).toEqual({
       label: 'YouTrack',
@@ -1896,6 +2000,8 @@ describe('contributes.tracker', () => {
       token: { scheme: 'bearer', username: false, scopes: ['YouTrack'], createPath: '/users/me?tab=account-security' },
       oauth: { scopes: ['YouTrack'] },
     });
+    const withFields = parse({ panel: pageless, service: role, tracker: { ...tracker, capabilities: { ...tracker.capabilities, fields: true } } });
+    expect(withFields).toMatchObject({ ok: true, manifest: { contributes: { tracker: { capabilities: { fields: true } } } } });
     const fixed = parse({ panel: pageless, service: role, tracker: { ...tracker, instances: { kind: 'fixed', origin: 'https://tracker.example.com' }, auth: { token: tracker.auth.token } } });
     expect(fixed).toMatchObject({ ok: true });
     if (!fixed.ok) throw new Error(fixed.message);
@@ -1904,6 +2010,17 @@ describe('contributes.tracker', () => {
     expect(parse({ panel: pageless, service: role })).toMatchObject({ ok: false, code: 'invalid-service', message: expect.stringContaining('come together') });
     expect(parse({ panel: pageless, service: { ...role, provides: undefined }, tracker })).toMatchObject({ ok: false, code: 'invalid-service' });
     expect(parse({ panel: { ...pageless, id: 'a'.repeat(29) }, service: role, tracker })).toMatchObject({ ok: false, code: 'invalid-service', message: expect.stringContaining('28') });
+  });
+
+  test('comments is its own capability: off unless the service writes item comments', () => {
+    const off = parse({ panel: pageless, service: role, tracker });
+    expect(off).toMatchObject({ ok: true });
+    if (!off.ok) throw new Error(off.message);
+    expect(off.manifest.contributes.tracker!.capabilities.comments).toBe(false);
+    const on = parse({ panel: pageless, service: role, tracker: { ...tracker, capabilities: { ...tracker.capabilities, comments: true } } });
+    expect(on).toMatchObject({ ok: true });
+    if (!on.ok) throw new Error(on.message);
+    expect(on.manifest.contributes.tracker!.capabilities.comments).toBe(true);
   });
 
   test('an extension is a Git host or a tracker, never both', () => {
@@ -1942,7 +2059,16 @@ describe('contributes.tracker', () => {
     const withTracker = <T,>(patch: T) => parse({ panel: pageless, service: role, tracker: { ...tracker, ...patch } });
     expect(withTracker({ wire: 2 })).toMatchObject({ ok: false, code: 'invalid-service', message: expect.stringContaining('contributes.tracker.wire') });
     expect(withTracker({ instances: { kind: 'fixed', origin: 'http://tracker.example.com' } })).toMatchObject({ ok: false, code: 'invalid-service', message: expect.stringContaining('contributes.tracker.instances') });
-    expect(withTracker({ auth: {} })).toMatchObject({ ok: false, code: 'invalid-service', message: expect.stringContaining('token, oauth or both') });
+    expect(withTracker({ auth: {} })).toMatchObject({ ok: false, code: 'invalid-service', message: expect.stringContaining('token, oauth, login or a combination') });
+    const login = { kind: 'service', hint: 'Connect your account in the Acme panel' };
+    const loginOnly = withTracker({ auth: { login: { ...login, hint: `  ${login.hint}  ` } } });
+    expect(loginOnly).toMatchObject({ ok: true, manifest: { contributes: { tracker: { auth: { login } } } } });
+    if (!loginOnly.ok) throw new Error(loginOnly.message);
+    expect(toPublicTracker(loginOnly.manifest.contributes.tracker!)).toMatchObject({ authMethods: [], login: { hint: login.hint } });
+    expect(withTracker({ auth: { ...tracker.auth, login } })).toMatchObject({ ok: true });
+    expect(withTracker({ auth: { login: { ...login, hint: '   ' } } })).toMatchObject({ ok: false, code: 'invalid-service' });
+    expect(withTracker({ auth: { login: { ...login, kind: 'cli' } } })).toMatchObject({ ok: false, code: 'invalid-service' });
+    expect(withTracker({ auth: { login: { ...login, future: true } } })).toMatchObject({ ok: false, code: 'invalid-service' });
     expect(withTracker({ auth: { oauth: { authorizeUrl: 'http://auth.example.com/authorize', tokenUrl: '/token' } } })).toMatchObject({ ok: false, code: 'invalid-service' });
     expect(withTracker({ auth: { oauth: { authorizeUrl: 'https://auth.example.com/authorize', tokenUrl: 'https://auth.example.com/token' } } })).toMatchObject({ ok: true });
     expect(withTracker({ auth: { token: { header: 'authorization', scheme: 'basic' } } })).toMatchObject({ ok: false, code: 'invalid-service' });
@@ -1952,6 +2078,8 @@ describe('contributes.tracker', () => {
     expect(withTracker({ stateFilters: ['open', 'all', 'In Review'] })).toMatchObject({ ok: false, code: 'invalid-service' });
     expect(withTracker({ identifier: 'uuid' })).toMatchObject({ ok: false, code: 'invalid-service', message: expect.stringContaining('contributes.tracker.identifier') });
     expect(withTracker({ capabilities: { hostAccess: true } })).toMatchObject({ ok: false, code: 'invalid-service' });
+    expect(withTracker({ capabilities: { filters: { saved: 'yes' } } })).toMatchObject({ ok: false, code: 'invalid-service' });
+    expect(withTracker({ capabilities: { filters: { saved: true } } })).toMatchObject({ ok: true, manifest: { contributes: { tracker: { capabilities: { filters: { people: false, priority: false, saved: true } } } } } });
     expect(withTracker({ label: '' })).toMatchObject({ ok: false, code: 'invalid-service' });
     expect(withTracker({ extra: 1 })).toMatchObject({ ok: false, code: 'invalid-service' });
   });
@@ -2064,6 +2192,15 @@ describe('services that act on their own', () => {
       expect(parse({ panel: pageless, service: running, marks: hostile }), JSON.stringify(hostile)).toMatchObject({ ok: false, code: 'invalid-marks', message: 'contributes.marks is true.' });
     }
     expect(requestedGuestCapabilities({ service: { entry: 'service/main.js', runtime: 'host' } })).toEqual(['service']);
+  });
+
+  test('provider accounts need a service and ask for one capability without a provider list', () => {
+    const panel = { ...pageless, entry: 'panel/index.html' };
+    const accepted = parse({ panel, service, providerAccounts: true });
+    if (!accepted.ok) throw new Error(accepted.message);
+    expect(requestedGuestCapabilities(accepted.manifest.contributes)).toEqual(['service', 'providerAccounts']);
+    expect(parse({ panel, providerAccounts: true })).toMatchObject({ ok: false, code: 'invalid-provider-accounts' });
+    expect(parse({ panel, service, providerAccounts: { providers: ['openai'] } })).toMatchObject({ ok: false, code: 'invalid-provider-accounts' });
   });
 });
 

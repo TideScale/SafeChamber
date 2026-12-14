@@ -6,7 +6,7 @@ import { bringContextPanelBack, showContextPanelWindow } from '@/lib/contextWind
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
-const RailButton: React.FC<{ icon: IconName; label: string; pressed?: boolean; onClick: () => void }> = ({ icon, label, pressed, onClick }) => (
+const RailButton: React.FC<{ icon: IconName; label: string; pressed?: boolean; tooltipSide: 'left' | 'top'; onClick: () => void }> = ({ icon, label, pressed, tooltipSide, onClick }) => (
   <Tooltip delayDuration={150}>
     <TooltipTrigger asChild>
       <button
@@ -19,22 +19,27 @@ const RailButton: React.FC<{ icon: IconName; label: string; pressed?: boolean; o
           pressed ? 'oc-selected text-interactive-selection-foreground' : 'text-muted-foreground hover:text-foreground',
         )}
       >
-        <Icon name={icon} className="h-[17px] w-[17px]" />
+        <Icon name={icon} className="size-[1.0625rem]" />
       </button>
     </TooltipTrigger>
-    <TooltipContent side="left" sideOffset={8}>{label}</TooltipContent>
+    <TooltipContent side={tooltipSide} sideOffset={8}>{label}</TooltipContent>
   </Tooltip>
 );
 
-export const DetachedPanelRail: React.FC = () => {
+export const DetachedPanelRail: React.FC<{ horizontal: boolean }> = ({ horizontal }) => {
   const { t } = useI18n();
+  const tooltipSide = horizontal ? 'top' : 'left';
   return (
     <nav
       aria-label={t('contextRail.aria.rail')}
-      className="flex h-full w-11 flex-shrink-0 flex-col items-center justify-between bg-background pb-2 pt-2"
+      data-theme-part="icon-rail"
+      className={cn(
+        'flex flex-shrink-0 items-center justify-between',
+        horizontal ? 'h-11 w-full flex-row px-2' : 'h-full w-11 flex-col pb-2 pt-2',
+      )}
     >
-      <RailButton icon="external-link" label={t('contextPanel.window.show')} pressed onClick={showContextPanelWindow} />
-      <RailButton icon="picture-in-picture-2" label={t('contextPanel.window.returnHere')} onClick={bringContextPanelBack} />
+      <RailButton icon="external-link" label={t('contextPanel.window.show')} pressed tooltipSide={tooltipSide} onClick={showContextPanelWindow} />
+      <RailButton icon="picture-in-picture-2" label={t('contextPanel.window.returnHere')} tooltipSide={tooltipSide} onClick={bringContextPanelBack} />
     </nav>
   );
 };

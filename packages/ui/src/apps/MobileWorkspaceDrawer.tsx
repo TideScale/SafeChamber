@@ -1,6 +1,8 @@
 import React from 'react';
-import { ReceivedPagesList } from '@/components/chat/sharePages/received/ReceivedPagesList';
-import { hasReceivedPages, useReceivedPages } from '@/components/chat/sharePages/received/receivedPagesStore';
+import { SharedPagesList } from '@/components/chat/sharePages/SharedPagesList';
+import { useSharedPagesSurfaceShown } from '@/components/chat/sharePages/sharedPagesShown';
+import { countWaitingReceivedPages, useReceivedPagesStore } from '@/components/chat/sharePages/received/receivedPagesStore';
+import { WaitingReceivedPagesBadge } from '@/components/chat/sharePages/received/WaitingReceivedPagesBadge';
 import { createPortal } from 'react-dom';
 import { arrayMove } from '@dnd-kit/sortable';
 import { isIMECompositionEvent } from '@/lib/ime';
@@ -10,16 +12,21 @@ import { ProjectContextPanel } from '@/components/layout/RightSidebarTabs';
 import { knowledgePanelKey } from '@/hooks/useKnowledgeDraft';
 import { useProjectContextOwner } from '@/hooks/useProjectContextOwner';
 import { useFieldPanelOpen } from '@/lib/dictation/fieldDictation';
+import { openSession } from '@/lib/router/openSessionFromRoute';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { PauseClock } from '@/components/ui/pause-clock';
 import { SortableTabsStrip, type SortableTabsStripItem } from '@/components/ui/sortable-tabs-strip';
 import { TerminalView } from '@/components/views/TerminalView';
 import { useI18n } from '@/lib/i18n';
-import { orderMobileWorkspaceTabs, stripMobileWorkspaceTabs, withReceivedPagesTab, type MobileWorkspaceTab } from '@/lib/mobileWorkspaceTabs';
+import { orderMobileWorkspaceTabs, stripMobileWorkspaceTabs, withReceivedPagesTab, withWorkflowsTab, type MobileWorkspaceTab } from '@/lib/mobileWorkspaceTabs';
+import { MobileWorkflowsPanel } from '@/components/chat/workflows/MobileWorkflowsPanel';
+import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { useWorkflowsSurfaceShown } from '@/lib/workflows/panel';
 import { GuestIcon } from '@/components/layout/GuestRailIcon';
 import { usePhoneGuestPanelModes } from '@/hooks/useGuestSurfaces';
 import { useGuestBadgeStore } from '@/lib/guests/badge-store';
+import { guestPanelLabel, machineGuestOfMode } from '@/lib/guests/machine-store';
 import { guestPackageIconSrc, resolveGuestIconName } from '@/lib/guests/icon';
 import { useGuestsStore } from '@/lib/guests/store';
 import { guestHasSharedSurface, guestSurfaceDocking } from '@/lib/guests/surfaces';
@@ -37,9 +44,11 @@ import { MobileStatusPane } from './MobileStatusPane';
 import { useEdgeSwipe } from './useEdgeSwipe';
 import { isVimEditorEventTarget } from '@/lib/editorFocus';
 import { MOBILE_HEADER_BUTTON_CLASS, MOBILE_HEADER_CLASS } from '@/components/ui/mobileHeader';
+import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 
-const MobileBrowserSurface = React.lazy(() => import('./MobileBrowserSurface').then((module) => ({ default: module.MobileBrowserSurface })));
-const GuestPanelContent = React.lazy(() => import('@/components/layout/GuestPanelContent').then((module) => ({ default: module.GuestPanelContent })));
+
+const MobileBrowserSurface = lazyWithChunkRecovery(() => import('./MobileBrowserSurface').then((module) => ({ default: module.MobileBrowserSurface })));
+const GuestPanelContent = lazyWithChunkRecovery(() => import('@/components/layout/GuestPanelContent').then((module) => ({ default: module.GuestPanelContent })));
 
 const DRAWER_ROOT_ID = 'mobile-surface-root';
 const ENTER_DELAY_MS = 16;
@@ -58,7 +67,8 @@ export const MobileWorkspaceDrawer: React.FC<{
   onOpenPlan: (plan: { id: string; title: string; projectRef: ProjectRef }) => void;
   onOpenReceivedPage: (page: { receivedId: string; title: string }) => void;
   variant?: 'drawer' | 'panel';
-}> = ({ open, closing, onClose, tab, onTabChange, registerPreviewBackHandler, pendingChangesDiff, pendingChangesCommit, onOpenPlan, onOpenReceivedPage, variant = 'drawer' }) => {
+  covered?: boolean;
+}> = ({ open, closing, onClose, tab, onTabChange, registerPreviewBackHandler, pendingChangesDiff, pendingChangesCommit, onOpenPlan, onOpenReceivedPage, variant = 'drawer', covered = false }) => {
   const { t, direction } = useI18n();
   const knowledgeProject = useProjectContextOwner(useSessionUIStore((state) => state.currentSessionDirectory));
   useFieldPanelOpen(knowledgeProject ? knowledgePanelKey(knowledgeProject.path) : null, open && !closing);
@@ -74,7 +84,10 @@ export const MobileWorkspaceDrawer: React.FC<{
   const hiddenTabs = useUIStore((state) => state.mobileWorkspaceHiddenTabs);
   const setTabOrder = useUIStore((state) => state.setMobileWorkspaceTabOrder);
   const extensionTabs = usePhoneGuestPanelModes();
-  const receivedPagesShown = hasReceivedPages(useReceivedPages());
+  const receivedPagesShown = useSharedPagesSurfaceShown();
+  const waitingPagesCount = useReceivedPagesStore(countWaitingReceivedPages);
+  const directory = useEffectiveDirectory() ?? null;
+  const workflowsShown = useWorkflowsSurfaceShown(directory);
   const guests = useGuestsStore((state) => state.guests);
   const guestCatalogUnavailable = useGuestsStore(
     (state) => state.status === 'error' || (state.status === 'loading' && state.failure !== null),
@@ -154,6 +167,10 @@ export const MobileWorkspaceDrawer: React.FC<{
 
   if (variant === 'drawer' && !rootRef.current) return null;
 
+  const pagesLabel = t('contextPanel.mode.pages');
+  const pagesBadgeDescription = waitingPagesCount > 0
+    ? t('chat.sharedPage.list.waitingCount', { count: waitingPagesCount })
+    : null;
   const tabDefinitions = {
     status: { id: 'status', label: t('chat.workStatus.ariaLabel'), icon: <Icon name="list-indefinite" className="h-3.5 w-3.5" /> },
     changes: { id: 'changes', label: t('mobile.menu.git'), icon: <Icon name="git-branch" className="h-3.5 w-3.5" /> },
@@ -161,12 +178,29 @@ export const MobileWorkspaceDrawer: React.FC<{
     terminal: { id: 'terminal', label: t('mobile.menu.terminal'), icon: <Icon name="terminal" className="h-3.5 w-3.5" /> },
     preview: { id: 'preview', label: t('contextPanel.mode.browser'), icon: <Icon name="global" className="h-3.5 w-3.5" /> },
     notes: { id: 'notes', label: t('contextRail.surface.notes'), icon: <Icon name="sticky-note" className="h-3.5 w-3.5" /> },
-    pages: { id: 'pages', label: t('contextPanel.mode.pages'), icon: <Icon name="pages" className="h-3.5 w-3.5" /> },
+    pages: {
+      id: 'pages',
+      label: pagesLabel,
+      title: pagesBadgeDescription ? `${pagesLabel} · ${pagesBadgeDescription}` : pagesLabel,
+      icon: (
+        <span className="relative flex">
+          <Icon name="pages" className="h-3.5 w-3.5" />
+          {pagesBadgeDescription ? (
+            <>
+              <WaitingReceivedPagesBadge count={waitingPagesCount} className="-end-1.5 -top-1.5" />
+              <span className="sr-only">{pagesBadgeDescription}</span>
+            </>
+          ) : null}
+        </span>
+      ),
+    },
+    workflows: { id: 'workflows', label: t('contextPanel.mode.workflows'), icon: <Icon name="flow-chart" className="h-3.5 w-3.5" /> },
   } satisfies Record<Exclude<MobileWorkspaceTab, PluginContextPanelMode>, SortableTabsStripItem>;
   const extensionTabItem = (mode: PluginContextPanelMode): SortableTabsStripItem => {
     const guestId = pluginIdFromMode(mode);
-    const guest = guests.find((entry) => entry.id === guestId);
-    const label = guest?.name ?? guestId;
+    const machineGuest = machineGuestOfMode(mode);
+    const guest = machineGuest ?? guests.find((entry) => entry.id === guestId);
+    const label = guestPanelLabel(mode) ?? guestId;
     const count = guestBadges[guestId] ?? 0;
     return {
       id: mode,
@@ -178,7 +212,7 @@ export const MobileWorkspaceDrawer: React.FC<{
         <span className="relative flex">
           <GuestIcon
             icon={resolveGuestIconName(guest?.icon ?? '')}
-            iconSrc={guest ? guestPackageIconSrc(guest.id, guest.icon, getRuntimeUrlResolver().authenticatedAsset) : undefined}
+            iconSrc={machineGuest ? machineGuest.iconSrc : guest ? guestPackageIconSrc(guest.id, guest.icon, getRuntimeUrlResolver().authenticatedAsset) : undefined}
             className="h-3.5 w-3.5"
           />
           {count > 0 ? (
@@ -194,7 +228,8 @@ export const MobileWorkspaceDrawer: React.FC<{
     };
   };
   const orderedTabs = stripMobileWorkspaceTabs(tabOrder, hiddenTabs, tab, extensionTabs);
-  const stripTabs = receivedPagesShown || tab === 'pages' ? withReceivedPagesTab(orderedTabs) : orderedTabs;
+  const withPages = receivedPagesShown || tab === 'pages' ? withReceivedPagesTab(orderedTabs) : orderedTabs;
+  const stripTabs = workflowsShown || tab === 'workflows' ? withWorkflowsTab(withPages) : withPages;
   const tabItems = stripTabs.map((id) => (isPluginContextPanelMode(id) ? extensionTabItem(id) : tabDefinitions[id]));
   const soleTab = tabItems.length === 1 ? tabItems[0] : null;
   const reorderTabs = (activeId: string, overId: string) => {
@@ -323,13 +358,23 @@ export const MobileWorkspaceDrawer: React.FC<{
         {visitedTabs.has('pages') ? (
           <div className={cn('h-full overflow-y-auto', tab !== 'pages' && 'hidden')}>
             <ErrorBoundary>
-              <ReceivedPagesList onOpen={(page, title) => onOpenReceivedPage({ receivedId: page.receivedId, title })} />
+              <SharedPagesList
+                onOpenReceived={(page, title) => onOpenReceivedPage({ receivedId: page.receivedId, title })}
+                onOpenSession={(sessionId) => { onClose(); void openSession(sessionId); }}
+              />
+            </ErrorBoundary>
+          </div>
+        ) : null}
+        {(variant === 'panel' ? open : visible) && !covered && tab === 'workflows' ? (
+          <div className="h-full">
+            <ErrorBoundary>
+              <MobileWorkflowsPanel directory={directory} onLeave={onClose} />
             </ErrorBoundary>
           </div>
         ) : null}
         {extensionTabs.map((mode) => {
           if (!visitedTabs.has(mode)) return null;
-          const guest = guests.find((entry) => entry.id === pluginIdFromMode(mode));
+          const guest = machineGuestOfMode(mode) ?? guests.find((entry) => entry.id === pluginIdFromMode(mode));
           if (!guest) return null;
           return (
             <div key={mode} className={cn('h-full', tab !== mode && 'hidden')}>
@@ -340,6 +385,7 @@ export const MobileWorkspaceDrawer: React.FC<{
                     sharedSurface={guestHasSharedSurface(guest)}
                     docking={guestSurfaceDocking(guest)}
                     surfaceMounted={open && tab === mode}
+                    machinePageShown={(variant === 'panel' ? open : visible) && !covered && tab === mode}
                   />
                 </React.Suspense>
               </ErrorBoundary>

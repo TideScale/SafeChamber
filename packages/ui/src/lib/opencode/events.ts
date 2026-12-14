@@ -23,6 +23,8 @@ import {
 import { projectInboxMessage, sessionParentID, structuredErrorText, toolAttachments, toolOutputText } from "./projection"
 import { runningShellFromWire, type RunningShell, type ShellEnd } from "./background-shell"
 import { imageJobUpdate, type ImageJobUpdate } from "./background-image"
+import type { CatalogKind } from "./catalog-kind"
+export type { CatalogKind } from "./catalog-kind"
 
 
 export type SessionPatch = {
@@ -58,18 +60,6 @@ export type ToolTransition =
   | { kind: "progress"; metadata: Metadata }
   | { kind: "success"; output: string; attachments?: FilePart[]; metadata?: Metadata; executed: boolean; end: number }
   | { kind: "failed"; error: string; errorType?: string; output?: string; metadata?: Metadata; executed: boolean; end: number }
-
-export type CatalogKind =
-  | "config"
-  | "agent"
-  | "command"
-  | "skill"
-  | "plugin"
-  | "provider"
-  | "model"
-  | "credential"
-  | "project"
-  | "websearch"
 
 export type SessionTurnStart = { at: number; source: "host" | "live" }
 
@@ -119,13 +109,11 @@ export type SyncEvent =
   | { type: "catalog.updated"; properties: { kind: CatalogKind } }
   | { type: "location.shutdown"; properties: Record<never, never> }
   | { type: "openchamber.notification"; properties: OpenchamberNotification }
-  | { type: "openchamber.permission-auto-accept"; properties: { sessions: Record<string, boolean>; modes?: Record<string, "ask" | "safety" | "auto">; revision?: number; spaceId?: string } }
-  | { type: "openchamber.permission-left-for-user"; properties: { permissionId: string; sessionId: string; directory: string | null; spaceId?: string } }
   | { type: "openchamber.page-waiting"; properties: { sessionID: string; directory: string | null; page: { id: string; title: string } } }
   | { type: "openchamber.page-settled"; properties: { sessionID: string; pageID: string } }
   | { type: "openchamber.session-assist"; properties: { sessionID: string; directory: string | null; pending: boolean } }
   | { type: "openchamber.workflow-run"; properties: { run: WorkflowRun } }
-  | { type: "openchamber.workflow-run-removed"; properties: { runId: string; parentSessionId: string } }
+  | { type: "openchamber.workflow-run-removed"; properties: { runId: string; parentSessionId: string | null } }
 
 export type { OpenchamberNotification }
 
@@ -391,7 +379,7 @@ export function translateWireEvent(event: OpenCodeEvent): SyncEvent[] {
               id: event.data.assistantMessageID,
               sessionID: event.data.sessionID,
               role: "assistant",
-              time: { created: event.created },
+              time: { created: event.data.started },
               agent: event.data.agent,
               providerID: event.data.model.providerID,
               modelID: event.data.model.id,
@@ -724,8 +712,9 @@ export function translateWireEvent(event: OpenCodeEvent): SyncEvent[] {
     case "websearch.updated":
       return [{ type: "catalog.updated", properties: { kind: "websearch" } }]
 
-    // external: https://github.com/anomalyco/opencode/tree/v2.3.0/packages/core/src Integration changes also publish provider.updated and model.updated; handling both doubles catalog reads.
     case "integration.updated":
+      // external: https://github.com/anomalyco/opencode/tree/v2.4.3/packages/core/src A status-only connection change publishes integration.updated alone.
+      return [{ type: "catalog.updated", properties: { kind: "integration" } }]
     case "session.inbox.delivery.changed":
     case "installation.updated":
     case "models-dev.refreshed":
@@ -773,7 +762,7 @@ export function translateWireEvent(event: OpenCodeEvent): SyncEvent[] {
       return []
 
     default: {
-      const remaining: `rpc.${string}` | `experimental.space.${string}` | "experimental.push.updated" = event.type
+      const remaining: `rpc.${string}` | `experimental.space.${string}` | "experimental.push.updated" | "env_secret.updated" | "session.tool.durable" = event.type
       void remaining
       return []
     }

@@ -35,6 +35,7 @@ const registerDeferredFlusher = (flush: () => void) => {
     try {
         window.addEventListener('pagehide', flushAll, { capture: true });
         window.addEventListener('beforeunload', flushAll, { capture: true });
+        window.addEventListener('openchamber:flush-persisted-state', () => queueMicrotask(flushAll));
         if (typeof document !== 'undefined') {
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'hidden') flushAll();
@@ -50,10 +51,14 @@ export const flushDeferredStorage = (): void => {
     for (const flush of deferredFlushers) flush();
 };
 
+export type DeferredPersistStorage<S> = PersistStorage<S> & {
+    hasPendingWrite: (name: string) => boolean;
+};
+
 const createDeferredJSONStorage = <S>(
     getStorage: () => StateStorage,
     options?: JsonStorageOptions<S>,
-): PersistStorage<S> | undefined => {
+): DeferredPersistStorage<S> | undefined => {
     let storage: StateStorage;
     try {
         storage = getStorage();
@@ -137,6 +142,7 @@ const createDeferredJSONStorage = <S>(
             pendingDeletes.add(name);
             scheduleFlush();
         },
+        hasPendingWrite: (name) => pendingWrites.has(name),
     };
 };
 

@@ -1,8 +1,8 @@
 
 import { create } from "zustand"
 import type { AttachIssueRequest } from '@openchamber/sdk'
-import type { ContextPartMetadata } from '@/lib/messages/contextParts'
 import type { AttachedFile } from "@/stores/types/sessionTypes"
+import type { SyntheticContextPart } from "./synthetic-context-part"
 import type { InlineCommentDraftTarget } from "@/stores/useInlineCommentDraftStore"
 import {
   fileReferenceNoteText,
@@ -14,7 +14,8 @@ import {
   withRestoredPathNoteMarker,
 } from "./attachment-files"
 import { getChatDraftIdentityKey, subscribeChatDraftDeletion, type ChatDraftIdentity } from "@/lib/chatDraftPersistence"
-import { pathForDroppedFile } from "@/lib/desktop"
+import { isElectronShell, pathForDroppedFile } from "@/lib/desktop"
+import { discardWindowAttachmentDraft, readWindowAttachmentDraft, saveWindowAttachmentDrafts, type WindowAttachmentEdit } from "./windowAttachmentDrafts"
 import { assignFileAttachmentFilenames, attachmentBasename } from "@/lib/attachmentIdentity"
 import { formatFileSize } from "@/lib/fileSize"
 import { formatMessage, useI18nStore } from "@/lib/i18n/store"
@@ -251,12 +252,7 @@ const isSameVSCodeActiveEditorFile = (a: VSCodeActiveEditorFile | null, b: VSCod
     && a.selection?.text === b.selection?.text
 }
 
-export type SyntheticContextPart = {
-  text: string
-  attachments?: AttachedFile[]
-  synthetic?: boolean
-  metadata?: ContextPartMetadata
-}
+export type { SyntheticContextPart }
 
 type PendingBtwComposerRequest = {
   parentSessionId: string
@@ -295,7 +291,7 @@ export type InputState = {
   pendingComposerRestore: {
     target: ChatDraftIdentity
     text: string
-    files: Array<{ url: string; mimeType: string; filename: string }>
+    files: Array<RestoredAttachment>
   } | null
   consumePendingComposerRestore: (target: ChatDraftIdentity | null) => InputState["pendingComposerRestore"]
   pendingInputText: string | null
@@ -337,7 +333,7 @@ export type InputState = {
   requestBtwComposer: (request: PendingBtwComposerRequest) => void
   consumePendingBtwComposerRequest: (parentSessionId: string | null) => PendingBtwComposerRequest | null
   setPendingSyntheticParts: (parts: SyntheticContextPart[] | null, target?: string | null) => void
-  consumePendingSyntheticParts: (target?: string | null) => SyntheticContextPart[] | null
+  consumePendingSyntheticParts: (target?: string | null, only?: readonly SyntheticContextPart[]) => SyntheticContextPart[] | null
   getPendingSyntheticParts: (target?: string | null) => SyntheticContextPart[] | null
   addAttachedFile: (
     file: File,
@@ -353,8 +349,10 @@ export type InputState = {
   addVSCodeFileAttachment: (path: string, name: string, fileSize: number | null) => void
   addVSCodeSelectionAttachment: (path: string, file: File) => Promise<void>
   setActiveEditorFile: (file: VSCodeActiveEditorFile | null) => void
-  addRestoredAttachment: (file: { url: string; mimeType: string; filename: string }, target?: ChatDraftIdentity | null) => void
+  addRestoredAttachment: (file: RestoredAttachment, target?: ChatDraftIdentity | null) => void
 }
+
+type RestoredAttachment = { url: string; mimeType: string; filename: string; draftAttachmentId?: string }
 
 export const useInputStore = create<InputState>()((set, get) => ({
   pendingComposerRestore: null,
@@ -410,6 +408,21 @@ export const useInputStore = create<InputState>()((set, get) => ({
     if (key) drafts.delete(key)
     attachmentReadGeneration += 1
     set({ attachmentDraftKey: key, attachmentDrafts: drafts, attachedFiles: files })
+    if (key && target && isElectronShell() && !restoredWindowDrafts.has(key) && !pendingWindowAttachmentReads.has(key)) {
+      const restore = readWindowAttachmentDraft(key).then((stored) => {
+        if (restoredWindowDrafts.has(key)) return
+        restoredWindowDrafts.add(key)
+        hydratingWindowAttachments = true
+        try {
+          const current = get()
+          const names = new Set(current.getAttachedFiles(target).map((file) => file.filename.toLowerCase()))
+          current.restoreAttachedFiles(stored.filter((file) => !names.has(file.filename.toLowerCase())), target)
+        }
+        finally { hydratingWindowAttachments = false }
+      }).catch(() => undefined)
+      pendingWindowAttachmentReads.set(key, restore)
+      void restore.finally(() => pendingWindowAttachmentReads.delete(key))
+    }
   },
   restoreAttachedFiles: (files, target) => {
     const state = get()
@@ -520,10 +533,11 @@ export const useInputStore = create<InputState>()((set, get) => ({
     set({ pinnedSyntheticParts: pinned })
   },
 
-  consumePendingSyntheticParts: (target = null) => {
+  consumePendingSyntheticParts: (target = null, only) => {
     const parts = get().getPendingSyntheticParts(target)
-    if (parts !== null) get().setPendingSyntheticParts(null, target)
-    return parts
+    const left = only ? parts?.filter((part) => !only.includes(part)) ?? [] : []
+    if (parts !== null) get().setPendingSyntheticParts(left.length > 0 ? left : null, target)
+    return only ? parts?.filter((part) => only.includes(part)) ?? null : parts
   },
 
   getPendingSyntheticParts: (target = null) => (
@@ -579,9 +593,9 @@ export const useInputStore = create<InputState>()((set, get) => ({
       }
       if (isStale()) return false
       if (!attachedFiles) {
-        if (referencePath) return attachReference(referencePath)
+        if (referencePath && !/^(audio|video)\//i.test(file.type)) return attachReference(referencePath)
         if (INTAKE_REDACTED_FILENAME.test(file.name) || isDocumentAttachmentFilename(file.name)) return false
-        attachedFiles = [await prepareBinaryAttachment(file)]
+        attachedFiles = [referencePath ? { ...await prepareBinaryAttachment(file), agentPath: referencePath } : await prepareBinaryAttachment(file)]
         if (isStale()) return false
       }
 
@@ -631,7 +645,14 @@ export const useInputStore = create<InputState>()((set, get) => ({
     set({ attachedFiles: files })
   },
 
-  clearAttachedFiles: (target) => get().setAttachedFiles([], target),
+  clearAttachedFiles: (target) => {
+    const key = target === undefined ? get().attachmentDraftKey : target ? getChatDraftIdentityKey(target) : null
+    if (key && isElectronShell()) {
+      restoredWindowDrafts.add(key)
+      windowAttachmentEdits.set(key, { clear: true, files: new Map() })
+    }
+    get().setAttachedFiles([], target)
+  },
 
   addVSCodeFileAttachment: (path: string, name: string, fileSize: number | null) => {
     if (fileSize !== null && fileSize > MAX_ATTACHMENT_BYTES) {
@@ -705,26 +726,62 @@ export const useInputStore = create<InputState>()((set, get) => ({
     set({ activeEditorFile: file })
   },
 
-  addRestoredAttachment: ({ url, mimeType, filename }, target) => {
-    const id = `restored-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const basename = attachmentBasename(filename)
-    const dataUrl = withRestoredPathNoteMarker(url)
-    const attached: AttachedFile = {
-      id,
-      file: new File([], basename, { type: mimeType }),
-      dataUrl,
-      mimeType,
-      filename: basename,
-      agentPath: basename !== filename ? filename : undefined,
-      size: getDataUrlByteSize(url),
-      source: "local",
-      serverPath: url,
-    }
-    set((state) => appendAttachedFiles(state, [attached], target))
+  addRestoredAttachment: (file, target) => {
+    set((state) => appendAttachedFiles(state, [restoredAttachedFile(file)], target))
   },
 }))
 
+export function restoredAttachedFile({ url, mimeType, filename, draftAttachmentId }: RestoredAttachment): AttachedFile {
+  const basename = attachmentBasename(filename)
+  return {
+    id: `restored-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    file: new File([], basename, { type: mimeType }),
+    dataUrl: withRestoredPathNoteMarker(url),
+    mimeType,
+    filename: basename,
+    agentPath: basename !== filename ? filename : undefined,
+    size: getDataUrlByteSize(url),
+    source: "local",
+    serverPath: url,
+    draftAttachmentId,
+  }
+}
+
 const NO_ATTACHMENTS: AttachedFile[] = []
+const restoredWindowDrafts = new Set<string>()
+const pendingWindowAttachmentReads = new Map<string, Promise<void>>()
+const windowAttachmentEdits = new Map<string, WindowAttachmentEdit>()
+let hydratingWindowAttachments = false
+
+const recordAttachmentChanges = (key: string, before: AttachedFile[], after: AttachedFile[]) => {
+  if (before === after) return
+  const oldFiles = new Map(before.map((file) => [file.id, file]))
+  const changes = new Map(windowAttachmentEdits.get(key)?.files)
+  for (const file of after) {
+    if (oldFiles.get(file.id) !== file) changes.set(file.id, file)
+    oldFiles.delete(file.id)
+  }
+  for (const id of oldFiles.keys()) changes.set(id, null)
+  if (changes.size) windowAttachmentEdits.set(key, { clear: windowAttachmentEdits.get(key)?.clear ?? false, files: changes })
+}
+
+if ("window" in globalThis) {
+  useInputStore.subscribe((state, previous) => {
+    if (!isElectronShell() || hydratingWindowAttachments || state.attachmentDraftKey !== previous.attachmentDraftKey) return
+    if (state.attachmentDraftKey) recordAttachmentChanges(state.attachmentDraftKey, previous.attachedFiles, state.attachedFiles)
+    if (state.attachmentDrafts === previous.attachmentDrafts) return
+    for (const key of new Set([...state.attachmentDrafts.keys(), ...previous.attachmentDrafts.keys()])) {
+      recordAttachmentChanges(key, previous.attachmentDrafts.get(key) ?? NO_ATTACHMENTS, state.attachmentDrafts.get(key) ?? NO_ATTACHMENTS)
+    }
+  })
+  window.addEventListener("openchamber:flush-persisted-state", (event) => {
+    if (!isElectronShell() || !(event instanceof CustomEvent) || !(event.detail?.waitUntil instanceof Function)) return
+    const edits = new Map(windowAttachmentEdits)
+    event.detail.waitUntil(saveWindowAttachmentDrafts(edits).then(() => {
+      for (const [key, edit] of edits) if (windowAttachmentEdits.get(key) === edit) windowAttachmentEdits.delete(key)
+    }))
+  })
+}
 
 export const useDraftAttachedFiles = (target: ChatDraftIdentity | null | undefined): AttachedFile[] => {
   const key = target === undefined ? undefined : target ? getChatDraftIdentityKey(target) : null
@@ -735,5 +792,6 @@ export const useDraftAttachedFiles = (target: ChatDraftIdentity | null | undefin
 }
 
 subscribeChatDraftDeletion((identity) => {
-  useInputStore.getState().setAttachedFiles([], identity)
+  useInputStore.getState().clearAttachedFiles(identity)
+  void discardWindowAttachmentDraft(getChatDraftIdentityKey(identity)).catch(() => undefined)
 })

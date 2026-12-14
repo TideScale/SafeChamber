@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import os from 'node:os';
 import path from 'node:path';
@@ -74,6 +74,20 @@ const createPersistedScheduleService = async (schedule) => {
 };
 
 describe('persisted schedule.update patches', () => {
+  it('turns permission auto-accept on and off through schedule.update and refuses a non-boolean', async () => {
+    const fixture = await createPersistedScheduleService({ kind: 'daily', times: ['09:00'] });
+    try {
+      await fixture.update({ permissionAutoAccept: true });
+      expect((await fixture.read()).scheduledTasks[0].execution.permissionAutoAccept).toBe(true);
+      await fixture.update({ prompt: 'Still on' });
+      expect((await fixture.read()).scheduledTasks[0].execution.permissionAutoAccept).toBe(true);
+      await fixture.update({ permissionAutoAccept: false });
+      expect((await fixture.read()).scheduledTasks[0].execution).not.toHaveProperty('permissionAutoAccept');
+      await expect(fixture.update({ permissionAutoAccept: 'yes' })).rejects.toMatchObject({ statusCode: 400, message: 'permissionAutoAccept must be a boolean' });
+      await expect(fixture.update({ permissionAutoAccept: true, targetSessionId: 'ses_existing' })).rejects.toMatchObject({ statusCode: 400 });
+    } finally { await fixture.cleanup(); }
+  });
+
   it.each([
     [{ kind: 'once', date: '2099-05-06', time: '09:00' }, { kind: 'once', date: '2099-05-06', time: '13:45', timezone: 'Pacific/Auckland' }],
     [{ kind: 'weekly', weekdays: [1, 4], times: ['09:00'] }, { kind: 'weekly', weekdays: [1, 4], times: ['13:45'], timezone: 'Pacific/Auckland' }],
@@ -401,6 +415,7 @@ describe('OpenChamber control service', () => {
       daily: ' 09:00 ',
       goal: true,
       goalTokenBudget: 5000,
+      permissionAutoAccept: true,
     })).resolves.toEqual({ task: { id: 'task-1' }, created: true });
     expect(scheduledTaskService.resolveProjectID).toHaveBeenCalledWith({ projectId: undefined, directory: '/repo' });
     expect(scheduledTaskService.upsert).toHaveBeenCalledWith('project-1', expect.objectContaining({
@@ -408,6 +423,22 @@ describe('OpenChamber control service', () => {
       schedule: { kind: 'daily', times: ['09:00'] },
       execution: expect.objectContaining({ providerID: 'provider', modelID: 'model', goalEnabled: true, goalTokenBudget: 5000 }),
     }));
+    const upsertedTask = scheduledTaskService.upsert.mock.calls[0][1];
+    expect(upsertedTask.execution.permissionAutoAccept).toBe(true);
+  });
+
+  it('omits permissionAutoAccept when the schedule input does not set it', async () => {
+    const { service, scheduledTaskService } = createService();
+    scheduledTaskService.upsert.mockResolvedValue({ task: { id: 'task-2' }, created: true });
+    await expect(service.execute('schedule.create', {
+      directory: '/repo',
+      name: 'Plain',
+      prompt: 'Run checks',
+      model: 'provider/model',
+      daily: '09:00',
+    })).resolves.toEqual({ task: { id: 'task-2' }, created: true });
+    const upsertedTask = scheduledTaskService.upsert.mock.calls[0][1];
+    expect('permissionAutoAccept' in upsertedTask.execution).toBe(false);
   });
 
   it('creates an isolated task and refuses isolation with an existing session', async () => {
@@ -601,12 +632,13 @@ describe('OpenChamber control service', () => {
     await service.execute('session.create', { title: 'Side task', prompt: 'Go' }, '/repo', { contextSessionId: 'ses_caller' });
     expect(sessionService.create).toHaveBeenCalledWith({ directory: '/repo', title: 'Side task', prompt: 'Go', promptedBySessionId: 'ses_caller' });
 
+    sessionService.send.mockResolvedValue({ sessionId: 'ses_other', directory: '/repo', promptDispatched: true });
     await service.execute('session.send', { sessionId: 'ses_other', directory: '/repo', prompt: 'Go' }, '/repo', { contextSessionId: 'ses_caller' });
-    expect(sessionService.send).toHaveBeenLastCalledWith('ses_other', { directory: '/repo', prompt: 'Go', promptedBySessionId: 'ses_caller' });
+    expect(sessionService.send).toHaveBeenLastCalledWith('ses_other', { directory: '/repo', prompt: 'Go', promptedBySessionId: 'ses_caller' }, 'ses_caller');
 
     // A session prompting itself has nothing to link back to.
     await service.execute('session.send', { sessionId: 'ses_caller', directory: '/repo', prompt: 'Go' }, '/repo', { contextSessionId: 'ses_caller' });
-    expect(sessionService.send).toHaveBeenLastCalledWith('ses_caller', { directory: '/repo', prompt: 'Go' });
+    expect(sessionService.send).toHaveBeenLastCalledWith('ses_caller', { directory: '/repo', prompt: 'Go' }, 'ses_caller');
   });
 
   it('names the calling session\'s task, and says so when the server cannot', async () => {
@@ -951,6 +983,15 @@ describe('OpenChamber control service', () => {
         .rejects.toMatchObject({ statusCode: 404, message: 'Session not found: abc' });
     });
 
+    it('confirms deletion to a hub even when the deleted session no longer supplies a directory', async () => {
+      const { service, client } = createService();
+      client.session.get.mockRejectedValue(tagged('SessionNotFoundError', 'gone'));
+      client.session.list.mockResolvedValue({ data: [] });
+      await expect(service.execute('session.status', { sessionId: 'ses_deleted' }, undefined, {
+        hubCaller: { hub: 'hub-id', hubLabel: 'Laptop' },
+      })).rejects.toMatchObject({ statusCode: 404, code: 'session_not_found' });
+    });
+
     it.each(reads)('%s %j keeps a failed lookup apart from not found', async (action, extra) => {
       const { service, client } = createService();
       client.session.get.mockRejectedValue(new Error('connection refused'));
@@ -978,20 +1019,6 @@ describe('OpenChamber control service', () => {
       expect(listed.sessions.map((session) => session.status.type)).toEqual(['waiting', 'busy', 'idle']);
     });
 
-    it('does not count a permission the server answers by itself', async () => {
-      const readPendingRequests = () => ({ ses_1: { permissions: [{ id: 'per_1', directory: '/repo' }], forms: [], pages: [] } });
-      const isPermissionAutoAnswered = vi.fn(async () => true);
-      const { service, client } = createService({ readPendingRequests, isPermissionAutoAnswered });
-      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
-      await expect(service.execute('session.status', { sessionId: 'ses_1', directory: '/repo' }))
-        .resolves.toMatchObject({ sessionStatus: { type: 'busy' } });
-      expect(isPermissionAutoAnswered).toHaveBeenCalledWith('ses_1', '/repo', 'per_1');
-
-      isPermissionAutoAnswered.mockResolvedValue(false);
-      await expect(service.execute('session.status', { sessionId: 'ses_1', directory: '/repo' }))
-        .resolves.toMatchObject({ sessionStatus: { type: 'waiting' } });
-    });
-
     it('reads idle when a request outlived its stopped turn', async () => {
       const { service } = createService({ readPendingRequests: pendingFor('ses_1') });
       await expect(service.execute('session.status', { sessionId: 'ses_1', directory: '/repo' }))
@@ -1008,6 +1035,148 @@ describe('OpenChamber control service', () => {
       await expect(service.execute('session.create', { directory: '/repo', prompt: 'x', wait: true }))
         .resolves.toMatchObject({ sessionStatus: { type: 'waiting' } });
       expect(sleep).not.toHaveBeenCalled();
+    });
+
+    const asking = () => ({ ses_1: {
+      pages: [{ id: 'call_1', sessionID: 'ses_1', title: 'How should I resolve the conflict?' }],
+      forms: [{ id: 'frm_1', sessionID: 'ses_1', title: 'Questions', fields: [
+        { key: 'q0', type: 'string', title: 'Rebase', description: 'Rebase onto main, or merge main in?' },
+        { key: 'q1', type: 'string', title: 'Reviewer' },
+        { key: 'token', type: 'string', title: 'Token', hidden: true },
+      ] }],
+      permissions: [
+        { id: 'per_1', sessionID: 'ses_1', directory: '/repo', action: 'shell', resources: ['git push --force-with-lease'] },
+        { id: 'per_2', sessionID: 'ses_1', directory: '/repo', action: 'read', resources: ['/repo/README.md'] },
+      ],
+    } });
+    const asked = {
+      page: { kind: 'page', title: 'How should I resolve the conflict?' },
+      form: { kind: 'form', title: 'Questions', questions: ['Rebase onto main, or merge main in?', 'Reviewer'] },
+      permission: { kind: 'permission', action: 'shell', resources: ['git push --force-with-lease'] },
+      read: { kind: 'permission', action: 'read', resources: ['/repo/README.md'] },
+    };
+
+    it('says what a waiting session waits on', async () => {
+      const { service, client } = createService({ readPendingRequests: asking });
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      client.session.list.mockResolvedValue({ data: [{ id: 'ses_1', time: {} }] });
+      const waiting = { type: 'waiting', waitingOn: [asked.page, asked.form, asked.permission, asked.read] };
+
+      await expect(service.execute('session.status', { sessionId: 'ses_1', directory: '/repo' }))
+        .resolves.toEqual({ sessionId: 'ses_1', directory: '/repo', sessionStatus: waiting });
+      await expect(service.execute('session.messages', { sessionId: 'ses_1', directory: '/repo' }))
+        .resolves.toMatchObject({ sessionStatus: waiting });
+      const listed = await service.execute('session.list', { directory: '/repo', withStatus: true });
+      expect(listed.sessions[0].status).toEqual(waiting);
+    });
+
+    it('tells a sender what its prompt waits behind', async () => {
+      const { service, client, sessionService } = createService({ readPendingRequests: asking });
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      const sent = (dispatch, options) => {
+        sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false, ...dispatch });
+        return service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', options);
+      };
+      const agent = { contextSessionId: 'ses_caller' };
+
+      const fromAgent = await sent({}, agent);
+      expect(fromAgent).toMatchObject({ promptDispatched: true, waitingOn: [asked.page, asked.form, asked.permission, asked.read] });
+      expect(fromAgent.note).toContain('waitingOn');
+      // Any other prompt ends a page's wait, and so does an agent's slash command, which OpenCode takes as the user's.
+      expect((await sent({})).waitingOn).toEqual([asked.form, asked.permission, asked.read]);
+      expect((await sent({ dispatchedAsCommand: true }, agent)).waitingOn).toEqual([asked.form, asked.permission, asked.read]);
+      expect(await sent({ promptDispatched: false, promptError: 'no queued message' }, agent)).not.toHaveProperty('waitingOn');
+    });
+
+    it('lists a request that opened while the prompt went out, without saying the agent read it', async () => {
+      let pending = {};
+      const { service, client, sessionService } = createService({ readPendingRequests: () => pending });
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      sessionService.send.mockImplementation(async () => {
+        pending = { ses_1: { pages: [], permissions: [], forms: asking().ses_1.forms } };
+        return { sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false };
+      });
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(result).toMatchObject({ promptDispatched: true, waitingOn: [asked.form] });
+      expect(result.note).toContain('may not read it');
+      expect(result.note).not.toMatch(/delivered|has read/);
+    });
+
+    it('leaves out a request the user answered while the prompt went out', async () => {
+      let pending = asking();
+      const { service, client, sessionService } = createService({ readPendingRequests: () => pending });
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      sessionService.send.mockImplementation(async () => {
+        pending = { ses_1: { ...asking().ses_1, forms: [] } };
+        return { sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false };
+      });
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(result.waitingOn).toEqual([asked.page, asked.permission, asked.read]);
+    });
+
+    it('leaves out a request a later turn opened in a session that was idle', async () => {
+      let pending = {};
+      const { service, sessionService } = createService({ readPendingRequests: () => pending });
+      sessionService.send.mockImplementation(async () => {
+        pending = asking();
+        return { sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false };
+      });
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(result).not.toHaveProperty('waitingOn');
+      expect(result).not.toHaveProperty('note');
+    });
+
+    it('sends once and says the waiting state is unknown when the status read fails', async () => {
+      const { service, client, sessionService } = createService({ readPendingRequests: asking });
+      client.session.active.mockRejectedValue(new Error('connection refused'));
+      sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(sessionService.send).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ promptDispatched: true, waitingOnUnknown: true });
+      expect(result).not.toHaveProperty('waitingOn');
+      expect(result.note).toContain('could not be read');
+      warn.mockRestore();
+    });
+
+    it('says the waiting state is unknown when the status read fails and this server knows of no request', async () => {
+      const { service, client, sessionService } = createService({ readPendingRequests: () => ({}) });
+      client.session.active.mockRejectedValue(new Error('connection refused'));
+      sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true, dispatchedAsCommand: false });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const result = await service.execute('session.send', { sessionId: 'ses_1', directory: '/repo', prompt: 'Rebase it' }, '/repo', { contextSessionId: 'ses_caller' });
+      expect(sessionService.send).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ promptDispatched: true, waitingOnUnknown: true });
+      expect(result).not.toHaveProperty('waitingOn');
+      expect(result.note).toContain('could not be read');
+      warn.mockRestore();
+    });
+
+    it('says nothing about a prompt that no request holds', async () => {
+      const { service, client, sessionService } = createService({ readPendingRequests: pendingFor('ses_1') });
+      sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true });
+      sessionService.fork.mockResolvedValue({ sessionId: 'ses_fork', directory: '/repo', promptDispatched: true });
+      const input = { sessionId: 'ses_1', directory: '/repo', prompt: 'Go' };
+      const agent = { contextSessionId: 'ses_caller' };
+
+      // A request left from a stopped turn holds nothing: the prompt starts a new one.
+      const toIdle = await service.execute('session.send', input, '/repo', agent);
+      expect(toIdle).not.toHaveProperty('waitingOn');
+      expect(toIdle).not.toHaveProperty('note');
+      client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      // A fork's prompt goes to a new session.
+      expect(await service.execute('session.fork', input, '/repo', agent)).not.toHaveProperty('waitingOn');
+      const nobodyAsks = createService();
+      nobodyAsks.sessionService.send.mockResolvedValue({ sessionId: 'ses_1', directory: '/repo', promptDispatched: true });
+      nobodyAsks.client.session.active.mockResolvedValue({ ses_1: { type: 'running' } });
+      const unheld = await nobodyAsks.service.execute('session.send', input, '/repo', agent);
+      expect(unheld).not.toHaveProperty('waitingOn');
+      expect(unheld).not.toHaveProperty('note');
     });
   });
 
@@ -1070,6 +1239,21 @@ describe('OpenChamber control service', () => {
       expect(client.session.list).toHaveBeenCalledTimes(3);
     });
 
+    it('reports no done hint while the hint is turned off, even for one written before', async () => {
+      const { service, client } = createService({ ...withSettings({ sessionDoneHintEnabled: false }) });
+      client.session.list.mockResolvedValueOnce({ data: [
+        session('working', { metadata: open() }),
+        session('hinted', { metadata: open({ suggestDoneAt: 60 }) }),
+      ], cursor: {} });
+
+      const result = await service.execute('session.list', { inWork: true }, '/repo');
+
+      expect(result.sessions.map(({ id, inWork, doneSuggested }) => [id, inWork, doneSuggested])).toEqual([
+        ['working', true, false],
+        ['hinted', true, false],
+      ]);
+    });
+
     it('lists what choosing a session needs and leaves the rest of the record out', async () => {
       const { service, client } = createService();
       client.session.list.mockResolvedValue({ data: [{
@@ -1126,14 +1310,18 @@ describe('OpenChamber control service', () => {
     it('lists the sessions the caller created with ownWork, with their status, and archives only those', async () => {
       const archive = vi.fn(async () => ({ archived: [], failedIds: [] }));
       const { service, client } = createService();
-      const child = (id, parentID) => session(id, { metadata: { openchamber: { kind: 'operator-child', parentID } } });
-      const records = [child('mine', 'ses_lead'), child('theirs', 'ses_other'), session('plain'), session('sub', { parentID: 'ses_lead' })];
+      const report = { state: 'waiting', summary: 'Verify is running', waitingFor: 'bun run verify', minutes: 20, at: 5 };
+      const child = (id, parentID, extra = {}) => session(id, { metadata: { openchamber: { kind: 'operator-child', parentID, ...extra } } });
+      const records = [child('mine', 'ses_lead', { report: { ...report, afterIdleId: 'msg_idle' } }), child('quiet', 'ses_lead'), child('theirs', 'ses_other'), session('plain'), session('sub', { parentID: 'ses_lead' })];
       client.session.active.mockResolvedValue({ mine: { type: 'running' } });
       client.session.list.mockResolvedValue({ data: records });
       client.session.get.mockImplementation(async ({ sessionID }) => records.find((record) => record.id === sessionID));
 
       const result = await service.execute('session.list', { mine: true }, '/repo', { contextSessionId: 'ses_lead' });
-      expect(result.sessions.map(({ id, status }) => [id, status.type])).toEqual([['mine', 'busy']]);
+      expect(result.sessions.map(({ id, status }) => [id, status.type])).toEqual([['mine', 'busy'], ['quiet', 'idle']]);
+      // Each child's own status comes along, so a lead reads its children's states in one call.
+      expect(result.sessions.map((listed) => listed.report)).toEqual([report, undefined]);
+      expect((await service.execute('session.list', {}, '/repo')).sessions.every((listed) => listed.report === undefined)).toBe(true);
       await expect(service.execute('session.list', { mine: true }, '/repo')).rejects.toMatchObject({ statusCode: 400 });
 
       const { service: archiving, client: archiveClient } = createService({ sessionService: { archive } });
@@ -1331,6 +1519,7 @@ describe('OpenChamber control service', () => {
     });
 
     expect(client.message.list).toHaveBeenCalledTimes(2);
+    expect(client.message.list.mock.calls[0][0]).toEqual({ sessionID: 'ses_1', limit: 200 });
     expect(client.message.list.mock.calls[1][0]).toMatchObject({ sessionID: 'ses_1', cursor: 'cursor-page-2' });
     expect(result.messages.map((message) => message.id)).toEqual([
       'msg_old_user', 'msg_new_user', 'msg_new_assistant',
@@ -1368,6 +1557,54 @@ describe('OpenChamber control service', () => {
     expect(client.message.list.mock.calls[1][0]).toMatchObject({ sessionID: 'ses_1', cursor: 'cursor-page-2' });
     expect(client.message.list.mock.calls[1][0]).not.toHaveProperty('order');
     expect(result.messages.map((message) => message.id)).toEqual(['msg_mid_user', 'msg_new_user']);
+  });
+
+  it('clamps the native page to 200 and returns the newest requested text messages', async () => {
+    const { service, client } = createService();
+    // Newest first: user text, assistant text, then two tool-only records, so a
+    // full page of 200 raw records holds 100 text messages. 420 records hold
+    // more than 201 text messages.
+    const history = Array.from({ length: 420 }, (_, index) => {
+      const id = `msg_${index}`;
+      const created = 420 - index;
+      if (index % 4 === 0) return { id, type: 'user', time: { created }, text: `user ${index}` };
+      if (index % 4 === 1) return { id, type: 'assistant', time: { created, completed: created }, content: [{ type: 'text', text: `assistant ${index}` }] };
+      return { id, type: 'assistant', time: { created }, content: [{ type: 'tool' }] };
+    });
+    const newestTextIds = (limit) => history
+      .filter((record) => record.text || record.content?.some((item) => item.type === 'text'))
+      .slice(0, limit)
+      .map((record) => record.id)
+      .reverse();
+    client.message.list.mockImplementation(async (input) => {
+      if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 200) throw new Error('native page limit');
+      const offset = input.cursor ? Number(input.cursor) : 0;
+      const data = history.slice(offset, offset + input.limit);
+      const nextOffset = offset + data.length;
+      return { data, cursor: { next: nextOffset < history.length ? String(nextOffset) : undefined } };
+    });
+
+    for (const [requested, pages] of [[51, 1], [200, 2], [201, 3], [10, 1], [50, 1], [1, 1]]) {
+      client.message.list.mockClear();
+      const result = await service.execute('session.messages', {
+        sessionId: 'ses_1', directory: '/repo', role: 'all', limit: requested,
+      });
+      const pageLimit = Math.min(200, Math.max(100, requested * 4));
+      expect(client.message.list.mock.calls.map((call) => call[0])).toEqual(Array.from({ length: pages }, (_, index) => ({
+        sessionID: 'ses_1',
+        limit: pageLimit,
+        ...(index === 0 ? { order: 'desc' } : { cursor: String(index * pageLimit) }),
+      })));
+      expect(result.messages.map((message) => message.id)).toEqual(newestTextIds(requested));
+      expect(result.messages.at(-1)).toMatchObject({ id: 'msg_0', role: 'user' });
+    }
+
+    client.message.list.mockClear();
+    for (const limit of [0, -1, 1.5]) {
+      await expect(service.execute('session.messages', { sessionId: 'ses_1', directory: '/repo', limit }))
+        .rejects.toMatchObject({ statusCode: 400, message: 'limit must be a positive integer' });
+    }
+    expect(client.message.list).not.toHaveBeenCalled();
   });
 
   it('stops paging when the message cursor repeats or a page comes back empty', async () => {
@@ -1941,9 +2178,15 @@ describe('render.page', () => {
 
 describe('browser capture', () => {
   const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const tempDirs = [];
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
+  });
 
   const createBrowserService = async (capture) => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-capture-'));
+    tempDirs.push(directory);
     const request = vi.fn(async () => capture);
     const { service } = createService({ browserControl: { request } });
     return { service, directory, request };
@@ -2098,13 +2341,14 @@ describe('returning a dispatched session result', () => {
     expect(client.session.active).not.toHaveBeenCalled();
   });
 
-  it('hands the end-of-run baseline to the delivery and keeps it from the agent', async () => {
-    const { service, dispatchResults, sessionService } = createReturningService();
-    sessionService.send.mockResolvedValue({ sessionId: 'ses_child', directory: '/repo', promptDispatched: true, baselineIdleRecordId: 'msg_idle_old' });
+  it('hands the end-of-run baseline and the original Auto choice to a later result delivery', async () => {
+    const { service, dispatchResults, sessionService, client } = createReturningService();
+    client.session.get.mockResolvedValue({ id: 'ses_child', metadata: { openchamber: { chosenByAuto: true } } });
+    sessionService.send.mockResolvedValue({ action: 'send', sessionId: 'ses_child', directory: '/repo', promptDispatched: true, baselineIdleRecordId: 'msg_idle_old' });
     const result = await service.execute('session.send', { sessionId: 'ses_child', prompt: 'Again', returnResult: true }, '/repo', { contextSessionId: 'ses_parent' });
 
     expect(dispatchResults.register).toHaveBeenCalledWith({
-      parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 1_000, afterIdleId: 'msg_idle_old',
+      parentSessionId: 'ses_parent', sessionId: 'ses_child', dispatchedAt: 1_000, afterIdleId: 'msg_idle_old', chosenByAuto: true,
     });
     expect(result).not.toHaveProperty('baselineIdleRecordId');
   });
@@ -2194,12 +2438,44 @@ describe('returning a dispatched session result', () => {
 
   it.each([
     ['without a calling session', 'session.create', { prompt: 'x', ownWork: true }, {}, 'needs a calling session'],
-    ['on a send', 'session.send', { sessionId: 'ses_child', prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'applies only to session.create'],
+    ['on a send', 'session.send', { sessionId: 'ses_child', prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'from session.send, pass returnResult: true with the prompt'],
+    ['on a send to the calling session', 'session.send', { sessionId: 'ses_parent', prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'omit both ownWork and returnResult'],
+    ['on a fork', 'session.fork', { sessionId: 'ses_child', prompt: 'x', ownWork: true }, { contextSessionId: 'ses_parent' }, 'from session.fork, pass returnResult: true with the prompt'],
     ['as a string', 'session.create', { prompt: 'x', ownWork: 'true' }, { contextSessionId: 'ses_parent' }, 'ownWork must be a boolean'],
   ])('refuses ownWork %s before creating anything', async (_label, action, input, options, message) => {
     const { service, sessionService } = createReturningService();
     await expect(service.execute(action, input, '/repo', options)).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(message) });
     expect(sessionService.create).not.toHaveBeenCalled();
+    expect(sessionService.send).not.toHaveBeenCalled();
+    expect(sessionService.fork).not.toHaveBeenCalled();
+  });
+
+  it('creates a lead the user asked for, with its answer still allowed back', async () => {
+    const { service, sessionService, dispatchResults } = createReturningService();
+    await service.execute('session.create', { prompt: 'Own the relay rewrite', lead: true, returnResult: true }, '/repo', { contextSessionId: 'ses_parent' });
+
+    expect(sessionService.create).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Own the relay rewrite' }), { lead: true });
+    expect(dispatchResults.register).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['with ownWork', 'session.create', { prompt: 'x', lead: true, ownWork: true }, 'create it without ownWork'],
+    ['on a send', 'session.send', { sessionId: 'ses_child', prompt: 'x', lead: true }, 'Only the user turns an existing session into a lead, from its menu'],
+    ['on a fork', 'session.fork', { sessionId: 'ses_child', prompt: 'x', lead: true }, 'Only the user turns an existing session into a lead, from its menu'],
+    ['as a string', 'session.create', { prompt: 'x', lead: 'true' }, 'lead must be a boolean'],
+  ])('refuses lead %s before creating anything', async (_label, action, input, message) => {
+    const { service, sessionService } = createReturningService();
+    await expect(service.execute(action, input, '/repo', { contextSessionId: 'ses_parent' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(message) });
+    expect(sessionService.create).not.toHaveBeenCalled();
+    expect(sessionService.send).not.toHaveBeenCalled();
+    expect(sessionService.fork).not.toHaveBeenCalled();
+  });
+
+  it('refuses ownWork on a direct send without advising a returnResult retry', async () => {
+    const { service, sessionService } = createReturningService();
+    const error = await service.execute('session.send', { sessionId: 'ses_child', prompt: 'x', ownWork: true }, '/repo').catch((caught) => caught);
+
+    expect(error).toMatchObject({ statusCode: 400, message: 'ownWork applies only to session.create' });
     expect(sessionService.send).not.toHaveBeenCalled();
   });
 
@@ -2314,6 +2590,8 @@ describe('pr.unwatch', () => {
         await expect(run('wait.start', { source: 'pr', args: { url: URL_9 } })).resolves.toMatchObject({ watching: { url: URL_9, number: 9 } });
         await run('wait.start', { source: 'pr', args: JSON.stringify({ url: URL_7 }) });
         await run('wait.start', { source: ' pr ', url: URL_8 });
+        await expect(run('wait.start', { source: 'pr', args: JSON.stringify({ url: URL_9, ulr: URL_8 }) }))
+          .rejects.toMatchObject({ statusCode: 400, message: 'Unknown argument "ulr"; a pull request wait takes url' });
         expect(watched()).toEqual([7, 8, 9]);
         expect(extensionWaits.startWait).not.toHaveBeenCalled();
         await expect(run('wait.start', { source: 'pr', args: {} })).rejects.toMatchObject({ statusCode: 400 });
@@ -2398,6 +2676,11 @@ describe('render.page with share', () => {
   const page = '<!doctype html><p>Pick</p><img src="https://example.com/a.png">';
   const call = { contextSessionId: 'ses_1', contextCallId: 'call_1' };
   const savedEnv = { mode: process.env.OPENCHAMBER_ENTERPRISE_MODE, relay: process.env.OPENCHAMBER_RELAY_URL };
+  const tempDirs = [];
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
+  });
+
   const restoreEnv = () => {
     process.env.OPENCHAMBER_ENTERPRISE_MODE = savedEnv.mode ?? '';
     process.env.OPENCHAMBER_RELAY_URL = savedEnv.relay ?? '';
@@ -2408,6 +2691,7 @@ describe('render.page with share', () => {
     const { createSharePageStore } = await import('../share-pages/store.js');
     const { isSharingAvailable } = await import('../share-pages/relay-client.js');
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-control-share-'));
+    tempDirs.push(dataDir);
     const crypto = await import('node:crypto');
     const sharePages = createSharePagesRuntime({
       crypto,
@@ -2428,7 +2712,9 @@ describe('render.page with share', () => {
       const { service, sharePages, dataDir } = await createShareService();
       const result = await service.execute('render.page', { html: page, title: 'Schema', share: { recipients: ['Yulia', 'Denis'] } }, '/repo', call);
 
-      expect(result).toMatchObject({ title: 'Schema', shared: { recipients: ['Yulia', 'Denis'] } });
+      expect(result).toMatchObject({ title: 'Schema', shared: { recipients: [
+        { label: 'Yulia', status: 'preparing' }, { label: 'Denis', status: 'preparing' },
+      ] } });
       expect(Date.parse(result.shared.expiresAt)).toBeGreaterThan(Date.now());
       expect(result.note).toContain('https images');
       const group = await sharePages.getGroup('ses_1', 'call_1');
@@ -2438,7 +2724,6 @@ describe('render.page with share', () => {
         expect(JSON.stringify(result)).not.toContain(recipient.pin);
         expect(JSON.stringify(result)).not.toContain(recipient.linkKey);
       }
-      await fs.rm(dataDir, { recursive: true, force: true });
     } finally {
       restoreEnv();
     }
@@ -2467,7 +2752,7 @@ describe('render.page with share', () => {
 
       process.env.OPENCHAMBER_RELAY_URL = 'wss://relay.acme.test/ws';
       const result = await service.execute('render.page', { html: page, title: 'T', share: { recipients: ['Yulia'] } }, '/repo', call);
-      expect(result.shared.recipients).toEqual(['Yulia']);
+      expect(result.shared.recipients).toEqual([{ label: 'Yulia', status: 'preparing' }]);
     } finally {
       restoreEnv();
     }

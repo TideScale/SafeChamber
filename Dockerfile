@@ -12,6 +12,7 @@ COPY packages/electron/package.json ./packages/electron/
 COPY packages/vscode/package.json ./packages/vscode/
 COPY packages/mobile/package.json ./packages/mobile/
 COPY packages/sdk/package.json ./packages/sdk/
+COPY packages/account-core/package.json ./packages/account-core/
 RUN bun install --frozen-lockfile --ignore-scripts
 
 FROM deps AS builder
@@ -23,7 +24,7 @@ COPY . .
 RUN bun run --cwd packages/sdk build
 RUN bun run build:web
 
-FROM node:24-slim AS node-runtime
+FROM node:26-slim AS node-runtime
 
 FROM oven/bun:1.4.5 AS runtime
 WORKDIR /home/openchamber
@@ -43,6 +44,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   iptables \
   git \
   less \
+  libatomic1 \
   openssh-client \
   python3 \
   sudo \

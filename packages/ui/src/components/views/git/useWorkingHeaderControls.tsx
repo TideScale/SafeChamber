@@ -25,7 +25,7 @@ export type GitHeaderActionSources = {
   startReview: () => void;
   openWalkthrough: () => void;
   openPullRequest: () => void;
-  selectRepository: (repository: string) => void;
+  selectRepository?: (directory: string) => void;
 };
 
 export function useGitHeaderActions(sources: GitHeaderActionSources) {
@@ -48,7 +48,9 @@ export function useGitHeaderActions(sources: GitHeaderActionSources) {
     onStartReview: useStableCallback(sources.startReview),
     onOpenWalkthrough: useStableCallback(sources.openWalkthrough),
     onOpenPullRequest: useStableCallback(sources.openPullRequest),
-    onSelectRepository: useStableCallback(sources.selectRepository),
+    onSelectRepository: useStableCallback((directory: string) => {
+      sources.selectRepository?.(directory);
+    }),
   };
 }
 
@@ -61,6 +63,8 @@ export function useWorkingHeaderControls(options: {
   onScopeChange: (scope: PendingDiffScope) => void;
   unreviewedOnly: boolean | undefined;
   onChangeUnreviewedOnly: (enabled: boolean) => void;
+  showAllRepositories?: boolean | undefined;
+  onChangeShowAllRepositories?: (enabled: boolean) => void;
   diffWrapLines: boolean;
   onToggleWrapLines: () => void;
   diffHideWhitespace: boolean;
@@ -73,7 +77,7 @@ export function useWorkingHeaderControls(options: {
 }) {
   const {
     workingCount, stagedCount, turnCount, showBranchOption, changeRequestTerm, onScopeChange, unreviewedOnly,
-    onChangeUnreviewedOnly, diffWrapLines, diffHideWhitespace, layoutForAllFiles, showExpandCollapseAll, anyExpanded,
+    onChangeUnreviewedOnly, showAllRepositories, diffWrapLines, diffHideWhitespace, layoutForAllFiles, showExpandCollapseAll, anyExpanded,
   } = options;
   const toggleWrapLines = useStableCallback(options.onToggleWrapLines);
   const toggleHideWhitespace = useStableCallback(options.onToggleHideWhitespace);
@@ -81,6 +85,9 @@ export function useWorkingHeaderControls(options: {
   const toggleExpandCollapseAll = useStableCallback(options.onToggleExpandCollapseAll);
   const changeScope = useStableCallback(onScopeChange);
   const changeUnreviewedOnly = useStableCallback(onChangeUnreviewedOnly);
+  const changeShowAllRepositories = useStableCallback((enabled: boolean) => {
+    options.onChangeShowAllRepositories?.(enabled);
+  });
 
   const scopeControl = React.useMemo(() => (
     <ChangeScopeSelector
@@ -103,6 +110,8 @@ export function useWorkingHeaderControls(options: {
     <DiffViewOptionsMenu
       unreviewedOnly={unreviewedOnly}
       onChangeUnreviewedOnly={changeUnreviewedOnly}
+      showAllRepositories={showAllRepositories}
+      onChangeShowAllRepositories={changeShowAllRepositories}
       diffWrapLines={diffWrapLines}
       onToggleWrapLines={toggleWrapLines}
       diffHideWhitespace={diffHideWhitespace}
@@ -114,8 +123,9 @@ export function useWorkingHeaderControls(options: {
       onToggleExpandCollapseAll={toggleExpandCollapseAll}
     />
   ), [
-    anyExpanded, changeLayout, changeUnreviewedOnly, diffHideWhitespace, diffWrapLines, layoutForAllFiles,
-    showExpandCollapseAll, toggleExpandCollapseAll, toggleHideWhitespace, toggleWrapLines, unreviewedOnly,
+    anyExpanded, changeLayout, changeShowAllRepositories, changeUnreviewedOnly, diffHideWhitespace, diffWrapLines,
+    layoutForAllFiles, showAllRepositories, showExpandCollapseAll, toggleExpandCollapseAll, toggleHideWhitespace,
+    toggleWrapLines, unreviewedOnly,
   ]);
 
   return { scopeControl, trailingControls };

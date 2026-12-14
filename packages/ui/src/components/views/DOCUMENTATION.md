@@ -85,9 +85,12 @@ stores own durable state and shared caches.
   priority over missing optional bundle parts. A sign-in in progress keeps its
   panel through reconnection. Failed and connected OAuth transports both permit
   fresh authorization because neither proves the stored grant authorizes tools.
-- After an MCP configuration write, a best-effort reload makes the new integration
-  available for OAuth. Failed connection attempts refresh status so `needs_auth`
-  can open sign-in; transport failures retain their failed state.
+- Installing an MCP server never restarts OpenCode, so replies running in any
+  session keep going. OpenCode's file watcher reads the new config and connects
+  the server itself; the install only refreshes status, and later status events
+  bring `connected`, `needs_auth` (which opens sign-in) or `failed`. A connect
+  sent right after the write races the watcher and answers "not found", which
+  the catalog used to show as a failed connection.
 
 ### Settings navigation and tracker reads
 
@@ -141,7 +144,9 @@ stores own durable state and shared caches.
   same status key without flashing through a remote-less loading state.
 - Branch-scope coercion waits for confirmed unavailability. Null status before
   the first request is unknown even if its loading flag is false; metadata retry
-  exhaustion and settled missing bases end resolution without an endless spinner.
+  exhaustion ends resolution. On a checked-out branch, an explicit Branch
+  selection stays open when a usable base can be chosen, since falling back
+  would hide the base picker.
 - Bounded metadata retries advance only on external request-state transitions.
   Attempt counters and inline starter functions cannot retrigger the effect;
   changing directories resets exhaustion in the first render.
@@ -157,6 +162,18 @@ stores own durable state and shared caches.
   pending for retry; metadata comparison tolerates sub-millisecond mtime jitter.
 
 ## Decisions
+
+### Why a plan's run opens the multi-run composer and not its own dialog
+
+Implement's "Run on several models" puts the plan's Implement prompt and
+instructions into the ordinary multi-run composer, in the plan's project, with
+worktrees on. A dialog that launched `createMultiRun` directly would need its
+own model, variant, fusion and setup pickers, a second launcher to keep in step
+with the first. Through the composer the run gets every option a regular run
+has, and the text the lanes receive is visible before launch. The instructions
+travel as typed text rather than a hidden part, so they are also the run's
+title source, the goal objective, and what "Ask another model" replays to a lane
+added later. Phones get no item, since launching a run is off there.
 
 ### Why archive rows mount in batches and not a virtual list
 
@@ -340,16 +357,26 @@ Walkthrough and mobile Changes) and the Git panel's list
 `git/PullRequestFilterButton.tsx`, over the panel in
 `components/references/referenceFilterPanel.tsx`. The filter and its list read
 belong to `usePullRequestComparison`. Both start at Open, so the default read
-asks for open pull requests only; All, Closed and Merged read `state=all`, and
-every page of that list keeps the state (`pullRequestListState`). On a provider
-with `advancedSearch`, a status qualifier in the search text decides the status
-as it does on the board: the host ignores the state sent with it, so the status
-group is disabled and names the qualifier, and no loaded row is dropped for its
-status. The filter
-narrows the loaded rows on the client, so a page can hold no match: Load more,
-a failed page's error and its Retry stay reachable then. Repository, author and
-label choices come from the loaded rows, and a chosen one stays listed after
-the rows that carried it are gone. The filter belongs to the folder, branch and
+asks for open pull requests only, and every page is read with the filter shown:
+status (`All / Open / Draft / Merged / Closed`), people (the board's `Anyone /
+Assigned to me / Created by me / Review requested`) and labels go to the host
+(`changeRequestsList` `state`/`people`/`labels`; Draft reads `open`, since no
+host lists drafts by state). What the host cannot decide narrows the answered
+rows locally (`filterPullRequests`): Draft, the author (a login from the loaded
+rows), the repository of the bound repository's network, the labels (an
+extension provider may not narrow by them), and the status itself,
+so Closed and Merged stay apart on a host whose closed list also carries merged
+rows. A page can then hold no match: Load more, a failed page's error and its
+Retry stay reachable. On a provider with `advancedSearch`, a status qualifier in
+the search text decides the status as it does on the board, and no row is
+dropped for its status; a people qualifier
+(`assignee:`/`author:`/`mentions:`/`review-requested:`/`reviewed-by:`) does
+the same for people and the read sends no people criterion beside it. The host
+applies the typed qualifier and ignores the control, so that group is disabled,
+names the qualifier and ticks none of its choices. The board and the picker
+detect a qualifier with the same `peopleQualifierIn`/`stateQualifierIn`.
+Repository, author and label choices come from the loaded rows, and a chosen
+one stays listed, and removable, after the rows that carried it are gone. The filter belongs to the folder, branch and
 repository it was chosen in, and the picker drops it with its search text when
 it closes. The filter sits inside the picker's `Command`, so the picker stops
 its key presses there: Enter on the icon would otherwise pick the highlighted
@@ -390,11 +417,22 @@ opens, read-only: no stage, discard or hunk actions. "Open as project" adds the
 folder as a project and opens a new session draft in it, where the Git panel
 commits. A repository row inside that listing keeps the separate-repository
 note without recursively reading its changes. The listing reads again when
-the entry's `contentRevision` moves. Mobile Changes still shows
-only the note for such a row.
+the entry's `contentRevision` moves. Mobile Changes shows only the note for
+such a row.
 
-Git, Changes, Walkthrough, pull requests and mobile Changes use the shared
-repository picker. Selection, discovery refresh and persistence belong to
+The desktop Git panel shows a nested repository that discovery listed as a
+repository of its own, with its own sections and actions, and leaves its
+`dir/` row out of the parent's rows. Mobile Changes lists the same
+repositories the same way ([`apps/DOCUMENTATION.md`](../../apps/DOCUMENTATION.md),
+*Changes and files*). The read-only `dir/` entry above remains for a nested
+repository that discovery did not list; on the phone its row opens to the
+separate-repository note.
+
+Changes, Walkthrough and pull requests use the shared repository picker. The
+desktop Git panel and mobile Changes list every repository instead
+([`git/DOCUMENTATION.md`](git/DOCUMENTATION.md), *Repositories of a project*)
+and name the active one as plain text in their header when there is more than
+one, or when it is not the project root itself. Selection, discovery refresh and persistence belong to
 [`useGitStore`](../../stores/DOCUMENTATION.md#usegitstorets) and
 `useNestedGitDirectory`; diff rows do not change that selection. A changed-file
 chip falling back to Changed does (*Last turn scope*), since the chip names a
@@ -514,16 +552,22 @@ review out with the controls in `walkthrough/WalkthroughControls.tsx`, so a
 walkthrough behaves the same on every surface. The panel header never wraps:
 `useToolbarFit` collapses it in steps (labels, then the options into "More",
 then the step arrows and Generate, then the scope label), with the CSS in
-`index.css`.
+`index.css`. A comparison picker that does not fit truncates its name inside
+its own box, and the fit watches that clipped name, so the next step is taken
+instead of stopping while the picker draws over its neighbour; a name clipped
+by the picker's own width ceiling (12rem scaled by spacing density, like its
+`max-w-48`) does not count, so a long branch name does not
+spend the header's controls. The steps, the watched label and that ceiling live
+in `walkthrough/walkthroughHeaderFit.ts`.
 
 The walkthrough's stream column has a zero minimum width so long diff lines
 cannot widen it beyond the panel. Explanations wrap within that column; code
 uses the shared diff wrap preference and scrolls horizontally when wrap is off.
 
 The Git panel header (`git/GitHeader.tsx`) collapses the same way. The
-repository picker truncates down to its icon and chevron first, then the
-branch picker; their names sit in a grid track with no minimum, so neither
-picker shrinks past its icons. Only while the pickers still overflow their slot
+active repository's name truncates away first, then the branch picker, whose
+name sits in a grid track with no minimum, so it never shrinks past its
+icon. Only while they still overflow their slot
 does the sync button drop its word, and at the narrowest widths its counts;
 its tooltip names both. The panel keeps its 320 px minimum.
 
@@ -679,13 +723,13 @@ selected turn's state the view shows loading; a failed read keeps its error
 and retry. A listed file is expanded and scrolled to on every click, since
 the chip's absolute path only matches the relative list through this request.
 
-On desktop, a file missing from the turn diff opens Changed in the repository
-holding it, read afresh and expanded. Only a file inside a project that is not a
-repository, once discovery finds no repository in the project holding it, opens
-in the editor instead (`files/openChangedFileWithoutRepository.ts`): there is no
-working-tree diff for it. Unknown or failed discovery, a file outside the
-project and a repository-owned file the list misses (a staged-only entry) keep
-the Changed path. The open checks the file with a stat first, since the
+On desktop, a file missing from the turn diff opens Changed if the fresh
+status from its repository still lists it. If that status succeeds and
+omits the file, the chip opens the file in the editor. A file inside a project
+that is not a repository also opens in the editor after discovery finds no
+repository holding it. Unknown or failed discovery, a failed status read and
+a file outside the project keep the Changed path. Both editor paths use
+`files/openChangedFileWithoutRepository.ts`. The open checks the file with a stat first, since the
 optional read answers a deleted file with an empty success: a deleted file
 shows the not-found toast, an empty one opens. The read belongs to the click
 that started it, from the click through discovery to the read: a newer chip
@@ -1002,8 +1046,8 @@ joined, not repeated: a session's subsessions come back one by one, and each
 would start it. Deleting an archive for good deletes only its sessions still in
 the archive that no other archive of the project holds.
 
-A right-click on a desktop row opens a menu of three items named as in the
-sidebar: Copy session ID, Restore where the row offers it, and Delete. The
+A right-click on a desktop row opens a menu named as in the sidebar: Copy
+session ID, Copy session link, Restore where the row offers it, and Delete. The
 session ID is otherwise reachable only by opening the session.
 
 The phone shows the same page in one column: the groups are a row of chips

@@ -225,8 +225,8 @@ delete from the open entry's menu closes it before the undo toast appears.
 An open plan reads first: `PlanView` opens on the rendered preview, without the
 `# Title` line the toolbar already shows. A plan with nothing under its title
 opens in the editor, since there is nothing to read yet. The toolbar has the
-title and progress, Implement as a worded button with its menu (new session or
-worktree), the preview toggle, and ⋯ with the rest: Improve, Read aloud, Copy,
+title and progress, Implement as a worded button with its menu (new session,
+worktree, or "Run on several models" outside the phone), the preview toggle, and ⋯ with the rest: Improve, Read aloud, Copy,
 the pin, the session and Delete.
 
 Moving a plan to or from the team's folder lives in the list row. The move
@@ -282,7 +282,8 @@ mounted and the window is visible. The answer carries counts, never plan text.
 
 Implement and Improve in `PlanView` record the session they create on the plan
 (`linkPlanSession`), and the row's menu and the open plan's menu get an item
-that opens that session. A
+that opens that session. A run on several models records its first lane, and
+the same item opens the run's overview instead while the run lasts. A
 failed link costs only the button and never holds up the send. A plan an agent
 picked up on its own has no session to show.
 
@@ -511,6 +512,15 @@ matched the old project would silently hide everything in the new one.
 - **An external note change is adopted only while the open note is untouched** since
   its last save. "Add to notes" from a chat selection must reach an open panel,
   but must never overwrite what the user is typing.
+- **A failed save leaves the typed text in the open note.** The store puts the
+  old body back, and the editor does not adopt it: it takes no body while a save
+  is open, and afterwards counts the draft as unsaved, so the next edit, blur or
+  leaving the note sends it again. Saves are told apart by attempt, not body:
+  only a failure of the latest send marks the draft unsaved, so a failed earlier
+  send of the same text does not. There is no timed retry. If that last send
+  fails too, the text goes with the closed note. The store rolls the list back
+  to the body the server last confirmed, once no later save of that note is open,
+  so an earlier unsaved body never stays on the card.
 - **A save echo leaves the open draft's whitespace intact.** The store trims
   note bodies for persistence, so the editor compares the stored body with the
   trimmed last-saved draft before treating it as an external change.

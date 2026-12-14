@@ -53,9 +53,12 @@ const pickEffectiveDirectory = ({
     return fallbackDirectory ?? undefined;
 };
 
-export const useEffectiveDirectory = (): string | undefined => {
-    const followedDirectory = useContextWindowStore((s) => s.followedDirectory);
-    const { sessionId: currentSessionId, directory: selectedDirectory } = useChatSessionSelection();
+const useDirectoryOfSelection = (
+    currentSessionId: string | null,
+    selectedDirectory: string | null | undefined,
+    followWindow = true,
+): string | undefined => {
+    const followedDirectory = useContextWindowStore((s) => (followWindow ? s.followedDirectory : null));
     const newSessionDraft = useSessionUIStore((s) => s.newSessionDraft);
     const currentSessionDirectory = useSessionDirectory(currentSessionId);
     const worktreeAttachment = useSessionWorktreeStore((s) => currentSessionId ? s.getAttachment(currentSessionId) : undefined);
@@ -75,6 +78,22 @@ export const useEffectiveDirectory = (): string | undefined => {
     });
 };
 
+export const useEffectiveDirectory = (): string | undefined => {
+    const { sessionId, directory } = useChatSessionSelection();
+    return useDirectoryOfSelection(sessionId, directory);
+};
+
+export const useChatColumnDirectory = (): string | undefined => {
+    const { sessionId, directory } = useChatSessionSelection();
+    return useDirectoryOfSelection(sessionId, directory, false);
+};
+
+export const useVisibleDirectory = (): string | undefined => {
+    const sessionId = useSessionUIStore((s) => s.currentSessionId);
+    const directory = useSessionUIStore((s) => s.currentSessionDirectory);
+    return useDirectoryOfSelection(sessionId, directory);
+};
+
 export const resolveEffectiveDirectory = (): string | undefined => {
     const followedDirectory = useContextWindowStore.getState().followedDirectory;
     if (followedDirectory) return followedDirectory;
@@ -92,7 +111,9 @@ export const resolveEffectiveDirectory = (): string | undefined => {
             ? useSessionWorktreeStore.getState().getAttachment(currentSessionId)
             : undefined,
         worktreePath: currentSessionId ? sessionUI.worktreeMetadata.get(currentSessionId)?.path : undefined,
-        fallbackDirectory: directoryState.currentDirectory,
+        fallbackDirectory: currentSessionId
+            ? sessionUI.currentSessionDirectory ?? directoryState.currentDirectory
+            : directoryState.currentDirectory,
         chatsRoot: getChatsRoot(),
     });
 };

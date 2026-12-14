@@ -453,6 +453,23 @@
           ]
         },
         {
+          "id": "click-then-type",
+          "kind": "path",
+          "title": "Text typed right after clicking a skill and then an agent follows each pick",
+          "steps": [
+            {"do": "file.write", "path": ".opencode/agents/prompt-helper.md", "content": ["---", "description: Prompt reviewer", "mode: subagent", "---", "Review the attached notes."]},
+            {"do": "session.create", "as": "s", "title": "Composer click picks"},
+            {"do": "open", "session": "s"},
+            {"do": "click", "on": "composer.editor"},
+            {"do": "type", "text": "Use $openchamber-ext"},
+            {"do": "click", "on": "composer.popupName", "text": "openchamber-extensions", "exact": true},
+            {"do": "type", "text": "with @prompt-hel"},
+            {"do": "click", "on": "composer.agentSuggestion", "text": "@prompt-helper", "exact": true},
+            {"do": "type", "text": "now"},
+            {"do": "editor", "equals": "Use openchamber-extensions with prompt-helper now", "caret": "end"}
+          ]
+        },
+        {
           "id": "emoji",
           "kind": "path",
           "title": ": and a name lists emoji and Enter puts the emoji in place of the name",
@@ -556,6 +573,49 @@
             {"do": "click", "on": "composer.stop"},
             {"do": "session.idle", "session": "s", "timeout": 10}
           ]
+        },
+        {
+          "id": "send-fails",
+          "kind": "break",
+          "title": "Send on a queued row whose request fails puts the message back in the composer with its file",
+          "steps": [
+            {"do": "session.create", "as": "s", "title": "Composer queue send fails"},
+            {"do": "open", "session": "s"},
+            {"do": "click", "on": "composer.model"},
+            {"do": "click", "on": "picker.search"},
+            {"do": "type", "text": "silence"},
+            {"do": "click", "on": "picker.option", "text": "Fixture silence, 30s"},
+            {"do": "click", "on": "composer.editor"},
+            {"do": "type", "text": "Think for a while"},
+            {"do": "press", "key": "Enter"},
+            {"do": "session.busy", "session": "s"},
+            {"do": "chooseFiles", "files": [{"name": "notes.txt", "content": "attached note"}]},
+            {"do": "click", "on": "composer.attach"},
+            {"do": "click", "on": "menu.item", "text": "Attach files"},
+            {"do": "see", "on": "composer.attachmentChip", "name": "notes.txt"},
+            {"do": "click", "on": "composer.editor"},
+            {"do": "press", "key": "End", "mods": ["mod"]},
+            {"do": "type", "text": " queued follow up"},
+            {"do": "press", "key": "Enter"},
+            {"do": "see", "on": "composer.queue", "text": "queued follow up"},
+            {"do": "gone", "on": "composer.attachmentChip", "name": "notes.txt"},
+            {"do": "steady", "on": "chat.userBubble", "count": 1, "ms": 1000},
+            {"do": "network.block", "urls": ["*/session/{s}/prompt*"]},
+            {"do": "click", "on": "composer.queueButton", "text": "send"},
+            {"do": "see", "on": "toast", "text": "Message failed to send", "timeout": 30},
+            {"do": "network.allow"},
+            {"do": "editor", "contains": "queued follow up"},
+            {"do": "see", "on": "composer.attachmentChip", "name": "notes.txt"},
+            {"do": "see", "on": "composer.queue", "count": 0, "timeout": 1},
+            {"do": "click", "on": "composer.editor"},
+            {"do": "press", "key": "Enter", "mods": ["mod"]},
+            {"do": "see", "on": "chat.userBubble", "text": "queued follow up"},
+            {"do": "see", "on": "chat.userBubble", "text": "notes.txt"},
+            {"do": "editor", "empty": true},
+            {"do": "fixture.request", "session": "s", "prompt": "queued follow up", "timeout": 60},
+            {"do": "click", "on": "composer.stop"},
+            {"do": "session.idle", "session": "s", "timeout": 10}
+          ]
         }
       ]
     },
@@ -615,6 +675,50 @@
             {"do": "see", "on": "chat.userBubble", "text": "read this"},
             {"do": "see", "on": "chat.userBubble", "text": "notes.txt"},
             {"do": "gone", "on": "composer.attachmentChip", "name": "notes.txt"}
+          ]
+        },
+        {
+          "id": "mobile-camera",
+          "kind": "path",
+          "title": "Take photo adds a photo to the unsent mobile draft",
+          "steps": [
+            {"do": "session.create", "as": "s", "title": "Mobile camera"},
+            {"do": "open", "session": "s", "phone": true},
+            {"do": "click", "on": "phone.composerAttach"},
+            {"do": "above", "on": "phone.composeAttachmentAction", "text": "Take photo", "to": {"on": "phone.composeAttachmentAction", "text": "Attach files"}},
+            {"do": "screenshot", "name": "attachment-menu"},
+            {"do": "chooseFiles", "capture": "environment", "files": [{"name": "camera-fixture.png", "base64": "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAFElEQVR4nGMUzLrHAANMDEgANwcAQ5kBYZqR6V4AAAAASUVORK5CYII="}]},
+            {"do": "click", "on": "phone.composeAttachmentAction", "text": "Take photo"},
+            {"do": "fileChooserDone"},
+            {"do": "see", "on": "phone.attachmentChip", "name": "camera-fixture.png"},
+            {"do": "see", "on": "chat.userBubble", "count": 0},
+            {"do": "click", "on": "phone.composerAttach"},
+            {"do": "chooseFiles", "files": [{"name": "notes.txt", "content": "attached note"}]},
+            {"do": "click", "on": "phone.composeAttachmentAction", "text": "Attach files"},
+            {"do": "see", "on": "phone.attachmentChip", "name": "notes.txt"}
+          ]
+        },
+        {
+          "id": "mobile-camera-cancel",
+          "kind": "break",
+          "title": "Canceling Take photo preserves the draft and the next capture works",
+          "steps": [
+            {"do": "session.create", "as": "s", "title": "Mobile camera cancellation"},
+            {"do": "open", "session": "s", "phone": true},
+            {"do": "click", "on": "phone.expandComposer"},
+            {"do": "type", "text": "Keep this in the draft"},
+            {"do": "click", "on": "phone.composerAttach"},
+            {"do": "chooseFiles", "capture": "environment", "files": []},
+            {"do": "click", "on": "phone.composeAttachmentAction", "text": "Take photo"},
+            {"do": "fileChooserDone"},
+            {"do": "gone", "on": "phone.composeAttachmentAction", "text": "Take photo"},
+            {"do": "see", "on": "chat.userBubble", "count": 0},
+            {"do": "see", "on": "phone.expandComposer", "text": "Keep this in the draft"},
+            {"do": "click", "on": "phone.composerAttach"},
+            {"do": "chooseFiles", "files": [{"name": "camera-fixture.png", "base64": "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAFElEQVR4nGMUzLrHAANMDEgANwcAQ5kBYZqR6V4AAAAASUVORK5CYII="}]},
+            {"do": "click", "on": "phone.composeAttachmentAction", "text": "Take photo"},
+            {"do": "see", "on": "phone.attachmentChip", "name": "camera-fixture.png"},
+            {"do": "see", "on": "phone.expandComposer", "text": "Keep this in the draft"}
           ]
         },
         {

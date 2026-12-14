@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Integration as IntegrationInfo } from '@/lib/opencode/model';
+import type { IntegrationCatalog } from '@/lib/opencode/integration-catalog';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
 import { SettingsProjectSelector } from '@/components/sections/shared/SettingsProjectSelector';
 import { ProviderLogo } from '@/components/ui/ProviderLogo';
@@ -17,46 +17,24 @@ import {
   SettingsCardToolbar,
   type SettingsCardTone,
 } from '@/components/sections/shared/SettingsCards';
-import { findIntegrationForProvider, getProviderCardStatus, readProviderApiKeySetting, usesMachineCredentials, type ProviderCardStatus } from './providerAuth';
+import { getProviderCardStatus, readProviderApiKeySetting, usesMachineCredentials, type ProviderCardStatus } from './providerAuth';
 import { SETTINGS_CALLOUT_TITLE_CLASS, SettingsSection } from '@/components/sections/shared/SettingsSection';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useEnterpriseMode, useEnterprisePolicyStore } from '@/stores/useEnterprisePolicyStore';
-import { useRoutingStore } from '@/stores/useRoutingStore';
-import { opencodeClient } from '@/lib/opencode/client';
+import { MachineCredentialLock } from '@/hooks/useMachineSettingsSupport';
+import { useClassificationStore } from '@/components/sections/classification/classification-target';
 import { openExternalUrl } from '@/lib/url';
 import { SettingsInlineLink } from '@/components/sections/classification/JevAccessNote';
+import { listBlockedProviders, useProviderPolicyConfig, type DisabledProviderList } from './providerPolicy';
 
 const PROVIDER_POLICIES_DOCS_URL = 'https://opencode.ai/v2/docs/policies/';
 
-const useConfigDeniesAnyProvider = (directory: string | null): boolean | null => {
-  const [restricted, setRestricted] = React.useState<boolean | null>(null);
-  React.useEffect(() => {
-    let cancelled = false;
-    setRestricted(null);
-    opencodeClient.configDeniesAnyProvider(directory)
-      .then((value) => { if (!cancelled) setRestricted(value); })
-      .catch((error) => {
-        console.warn('[providers] could not read OpenCode provider policies:', error instanceof Error ? error.message : String(error));
-        if (!cancelled) setRestricted(null);
-      });
-    return () => { cancelled = true; };
-  }, [directory]);
-  return restricted;
-};
-
-const EnterpriseProvidersNotice: React.FC<{ directory: string | null; integrations: readonly IntegrationInfo[] | null }> = ({ directory, integrations }) => {
+const EnterpriseProvidersNotice: React.FC<{ restricted: boolean | null }> = ({ restricted }) => {
   const { t } = useI18n();
-  const restricted = useConfigDeniesAnyProvider(directory);
   const organization = useEnterprisePolicyStore((state) => state.organization);
   const policyUnreadable = useEnterprisePolicyStore((state) => state.policyError !== null);
-  const consoleConnected = integrations === null
-    ? null
-    : (findIntegrationForProvider(integrations, 'opencode')?.connections?.length ?? 0) > 0;
-  const gap = restricted !== false || consoleConnected === null
-    ? null
-    : consoleConnected ? 'console' : 'open';
-  const warning = gap === 'open';
+  const warning = restricted === false;
   const policyLink = (
     <SettingsInlineLink onClick={() => { void openExternalUrl(PROVIDER_POLICIES_DOCS_URL); }}>
       {t('settings.providers.enterprisePolicyLink')}
@@ -85,14 +63,9 @@ const EnterpriseProvidersNotice: React.FC<{ directory: string | null; integratio
           <p className="typography-meta text-foreground">{t('settings.providers.enterprisePolicyUnreadable')}</p>
         ) : null}
         <p className="typography-meta text-muted-foreground">{t('settings.providers.enterpriseMode')}</p>
-        {gap === 'open' ? (
+        {warning ? (
           <p className="typography-meta text-foreground">
             {t('settings.providers.enterprisePolicyMissing')}{' '}{policyLink}
-          </p>
-        ) : null}
-        {gap === 'console' ? (
-          <p className="typography-meta text-muted-foreground">
-            {t('settings.providers.enterprisePolicyConsole')}{' '}{policyLink}
           </p>
         ) : null}
       </div>
@@ -102,9 +75,9 @@ const EnterpriseProvidersNotice: React.FC<{ directory: string | null; integratio
 
 const ClassificationCard: React.FC<{ onOpen: () => void }> = ({ onOpen }) => {
   const { t } = useI18n();
-  const available = useRoutingStore((state) => state.available);
-  const jevAvailable = useRoutingStore((state) => state.jevAvailable);
-  const off = useRoutingStore((state) => state.classifier?.selected === 'off');
+  const available = useClassificationStore((state) => state.available);
+  const jevAvailable = useClassificationStore((state) => state.jevAvailable);
+  const off = useClassificationStore((state) => state.classifier?.selected === 'off');
   if (!available) return null;
   return (
     <SettingsCard
@@ -131,14 +104,22 @@ const BILLING_KEY_BY_PROVIDER = new Map<string, I18nKey>([
   ['opencode-go', 'settings.providers.card.billing.subscription'],
 ]);
 
+const revealDisabledProvider = (row: HTMLDivElement | null) => {
+  row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+};
+
 interface ProviderGridProps {
   providers: readonly GridProvider[];
-  integrations: readonly IntegrationInfo[] | null;
+  catalog: IntegrationCatalog | null;
   directory: string | null;
+  runtimeKey: string;
+  reloadRevision: number;
   onSelect: (providerId: string) => void;
   onConnect: () => void;
-  onOpenClassification: () => void;
-  disabledProviders?: readonly string[] | null;
+  onOpenClassification: (() => void) | null;
+  disabledProviders: DisabledProviderList;
+  toggleLockReason?: string;
+  requestedProviderId?: string;
   onEnableProvider?: (providerId: string) => void;
 }
 
@@ -147,7 +128,7 @@ const useProjectProviderIds = (providers: readonly GridProvider[], directory: st
 
   React.useEffect(() => {
     let cancelled = false;
-    const query = directory ? `?directory=${encodeURIComponent(directory)}` : '';
+    const query = directory ? `?directory=${encodeURIComponent(directory)}` : '?machineOnly=1';
     void Promise.all(providers.map(async (provider) => {
       try {
         const response = await runtimeFetch(`/api/provider/${encodeURIComponent(provider.id)}/source${query}`, {
@@ -191,15 +172,22 @@ const StatusPill: React.FC<{ status: ProviderCardStatus }> = ({ status }) => {
   return <SettingsCardPill tone={tone}>{label}</SettingsCardPill>;
 };
 
-export const ProviderGrid: React.FC<ProviderGridProps> = ({ providers, integrations, directory, onSelect, onConnect, onOpenClassification, disabledProviders, onEnableProvider }) => {
+export const ProviderGrid: React.FC<ProviderGridProps> = ({ providers, catalog, directory, runtimeKey, reloadRevision, onSelect, onConnect, onOpenClassification, disabledProviders, requestedProviderId, onEnableProvider, toggleLockReason }) => {
   const { t } = useI18n();
   const [query, setQuery] = React.useState('');
+  const integrations = catalog?.integrations ?? null;
+  const policyConfig = useProviderPolicyConfig(directory, runtimeKey, reloadRevision);
+  const blocked = React.useMemo(() => listBlockedProviders(policyConfig, catalog, providers, disabledProviders),
+    [policyConfig, catalog, providers, disabledProviders]);
   const projectIds = useProjectProviderIds(providers, directory);
   const alphabetical = React.useMemo(() => [...providers].sort((a, b) =>
     (a.name || a.id).localeCompare(b.name || b.id, undefined, { sensitivity: 'base' })), [providers]);
   const filtered = rankByQuery(alphabetical, query, (provider) => [provider.name || provider.id, provider.id]);
+  const filteredBlocked = rankByQuery(blocked, query, (provider) => [provider.name, provider.id]);
+  const hasProviders = providers.length > 0 || blocked.length > 0;
   const hasQuery = query.trim().length > 0;
   const locked = useEnterpriseMode();
+  const machineLock = React.useContext(MachineCredentialLock);
 
   return (
     <SettingsPageLayout
@@ -207,27 +195,58 @@ export const ProviderGrid: React.FC<ProviderGridProps> = ({ providers, integrati
       namedBySidebar
       className="[&>section:first-of-type]:pt-8"
     >
-      {locked ? <EnterpriseProvidersNotice directory={directory} integrations={integrations} /> : null}
+      {locked ? (
+        <EnterpriseProvidersNotice
+          restricted={policyConfig?.policies.some((policy) => policy.effect === 'deny') ?? null}
+        />
+      ) : null}
+      {machineLock && <p className="typography-meta text-muted-foreground">{machineLock}: {t('settings.providers.enterpriseMode')}</p>}
       <SettingsCardToolbar
-        search={providers.length > 0 ? { value: query, onChange: setQuery, placeholder: t('settings.providers.grid.searchPlaceholder') } : null}
+        search={hasProviders ? { value: query, onChange: setQuery, placeholder: t('settings.providers.grid.searchPlaceholder') } : null}
         actions={<SettingsProjectSelector className="min-w-0 w-56" />}
       />
 
-      {providers.length === 0 ? (
+      {!hasProviders ? (
         <p className="py-6 typography-meta text-muted-foreground">{t('settings.providers.grid.empty')}</p>
-      ) : filtered.length === 0 ? (
+      ) : filtered.length === 0 && filteredBlocked.length === 0 ? (
         <p className="py-6 typography-meta text-muted-foreground">{t('settings.providers.grid.noMatches', { query: query.trim() })}</p>
       ) : null}
 
+      {filteredBlocked.length > 0 ? (
+        <SettingsSection title={t('settings.providers.blocked.title')} className="pb-6" contentClassName="space-y-3">
+          <ul className="space-y-3">
+            {filteredBlocked.map(({ id, name, policy }) => (
+              <li key={id} className="space-y-1 [overflow-wrap:anywhere]">
+                <div className="flex flex-wrap items-center gap-x-2">
+                  <bdi className="typography-ui-label font-medium text-foreground">{name}</bdi>
+                  {name !== id ? <code dir="ltr" className="typography-meta text-muted-foreground">{id}</code> : null}
+                </div>
+                <p className="typography-meta text-muted-foreground">
+                  {policy.path ? <bdi dir="ltr">{policy.path}</bdi> : t('settings.providers.blocked.sourceUnavailable')}
+                </p>
+                <p className="typography-meta text-muted-foreground">
+                  <code dir="ltr">{`provider.use ${JSON.stringify(policy.resource)} → ${policy.effect}`}</code>
+                </p>
+              </li>
+            ))}
+          </ul>
+          <div className="typography-meta">
+            <SettingsInlineLink onClick={() => { void openExternalUrl(PROVIDER_POLICIES_DOCS_URL); }}>
+              {t('settings.providers.blocked.docs')}
+            </SettingsInlineLink>
+          </div>
+        </SettingsSection>
+      ) : null}
+
       <div className={SETTINGS_CARD_GRID_CLASS}>
-        {hasQuery || locked ? null : (
+        {hasQuery || locked || machineLock ? null : (
           <SettingsAddCard
             label={t('settings.providers.grid.connect')}
             hint={t('settings.providers.grid.connectHint')}
             onClick={onConnect}
           />
         )}
-        {hasQuery ? null : <ClassificationCard onOpen={onOpenClassification} />}
+        {!hasQuery && onOpenClassification ? <ClassificationCard onOpen={onOpenClassification} /> : null}
         {filtered.map((provider) => {
           const status = getProviderCardStatus({
             integrations,
@@ -259,19 +278,25 @@ export const ProviderGrid: React.FC<ProviderGridProps> = ({ providers, integrati
         })}
       </div>
 
-      {disabledProviders && disabledProviders.length > 0 && onEnableProvider ? (
+      {disabledProviders.ids.length > 0 && onEnableProvider ? (
         <SettingsSection title={t('settings.providers.disabled.title')} info={t('settings.providers.disabled.info')}>
           <div className="space-y-1">
-            {disabledProviders.map((providerId) => (
-              <div key={providerId} className="flex items-center gap-2 py-1">
+            {disabledProviders.ids.map((providerId) => (
+              <div
+                key={providerId}
+                ref={providerId === requestedProviderId ? revealDisabledProvider : undefined}
+                data-settings-search-highlight={providerId === requestedProviderId ? 'true' : undefined}
+                className="flex items-center gap-2 py-1"
+              >
                 <ProviderLogo providerId={providerId} className="size-4 shrink-0 opacity-60" />
                 <span className="min-w-0 flex-1 truncate typography-ui-label text-muted-foreground">{providerId}</span>
-                <Button size="xs" variant="outline" className="!font-normal" onClick={() => onEnableProvider(providerId)}>
+                <Button size="xs" variant="outline" className="!font-normal" disabled={Boolean(toggleLockReason)} title={toggleLockReason} onClick={() => onEnableProvider(providerId)}>
                   {t('settings.providers.disabled.enable')}
                 </Button>
               </div>
             ))}
           </div>
+          {toggleLockReason ? <p className="typography-meta text-muted-foreground">{toggleLockReason}</p> : null}
         </SettingsSection>
       ) : null}
     </SettingsPageLayout>

@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Icon } from "@/components/icon/Icon";
 import { requestFileAccess, type DesktopSettings } from '@/lib/desktop';
 import { loadDesktopSettings, updateDesktopSettings } from '@/lib/persistence';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type I18nKey } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { openExternalUrl } from '@/lib/url';
 import { getRuntimeApiBaseUrl } from '@/lib/runtime-switch';
@@ -19,6 +19,7 @@ import { useDurationTickerNow, useWaitingBlink } from '@/hooks/useDurationTicker
 import { SettingsChipGroup, SettingsFieldRow, SettingsSection, SettingsStackedField, SettingsGroupTitle, SETTINGS_FIELD_LABEL_CLASS, SETTINGS_CALLOUT_TITLE_CLASS, SETTINGS_DESCRIPTION_CLASS, SETTINGS_HELPER_CLASS, SETTINGS_SELECT_ROW_TRIGGER_CLASS } from '@/components/sections/shared/SettingsSection';
 import { SettingsInfoHint } from '@/components/sections/shared/SettingsInfoHint';
 import { SETTINGS_LINK_CLASS } from '@/components/sections/classification/JevAccessNote';
+import { requireOkTunnelStatus, useSavedTunnelLoad } from './useSavedTunnelLoad';
 
 type TunnelState =
   | 'checking'
@@ -59,7 +60,7 @@ const SESSION_TTL_OPTIONS: TtlOption[] = [
 const MANAGED_REMOTE_TUNNEL_DOC_URL = 'https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/';
 const MANAGED_LOCAL_TUNNEL_DOC_URL = 'https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/configuration-file/';
 
-const TUNNEL_MODE_OPTIONS: Array<{ value: TunnelMode; labelKey: string; tooltipKey: string }> = [
+const TUNNEL_MODE_OPTIONS: Array<{ value: TunnelMode; labelKey: I18nKey; tooltipKey: I18nKey }> = [
   {
     value: 'quick',
     labelKey: 'settings.openchamber.tunnel.option.mode.quick.label',
@@ -110,7 +111,7 @@ const SESSION_BADGES = {
   'managed-local': { labelKey: 'settings.openchamber.tunnel.badge.local', tone: 'success' },
   serve: { labelKey: 'settings.openchamber.tunnel.badge.serve', tone: 'success' },
   funnel: { labelKey: 'settings.openchamber.tunnel.badge.funnel', tone: 'warning' },
-} as const satisfies Record<TunnelMode, { labelKey: string; tone: keyof typeof BADGE_TONE_CLASSES }>;
+} as const satisfies Record<TunnelMode, { labelKey: I18nKey; tone: keyof typeof BADGE_TONE_CLASSES }>;
 
 const isTunnelMode = (value: string): value is TunnelMode => TUNNEL_MODE_OPTIONS.some((option) => option.value === value);
 
@@ -400,7 +401,6 @@ const createPresetId = (): string => {
 export const TunnelSettings: React.FC = () => {
   const { t } = useI18n();
   const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
-  const tUnsafe = React.useCallback((key: string) => t(key as Parameters<typeof t>[0]), [t]);
   const [state, setState] = React.useState<TunnelState>('checking');
   const checkingBlink = useWaitingBlink(state === 'checking');
   const [enterpriseLocked, setEnterpriseLocked] = React.useState(false);
@@ -567,6 +567,8 @@ export const TunnelSettings: React.FC = () => {
     }
   }, [applyDependencyCheck]);
 
+  const savedTunnelModeRef = React.useRef<TunnelMode | null>(null);
+
   const checkAvailabilityAndStatus = React.useCallback(async (signal: AbortSignal) => {
     try {
       const [checkRes, statusRes, loadedSettings, providersRes] = await Promise.all([
@@ -577,7 +579,7 @@ export const TunnelSettings: React.FC = () => {
       ]);
 
       const checkData = (await checkRes.json()) as TunnelCheckResponse;
-      const statusData = (await statusRes.json()) as TunnelStatusResponse;
+      const statusData = (await requireOkTunnelStatus(statusRes).json()) as TunnelStatusResponse;
       const settingsData: DesktopSettings = loadedSettings ?? {};
       const providersData = providersRes.ok ? await providersRes.json() : {};
 
@@ -587,7 +589,7 @@ export const TunnelSettings: React.FC = () => {
         ? statusData.ttlConfig.sessionTtlMs
         : settingsData.tunnelSessionTtlMs ?? 8 * 60 * 60 * 1000;
 
-      const loadedMode: TunnelMode = toUiTunnelMode(statusData.mode ?? settingsData.tunnelMode);
+      const loadedMode: TunnelMode = savedTunnelModeRef.current ?? toUiTunnelMode(statusData.mode ?? settingsData.tunnelMode);
       const loadedProvider = settingsData.tunnelProvider ?? 'cloudflare';
       const loadedManagedLocalConfigPath = settingsData.managedLocalTunnelConfigPath ?? null;
       const dependencyAvailable = applyDependencyCheck(checkData, loadedProvider);
@@ -634,23 +636,21 @@ export const TunnelSettings: React.FC = () => {
           bootstrapExpiresAt: typeof statusData.bootstrapExpiresAt === 'number' ? statusData.bootstrapExpiresAt : null,
         });
         setState('active');
-        return;
+        return true;
       }
 
       setState(dependencyAvailable ? 'idle' : 'not-available');
+      return true;
     } catch {
       if (!signal.aborted) {
         setState('error');
         setErrorMessage(t('settings.openchamber.tunnel.toast.checkAvailabilityFailed'));
       }
+      return false;
     }
   }, [applyDependencyCheck, t]);
 
-  React.useEffect(() => {
-    const controller = new AbortController();
-    void checkAvailabilityAndStatus(controller.signal);
-    return () => controller.abort();
-  }, [checkAvailabilityAndStatus]);
+  const { hasLoaded, isReloading, reloadIfUnread } = useSavedTunnelLoad(checkAvailabilityAndStatus);
 
   React.useEffect(() => {
     if (!tunnelInfo?.connectUrl) {
@@ -728,8 +728,9 @@ export const TunnelSettings: React.FC = () => {
   }) => {
     setIsSavingMode(true);
     try {
-      await updateDesktopSettings(payload);
+      if (!(await updateDesktopSettings(payload)).ok) throw new Error('Tunnel settings write failed');
       if (Object.prototype.hasOwnProperty.call(payload, 'tunnelMode') && payload.tunnelMode) {
+        savedTunnelModeRef.current = payload.tunnelMode;
         setTunnelMode(payload.tunnelMode);
       }
       if (payload.tunnelHttpsPort !== undefined) {
@@ -1054,11 +1055,9 @@ export const TunnelSettings: React.FC = () => {
       setState('idle');
     }
 
-    await saveTunnelSettings({
-      tunnelMode: value,
-      managedRemoteTunnelPresets,
-    });
-  }, [managedRemoteTunnelPresets, saveTunnelSettings, state]);
+    await saveTunnelSettings({ tunnelMode: value });
+    reloadIfUnread();
+  }, [reloadIfUnread, saveTunnelSettings, state]);
 
   const persistSelectedPreset = React.useCallback(async (preset: ManagedRemoteTunnelPreset, presets: ManagedRemoteTunnelPreset[]) => {
     try {
@@ -1196,7 +1195,7 @@ export const TunnelSettings: React.FC = () => {
   }
 
   const controlsBusy = isSavingMode || state === 'starting' || state === 'stopping';
-  const modeLabel = tUnsafe(TUNNEL_MODE_OPTIONS.find((option) => option.value === tunnelMode)?.labelKey ?? 'settings.openchamber.tunnel.option.mode.quick.label');
+  const modeLabel = t(TUNNEL_MODE_OPTIONS.find((option) => option.value === tunnelMode)?.labelKey ?? 'settings.openchamber.tunnel.option.mode.quick.label');
 
   return (
     <>
@@ -1266,8 +1265,8 @@ export const TunnelSettings: React.FC = () => {
               }}
               options={tunnelModeOptions.map((option) => ({
                 value: option.value,
-                label: tUnsafe(option.labelKey),
-                tooltip: tUnsafe(option.tooltipKey),
+                label: t(option.labelKey),
+                tooltip: t(option.tooltipKey),
                 disabled: controlsBusy,
               }))}
             />
@@ -1357,7 +1356,7 @@ export const TunnelSettings: React.FC = () => {
           </p>
         )}
 
-        {tunnelMode === 'managed-remote' && (
+        {tunnelMode === 'managed-remote' && hasLoaded && (
           <div data-settings-item="tunnel.managed-remote" className="oc-tile space-y-2 rounded-lg p-3">
             {typeof suggestedConnectorPort === 'number' && (
               <div className="rounded-md bg-[var(--status-info-background)]/60 px-2 py-1.5">
@@ -1672,7 +1671,7 @@ export const TunnelSettings: React.FC = () => {
               onClick={handleStart}
               disabled={
                 state === 'starting'
-                || isSavingMode
+                || isSavingMode || isReloading
                 || (tunnelMode === 'managed-remote' && !selectedPreset)
                 || (tunnelMode === 'managed-local' && isManagedLocalConfigPathInvalid)
               }

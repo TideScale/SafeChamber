@@ -131,7 +131,9 @@ OPENCHAMBER_UI_PASSWORD='secret' openchamber startup enable
 openchamber startup enable --port 3000 --api-only --host 0.0.0.0 --ui-password secret
 ```
 
-`startup enable`은 현재 환경의 스냅샷을 서비스에 저장해, 같은 셸에서 `openchamber`를 직접 실행한 것에 더 가깝게 동작하게 합니다. provider 토큰, `PATH`, SSH agent 설정, 기타 CLI auth/config 환경 변수가 유지됩니다. 데스크톱 앱 자체 설정이나 관리형 OpenCode의 비밀번호처럼 실행 중인 OpenChamber가 해당 셸에 넣은 변수는 제외됩니다. 최소한의 서비스 환경을 원하면 `--no-env-snapshot`을 사용하세요.
+`startup enable`은 현재 환경의 스냅샷을 서비스에 저장해, 같은 셸에서 `openchamber`를 직접 실행한 것에 더 가깝게 동작하게 합니다. provider 토큰, SSH agent 설정, 기타 CLI auth/config 환경 변수는 유지되지만 `PATH`는 저장되지 않습니다. 데스크톱 앱 자체 설정이나 관리형 OpenCode의 비밀번호처럼 실행 중인 OpenChamber가 해당 셸에 넣은 변수는 제외됩니다. 최소한의 서비스 환경을 원하면 `--no-env-snapshot`을 사용하세요.
+
+Linux에서는 `DISPLAY`, `WAYLAND_DISPLAY`, 입력기 설정처럼 다시 로그인하면 낡아지는 로그인 세션 값도 스냅샷에서 제외됩니다. 이전 버전으로 Linux에서 서비스를 활성화했다면, 서비스가 사용할 환경의 셸에서 원래 옵션과 함께(명령 앞에 `OPENCHAMBER_UI_PASSWORD`를 지정했다면 그것도 다시 지정해서) `openchamber startup enable`을 다시 실행하세요. 그러면 스냅샷이 다시 작성됩니다. 서비스만 재시작하면 이전 스냅샷이 그대로 남습니다.
 
 시작 서비스는 `--port`, `--host`, `--ui-password`, `--api-only`를 기억합니다. CLI 재시작과 업데이트 재시작은 이 저장된 설정을 다시 사용합니다.
 
@@ -152,9 +154,9 @@ openchamber tunnel stop --port 3000
 
 터널을 중지해도 서비스나 앱은 재시작되지 않습니다.
 
-## "OpenCode is restarting"
+## "OpenCode가 응답하지 않습니다"
 
-서버가 시작되거나 재시작되는 동안 OpenChamber는 "OpenCode is restarting" 상태를 표시하고 준비가 끝날 때까지 요청을 일시 중지합니다. 실행 직후나 재시작 직후에는 정상적인 동작입니다. 이 상태가 계속 사라지지 않으면 [OpenCode 연결](/ko/troubleshooting/opencode-connection/)을 참고하세요.
+OpenChamber 시작이 느리면 OpenCode가 준비될 때까지 **시작이 예상보다 오래 걸리고 있습니다…**가 표시됩니다. 나중에 OpenCode가 응답을 멈추면 OpenChamber는 **OpenCode가 응답하지 않습니다**와 함께 **OpenCode 다시 시작**, **다시 확인**, **로그 복사**를 표시합니다. 그동안에도 계속 읽고 작성할 수 있으며, 전송은 OpenCode가 돌아올 때까지 기다립니다. OpenCode가 돌아오지 않으면 [OpenCode 연결](/ko/troubleshooting/opencode-connection/)을 참고하세요.
 
 ## 관련 항목
 

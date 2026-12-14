@@ -3,6 +3,10 @@ import { z } from 'zod';
 import { AUTO_MODEL_REF, BUILTIN_CATEGORIES, ZEN_JEV_PROMOTION_ACTIVE, isAutoModel } from './defaults.js';
 import { createRoutingStore, parseEffectiveConfig } from './store.js';
 import { buildPermissionRequest, buildProbeRequest, buildRoutingRequest, createJevClient, decidePermission, decideRouting, isProbeAnswer } from './jev.js';
+import { jsonObjectSchema, safetyActionFor } from './safety-action.js';
+import type { SafetyAction, ToolCallInput } from './safety-action.js';
+import { holdMessage, safetyRuleFor } from './safety-rules.js';
+import { registerPermissionEvaluateRoute } from '../permission-auto-accept/hook.js';
 import {
   CLASSIFIER_SOURCES,
   classifierEndpoint,
@@ -20,12 +24,14 @@ import { isRecord } from '../shared/object-guards.js';
 import type { LegacyAuthFile } from '../opencode/auth.js';
 import type { CustomEndpoint, RoutingCategory, RoutingConfig, RoutingModel } from './store.js';
 import type { HistoryEntry } from './history.js';
-import type { RoutingPermission } from './jev.js';
 import type { JsonValue } from '../shared/json-values.js';
-import type { AutoSelectionInput, CacheHoldInput, CustomEndpointInput, PermissionVerdict, PublicCustomEndpoint, RoutingAttempt, RoutingBody, RoutingBroadcastProperties, RoutingModelRef, RoutingRuntimeOptions, Selection, SessionScope } from './contracts.js';
+import type { Application, ExpressFactory, Request } from '../shared/http-contracts.js';
+import type { AutoSelectionInput, CacheHoldInput, CustomEndpointInput, HookPermissionEvent, HookPermissionVerdict, PublicCustomEndpoint, RoutingAttempt, RoutingBody, RoutingBroadcastProperties, RoutingModelRef, RoutingRuntimeOptions, Selection, SessionScope } from './contracts.js';
 
 const HISTORY_TIMEOUT_MS = 2500;
-const PERMISSION_DECISION_TTL_MS = 15 * 60 * 1000;
+const HOOK_DECISION_TTL_MS = 60_000;
+const HOOK_DECISION_LIMIT = 500;
+const TOOL_CALL_READ_TIMEOUT_MS = 1000;
 
 const errorMessage = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
@@ -75,6 +81,10 @@ export const routingRequestTextOf = (body: RoutingBody) => `${requestTextOf(body
 
 const agentBodySchema = z.object({ agent: z.string().trim().min(1) });
 
+const toolCallSchema = z.object({ type: z.literal('tool'), id: z.string(), name: z.string(), state: z.object({ input: jsonObjectSchema }) });
+const messageContentSchema = z.object({ content: z.array(z.unknown()) });
+
+
 const catalogResponseSchema = z.object({
   data: z.array(z.object({
     providerID: z.string(),
@@ -87,6 +97,7 @@ const customEndpointInputSchema = z.object({
   url: z.string().trim().min(1).max(2000),
   model: z.string().trim().min(1).max(200),
   key: z.string().trim().max(4000).nullable().optional(),
+  format: z.literal('decisions').nullable().optional(),
 });
 
 const toModelRef = (model: RoutingModel, variant: string | null) => {
@@ -142,9 +153,11 @@ export function createRoutingRuntime({
   readConfigEntries = null,
   readSessionAgent = null,
   isSessionWarm = () => false,
+  readToolCall = null,
+  afterAgentSwitch = null,
   now = Date.now,
 }: RoutingRuntimeOptions) {
-  const permissionDecisions = new Map<JsonValue, { at: number; result: PermissionVerdict }>();
+  const hookDecisions = new Map<string, { at: number; result: Promise<HookPermissionVerdict> }>();
   const autoSessions = new Map<string, { directory: string | null; at: number }>();
   const AUTO_SESSION_LIMIT = 1000;
   const routedAgents = new Map<string, { agent: string; previous: string }>();
@@ -183,9 +196,17 @@ export function createRoutingRuntime({
     };
   };
 
-  const describeCustomEndpoint = (endpoint: CustomEndpoint | null, pinned: boolean): PublicCustomEndpoint | null => (endpoint
-    ? { url: endpoint.url, model: endpoint.model, keyPresent: Boolean(endpoint.key), pinned }
-    : null);
+  const describeCustomEndpoint = (endpoint: CustomEndpoint | null, pinned: boolean): PublicCustomEndpoint | null => {
+    if (!endpoint) return null;
+    const described: PublicCustomEndpoint = {
+      url: endpoint.url,
+      model: endpoint.model,
+      keyPresent: Boolean(endpoint.key),
+      pinned,
+    };
+    if (endpoint.format) described.format = endpoint.format;
+    return described;
+  };
 
   const pinnedEndpointError = () => Object.assign(
     new Error('The custom endpoint is set by your administrator and cannot be changed here'),
@@ -213,6 +234,7 @@ export function createRoutingRuntime({
   };
 
   const publishUpdated = async () => {
+    hookDecisions.clear();
     const state = await describe();
     broadcast('openchamber:routing.updated', {
       available: state.available,
@@ -419,36 +441,65 @@ export function createRoutingRuntime({
     });
     if (!resolved) return null;
     await applySessionSelection(sessionId, directory, resolved);
+    if (resolved.agent && directory) await afterAgentSwitch?.(sessionId, directory);
     return resolved.decision;
   };
 
-  const evaluatePermission = async (permission: RoutingPermission | null | undefined, directory?: JsonValue) => {
-    if (!permission?.id) return { action: 'hold' };
-    const cached = permissionDecisions.get(permission.id);
-    if (cached && now() - cached.at < PERMISSION_DECISION_TTL_MS) return cached.result;
-    const [config, access] = await Promise.all([store.readConfig(), resolveAccess()]);
-    if (!access.endpoint) return { action: 'hold', unavailable: true };
-    let result: PermissionVerdict;
-    try {
-      const { answers } = await jev.ask(buildPermissionRequest(permission), access.endpoint);
-      const verdict = decidePermission(answers, { threshold: config.safetyNet.threshold });
-      result = verdict.hold
-        ? { action: 'hold', score: verdict.score, kind: verdict.kind }
-        : { action: 'accept', score: verdict.score, kind: verdict.kind };
-    } catch (error) {
-      const skipped = errorMessage(error);
-      broadcast('openchamber:routing.safety-skipped', {
-        permissionId: permission.id, sessionId: permission.sessionID, directory: directory ?? null, error: skipped,
-      });
-      return { action: 'hold', skipped };
+  const readCall = readToolCall ?? (async ({ sessionID, messageID, id }: { sessionID: string; messageID: string; id: string }): Promise<ToolCallInput | null> => {
+    const message = await openCodeClient(null).session.message.get(
+      { sessionID, messageID },
+      { signal: AbortSignal.timeout(TOOL_CALL_READ_TIMEOUT_MS) },
+    );
+    for (const part of messageContentSchema.safeParse(message).data?.content ?? []) {
+      const call = toolCallSchema.safeParse(part);
+      if (call.success && call.data.id === id) return { name: call.data.name, input: call.data.state.input };
     }
-    if (result.action === 'hold') {
-      broadcast('openchamber:routing.permission-held', {
-        permissionId: permission.id, sessionId: permission.sessionID, directory: directory ?? null, score: result.score, kind: result.kind,
-      });
+    return null;
+  });
+
+  const classifyHookAction = async (action: SafetyAction): Promise<HookPermissionVerdict> => {
+    const { endpoint } = await resolveAccess();
+    if (!endpoint) return { effect: 'ask', reason: 'unavailable', kind: null };
+    const { answers } = await jev.ask(buildPermissionRequest(action), endpoint);
+    const verdict = decidePermission(answers);
+    return verdict.hold
+      ? { effect: 'ask', reason: 'classifier', kind: verdict.kind, category: verdict.category, message: holdMessage(verdict.kind) }
+      : { effect: 'allow', reason: 'classifier', kind: null, category: verdict.category };
+  };
+
+  const evaluateHookPermission = async (event: HookPermissionEvent): Promise<HookPermissionVerdict> => {
+    let call: ToolCallInput | null = null;
+    if (event.source) {
+      try {
+        call = await readCall({ sessionID: event.sessionID, messageID: event.source.messageID, id: event.source.id });
+      } catch (error) {
+        console.warn('[routing] tool call unavailable, judging the permission request alone:', errorMessage(error));
+      }
     }
-    permissionDecisions.set(permission.id, { at: now(), result });
-    return result;
+    const action = safetyActionFor(event, call);
+    const rule = safetyRuleFor(action);
+    if (rule) return { effect: 'ask', reason: rule.rule, kind: rule.kind, message: holdMessage(rule.kind) };
+
+    const key = JSON.stringify(action);
+    const cached = hookDecisions.get(key);
+    if (cached && now() - cached.at < HOOK_DECISION_TTL_MS) return cached.result;
+    const result = classifyHookAction(action).catch((error): HookPermissionVerdict => {
+      broadcast('openchamber:routing.safety-skipped', { sessionId: event.sessionID, directory: null, error: errorMessage(error) });
+      return { effect: 'ask', reason: 'error', kind: null, error: errorMessage(error) };
+    });
+    hookDecisions.delete(key);
+    hookDecisions.set(key, { at: now(), result });
+    while (hookDecisions.size > HOOK_DECISION_LIMIT) {
+      const oldest = hookDecisions.keys().next();
+      if (!oldest.done) hookDecisions.delete(oldest.value);
+    }
+    const verdict = await result;
+    if (verdict.reason !== 'classifier' && hookDecisions.get(key)?.result === result) hookDecisions.delete(key);
+    return verdict;
+  };
+
+  const registerRoutes = (app: Application, express: Pick<ExpressFactory, 'json'>, authorize: (req: Pick<Request, 'socket' | 'headers'>) => boolean) => {
+    registerPermissionEvaluateRoute(app, express, { authorizeRequest: authorize, evaluate: evaluateHookPermission });
   };
 
   const legacySafetyNetEnabled = async () => {
@@ -457,10 +508,6 @@ export function createRoutingRuntime({
     } catch {
       return false;
     }
-  };
-
-  const forgetPermission = (permissionId: string) => {
-    permissionDecisions.delete(permissionId);
   };
 
   const updateConfig = async (input: Parameters<typeof parseEffectiveConfig>[0]) => {
@@ -506,17 +553,28 @@ export function createRoutingRuntime({
     return publishUpdated();
   };
 
+  const parseCustomEndpointInput = (input: CustomEndpointInput) => {
+    const parsed = customEndpointInputSchema.safeParse(input);
+    if (!parsed.success) {
+      const message = parsed.error.issues[0]?.path[0] === 'format'
+        ? 'Unknown endpoint format'
+        : 'A URL and a model are required';
+      throw Object.assign(new Error(message), { status: 400 });
+    }
+    return parsed.data;
+  };
+
   const setCustomEndpoint = async (input: CustomEndpointInput) => {
     if (readPinnedEndpoint()) throw pinnedEndpointError();
     if (enterpriseMode()) throw Object.assign(new Error(ENTERPRISE_MODE_ERROR), { status: 403 });
-    const parsed = customEndpointInputSchema.safeParse(input);
-    if (!parsed.success) throw Object.assign(new Error('A URL and a model are required'), { status: 400 });
-    const { model, key } = parsed.data;
-    const url = parseCustomEndpointUrl(parsed.data.url);
+    const { url: rawUrl, model, key, format } = parseCustomEndpointInput(input);
+    const url = parseCustomEndpointUrl(rawUrl);
     const keepKey = key === undefined || key === '';
-    const savedKey = keepKey ? (await store.readCustomEndpoint())?.key : key;
+    const previous = keepKey ? await store.readCustomEndpoint() : null;
+    const savedKey = previous?.url === url ? previous.key : key;
     const endpoint: CustomEndpoint = { url, model };
     if (savedKey) endpoint.key = savedKey;
+    if (format) endpoint.format = format;
     await store.writeCustomEndpoint(endpoint);
     if (key !== null) await store.writeClassifierSource('custom');
     return publishUpdated();
@@ -528,21 +586,28 @@ export function createRoutingRuntime({
     return publishUpdated();
   };
 
-  const testClassifier = async (draft?: CustomEndpointInput) => {
+  const testClassifier = async (draft?: CustomEndpointInput, savedCustom = false) => {
     let source;
     let endpoint;
     if (draft !== undefined) {
       if (readPinnedEndpoint()) throw pinnedEndpointError();
       if (enterpriseMode()) throw Object.assign(new Error(ENTERPRISE_MODE_ERROR), { status: 403 });
-      const parsed = customEndpointInputSchema.safeParse(draft);
-      if (!parsed.success) throw Object.assign(new Error('A URL and a model are required'), { status: 400 });
-      const key = parsed.data.key || (await store.readCustomEndpoint())?.key;
+      const parsed = parseCustomEndpointInput(draft);
       source = 'custom';
-      const customEndpoint: CustomEndpoint = { url: parseCustomEndpointUrl(parsed.data.url), model: parsed.data.model };
+      const customEndpoint: CustomEndpoint = { url: parseCustomEndpointUrl(parsed.url), model: parsed.model };
+      const previous = parsed.key === null || parsed.key ? null : await store.readCustomEndpoint();
+      const key = parsed.key || (previous?.url === customEndpoint.url ? previous.key : undefined);
       if (key) customEndpoint.key = key;
+      if (parsed.format) customEndpoint.format = parsed.format;
       endpoint = classifierEndpoint('custom', {
         customEndpoint,
       });
+    } else if (savedCustom) {
+      const pinned = readPinnedEndpoint();
+      if (enterpriseMode() && !pinned) throw Object.assign(new Error(ENTERPRISE_MODE_ERROR), { status: 403 });
+      const customEndpoint = pinned ?? await store.readCustomEndpoint();
+      source = 'custom';
+      endpoint = customEndpoint ? classifierEndpoint('custom', { customEndpoint }) : null;
     } else {
       const access = await resolveAccess();
       source = access.classifier.effective;
@@ -565,14 +630,6 @@ export function createRoutingRuntime({
 
   const currentClassifierEndpoint = async () => (await resolveAccess()).endpoint;
 
-  const heldPermissions = () => {
-    const held = [];
-    for (const [permissionId, entry] of permissionDecisions) {
-      if (entry.result.action === 'hold') held.push({ permissionId, score: entry.result.score, kind: entry.result.kind });
-    }
-    return held;
-  };
-
   return {
     describe,
     classifierEndpoint: currentClassifierEndpoint,
@@ -581,9 +638,8 @@ export function createRoutingRuntime({
     resolveAutoSelection,
     applySessionSelection,
     routeSend,
-    evaluatePermission,
-    forgetPermission,
-    heldPermissions,
+    evaluateHookPermission,
+    registerRoutes,
     legacySafetyNetEnabled,
     updateConfig,
     setToken,

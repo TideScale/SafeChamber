@@ -1275,15 +1275,15 @@ describe('createWebSourceControlAPI', () => {
       .mockResolvedValueOnce(Response.json({ connected: true, items: [{ id: 'octo', login: 'octo', avatarUrl: 'javascript:alert(1)' }] }));
     const project = { owner: 'openchamber', repo: 'openchamber' };
 
-    await api.changeRequestSetLabels({ ...mutationContext, labels: ['bug'] });
-    await api.issueSetLabels({ ...mutationContext, labels: [] });
+    await api.changeRequestSetLabels({ ...mutationContext, labels: ['bug'], add: ['bug'], remove: [] });
+    await api.issueSetLabels({ ...mutationContext, labels: [], add: [], remove: ['bug'] });
     await api.changeRequestSetReviewers({ ...mutationContext, reviewers: ['octo'] });
     await expect(api.referenceLabels(readContext, project)).resolves.toEqual([{ name: 'bug', color: 'd73a4a' }, { name: 'docs' }]);
     await expect(api.referenceReviewers(readContext, project)).resolves.toEqual([{ id: 'octo', login: 'octo', avatarUrl: 'https://avatars/octo' }]);
     await expect(api.referenceLabels(readContext, project)).rejects.toThrow('not connected');
     await expect(api.referenceReviewers(readContext, project)).rejects.toThrow('invalid user');
 
-    expect(runtimeFetchMock).toHaveBeenNthCalledWith(1, '/api/source-control/github/pr/labels', expect.objectContaining({ body: expect.stringContaining('"labels":["bug"]') }));
+    expect(runtimeFetchMock).toHaveBeenNthCalledWith(1, '/api/source-control/github/pr/labels', expect.objectContaining({ body: expect.stringContaining('"labels":["bug"],"add":["bug"],"remove":[]') }));
     expect(runtimeFetchMock).toHaveBeenNthCalledWith(2, '/api/source-control/github/issues/labels', expect.anything());
     expect(runtimeFetchMock).toHaveBeenNthCalledWith(3, '/api/source-control/github/pr/reviewers', expect.objectContaining({ body: expect.stringContaining('"reviewers":["octo"]') }));
     expect(runtimeFetchMock).toHaveBeenNthCalledWith(4, '/api/source-control/github/references/labels', expect.objectContaining({
@@ -1454,6 +1454,28 @@ describe('createWebSourceControlAPI', () => {
     await expect(createWebSourceControlAPI({ fetch: runtimeFetchMock }).changeRequestCreate({
       ...createMutationContext, title: 'Create',
     })).rejects.toMatchObject({ code: 'SOURCE_CONTROL_MUTATION_OUTCOME_UNKNOWN' });
+  });
+
+  it('keeps a confirmed plain-HTTP instance confirmed on capabilities, auth status and token save', async () => {
+    const api = createWebSourceControlAPI({ fetch: runtimeFetchMock });
+    const confirmed = { provider: 'gitlab', instance: 'http://192.168.1.20:8080/', insecureHttpConfirmed: true };
+    const confirmedQuery = new URLSearchParams({ instance: 'http://192.168.1.20:8080', allowInsecureHttp: '1' });
+    const status = { connected: false, accounts: [], cli: { available: false, disabled: true, active: false } };
+    runtimeFetchMock.mockResolvedValueOnce(Response.json({ identity: { provider: 'gitlab', instance: 'http://192.168.1.20:8080' } }));
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(status));
+    runtimeFetchMock.mockResolvedValueOnce(Response.json({ connected: true }));
+    runtimeFetchMock.mockResolvedValueOnce(Response.json(status));
+
+    await api.capabilities(confirmed);
+    await expect(api.authStatus(confirmed)).resolves.toMatchObject({ instance: 'http://192.168.1.20:8080' });
+    await api.authSetToken(confirmed, 'secret-token');
+
+    expect(runtimeFetchMock.mock.calls.map(([path, init]) => [path, init?.query])).toEqual([
+      ['/api/source-control/gitlab/capabilities', confirmedQuery],
+      ['/api/source-control/gitlab/auth/status', confirmedQuery],
+      ['/api/source-control/gitlab/auth/token', confirmedQuery],
+      ['/api/source-control/gitlab/auth/status', confirmedQuery],
+    ]);
   });
 
   it('normalizes GitLab identities and uses GitLab auth routes', async () => {

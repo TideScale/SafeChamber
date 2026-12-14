@@ -1,8 +1,12 @@
 import type nodeFsPromises from 'node:fs/promises';
 
+import { decodeText, detectTextEncoding, encodeText, resolveWriteEncoding, type TextEncoding } from './text-encoding.js';
+
 type FsPromises = typeof nodeFsPromises;
 
 export class DanglingLinkError extends Error {}
+
+export class FileExistsError extends Error {}
 
 const hasErrorCode = (value: unknown): value is { code?: unknown } => (
   value !== null && value !== undefined && 'code' in Object(value)
@@ -27,10 +31,15 @@ const createFile = async (fsPromises: FsPromises, filePath: string, data: Buffer
   }
 };
 
-const writeInPlace = async (fsPromises: FsPromises, filePath: string, content: string) => {
-  const existing = await fsPromises.readFile(filePath, 'utf8').catch(() => null);
-  if (existing === content) return;
-  const data = Buffer.from(content, 'utf8');
+const BYTE_ORDER_MARK = '\uFEFF';
+
+const writeInPlace = async (fsPromises: FsPromises, filePath: string, content: string, expectedEncoding?: TextEncoding) => {
+  const existing = await fsPromises.readFile(filePath).catch(() => null);
+  const onDisk = existing ? decodeText(existing, detectTextEncoding(existing)) : null;
+  // external: https://encoding.spec.whatwg.org/#utf-8-decode A browser's UTF-8 decode drops a leading byte order mark, so its save comes without the file's mark.
+  const text = onDisk?.startsWith(BYTE_ORDER_MARK) && !content.startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK + content : content;
+  if (onDisk === text) return;
+  const data = encodeText(text, resolveWriteEncoding(existing, expectedEncoding));
   let handle: Awaited<ReturnType<FsPromises['open']>>;
   try {
     handle = await fsPromises.open(filePath, 'r+');
@@ -40,6 +49,15 @@ const writeInPlace = async (fsPromises: FsPromises, filePath: string, content: s
     return;
   }
   await overwriteOpenFile(handle, data);
+};
+
+const createNewFile = async (fsPromises: FsPromises, filePath: string) => {
+  try {
+    await fsPromises.writeFile(filePath, '', { flag: 'wx' });
+  } catch (error) {
+    if (hasErrorCode(error) && error.code === 'EEXIST') throw new FileExistsError(filePath);
+    throw error;
+  }
 };
 
 export const createKeyedSerializer = () => {
@@ -59,5 +77,8 @@ export const createKeyedSerializer = () => {
 
 export const createTextFileWriter = (fsPromises: FsPromises) => {
   const serialize = createKeyedSerializer();
-  return (filePath: string, content: string) => serialize(filePath, () => writeInPlace(fsPromises, filePath, content));
+  return {
+    write: (filePath: string, content: string, expectedEncoding?: TextEncoding) => serialize(filePath, () => writeInPlace(fsPromises, filePath, content, expectedEncoding)),
+    create: (filePath: string) => serialize(filePath, () => createNewFile(fsPromises, filePath)),
+  };
 };

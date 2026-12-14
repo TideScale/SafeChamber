@@ -20,6 +20,12 @@ UI-side queue and foreground auto-send hook.
   be sent.
 - The queue file holds conversation content, so it is readable by its owner
   only (`0o600`).
+- A cancel matches the item by session and `clientKey`, never by content, so
+  an identical message queued beside it stays. A cancel that overtakes its
+  enqueue is remembered until that enqueue arrives, and the key of each
+  delivered item is remembered so a late cancel gets `409` rather than a
+  success that changed nothing. Both memories are bounded and in memory only:
+  a server restart between a cancel and its enqueue forgets the cancel.
 
 ## TypeScript boundaries
 
@@ -93,12 +99,20 @@ reads enforce these invariants without casts or non-null assertions.
 ## Files
 
 - `runtime.ts` — `createMessageQueueRuntime(...)` (state, persistence,
-  dispatch loop, event handling) and `registerMessageQueueRoutes(app, runtime)`.
+  dispatch loop, event handling).
+- `routes.ts` — `registerMessageQueueRoutes(app, runtime)`, the HTTP boundary.
+- `enqueue-cancels.ts` — cancels by client key: the cancels that overtook their
+  enqueue and the keys already delivered.
 - `skills.ts` — queued `$skill` mentions: parses them off an item, resolves
   them against OpenCode's catalog per send, admits the instruction for the
   unresolved ones, and sends the prompt with the attachments (including the
   `Skill not found` fallback). Owns `catalogScope`, the `location[directory]`
   query every catalog read uses.
+- `slash-command.ts` — resolves leading `/command` invocations against
+  `/api/command` (exact match wins; a unique case-insensitive match also checks
+  `/api/skill` so an exact-case skill or cross-kind case conflict never runs a
+  different command). The name ends at the first space; a newline or tab after
+  the slash word keeps the text a plain prompt.
 - `runtime.test.js` — delivery, idleness gates, retries, held delivery, persistence,
   concurrency with in-flight sends, slash commands, and project knowledge.
 
@@ -135,7 +149,7 @@ send never re-resolves mutable UI state:
   context: [      // what the composer had attached, in send order
     { kind: 'context', text, metadata, instructions? },  // a draft chip or linked issue/PR; metadata is the UI's structured payload
     { kind: 'instruction', text },                       // derived from the text (skill instruction)
-    { kind: 'synthetic', text },                         // handed to the composer by another surface
+    { kind: 'synthetic', text, id? },                    // handed to the composer by another surface; id: a message id it already went out under
   ],
   sendConfig: { providerID, modelID, agent?, variant?, keepSessionModel?, keepSessionAgent? },  // required
   goal?: { objective?, tokenBudget },  // queued with "run as goal" armed
@@ -195,14 +209,26 @@ captured model. The UI retains both kinds in the same projection.
 Scheduled send guards and terminal result callbacks apply only to scheduled
 items. A definitive before-send target or task refusal with 404 or 409 removes
 that item and lets the next item proceed. This includes removed or retargeted
-tasks and moved targets. Other validation errors and all send failures use the
-existing queue retry policy, including model-switch 404 or 409 responses.
+tasks and moved targets. Other validation errors, an OpenCode that does not
+report the session's state, and all send failures, including model-switch 404
+or 409 responses, use the queue's backoff with a limit: each failed attempt
+reports `queued` with the reason, and the tenth removes the item and reports
+`failed` with it, so the next item proceeds. The count is in memory and starts
+again after a restart. Ordinary items keep retrying without a limit.
 Successful send reports `sent` without waiting for an assistant reply. Removing,
 clearing or evicting a waiting scheduled item reports `cancelled`. Scheduled
 items can be reordered and removed, but cannot be taken for editing or manual
 send. Bulk take returns only ordinary items and leaves scheduled items queued.
 Disable, delete and retarget use `cancelScheduledTask`. Existing composer
 persistence, retries, directory query and delivery gates remain unchanged.
+
+### Why a scheduled item gives up and an ordinary one does not
+
+A person sees an ordinary message waiting in the composer queue and can remove
+it. Nobody watches a scheduled prompt: one that cannot be sent kept its task
+"queued" forever and refused every later run of that task as already queued.
+After the limit the task shows the failure and its reason, and a recurring
+task runs again at its next time.
 
 ## Queue file
 
@@ -296,6 +322,9 @@ persisted "sending" flag would strand a message forever.
    context and the message leaves each synthetic record in the session once.
    The ids end at the mint time, one millisecond apart, so they sort in
    admission order and ahead of the message, whose id OpenCode assigns.
+   A synthetic part that arrives with its own id goes out under it instead:
+   the composer gives one to hidden context a failed send may already have
+   admitted, and the same id keeps that context in the session once.
 6. The next item goes out after the next busy → idle cycle.
 
 A 2xx HTML app-shell response is a failed dispatch, not acceptance. The queued item stays persisted and uses the existing retry backoff.
@@ -328,8 +357,9 @@ allowlists.
 | Route | Purpose |
 |---|---|
 | `GET /api/message-queue` | Full snapshot `{ revision, sessions[] }` |
-| `POST .../sessions/:id/items` | Append `{ directory, item }`; returns `{ revision, session, itemId }` and arms a dispatch (the session may already be idle) |
+| `POST .../sessions/:id/items` | Append `{ directory, item, clientKey? }`; returns `{ revision, session, itemId }` and arms a dispatch (the session may already be idle). With a `clientKey` already cancelled it stores nothing and returns `itemId: null`; a repeat of an admitted key returns that item |
 | `DELETE .../sessions/:id/items/:itemId` | Remove; `409` while that item is in flight |
+| `DELETE .../sessions/:id/enqueues/:clientKey` | Cancel the enqueue sent with that key, before or after admission; `409` while its item is in flight or once it was sent |
 | `POST .../sessions/:id/items/:itemId/take` | Remove and return the full item (payloads included); `404`/`409` |
 | `POST .../sessions/:id/take` | Remove and return every item not in flight, in order |
 | `PUT .../sessions/:id/order` | `{ itemIds }` must be a complete permutation |

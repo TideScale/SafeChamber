@@ -9,7 +9,7 @@ export const gitlabDescriptor = Object.freeze({
   instance: Object.freeze({
     form: 'origin',
     defaultInstances: Object.freeze(['https://gitlab.com']),
-    normalize: (raw: string | undefined) => normalizeOriginInstance(raw, { label: 'GitLab' }),
+    normalize: (raw: string | undefined) => normalizeOriginInstance(raw, { label: 'GitLab', privateHttp: true }),
     origin: (instance: string) => new URL(instance),
   }),
   repositoryPath: 'namespace/name',
@@ -59,6 +59,7 @@ export const gitlabDescriptor = Object.freeze({
   identity: Object.freeze({ noReplyEmail: null }),
   settings: Object.freeze([
     Object.freeze({ key: 'instance', type: 'instance-url', secret: false, scope: 'instance' }),
+    Object.freeze({ key: 'sshUrl', type: 'instance-url', secret: false, scope: 'instance' }),
     Object.freeze({ key: 'token', type: 'personal-access-token', secret: true, scope: 'instance' }),
   ]),
   instances: Object.freeze({ legacyFlow: null }),

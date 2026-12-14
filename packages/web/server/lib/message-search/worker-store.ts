@@ -41,7 +41,8 @@ const wrapSyncStore = (store: MessageSearchStore): AsyncMessageSearchStore => ({
   markLifecycleComplete: async () => store.markLifecycleComplete(),
   search: async (...args) => store.search(...args),
   searchSessions: async (...args) => store.searchSessions(...args),
-  close: async () => store.close(),
+  optimizeFts: async () => store.optimizeFts(),
+  close: async (...args) => store.close(...args),
 });
 
 const reconstructError = (name: string | undefined, message: string): Error => {
@@ -207,15 +208,100 @@ export const openMessageSearchWorkerStore = async (
       const reply = await send((id) => ({ id, method: 'searchSessions', args }));
       return reply.method === 'searchSessions' ? reply.value : unexpectedReply('searchSessions', reply.method);
     },
-    close: async () => {
+    optimizeFts: async () => {
+      const reply = await send((id) => ({ id, method: 'optimizeFts', args: [] }));
+      return reply.method === 'optimizeFts' ? reply.value : unexpectedReply('optimizeFts', reply.method);
+    },
+    close: async (...args) => {
       if (closed) return;
       closing = true;
       try {
-        await send((id) => ({ id, method: 'close', args: [] })).catch(() => undefined);
+        await send((id) => ({ id, method: 'close', args })).catch(() => undefined);
       } finally {
         closed = true;
         await worker.terminate();
       }
+    },
+  };
+};
+
+export const createIdleClosingStore = async (
+  open: () => Promise<AsyncMessageSearchStore>,
+  { idleMs, setTimer = setTimeout, clearTimer = clearTimeout }: {
+    idleMs: number;
+    setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
+    clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
+  },
+): Promise<AsyncMessageSearchStore> => {
+  let current: Promise<AsyncMessageSearchStore> | null = open();
+  let closing: Promise<void> = Promise.resolve();
+  let active = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
+
+  const cancelIdle = () => {
+    if (timer) clearTimer(timer);
+    timer = null;
+  };
+
+  const closeWhenIdle = () => {
+    cancelIdle();
+    if (closed || active > 0 || !current) return;
+    timer = setTimer(() => {
+      timer = null;
+      if (active > 0 || !current) return;
+      const store = current;
+      current = null;
+      closing = store.then((opened) => opened.close({ reclaimSpace: true })).catch(() => undefined);
+    }, idleMs);
+    timer.unref?.();
+  };
+
+  const withStore = async <Result>(call: (store: AsyncMessageSearchStore) => Promise<Result>): Promise<Result> => {
+    if (closed) throw new Error('message-search store is closed');
+    cancelIdle();
+    active += 1;
+    try {
+      if (!current) {
+        const opening = closing.then(open);
+        current = opening;
+        opening.catch(() => {
+          if (current === opening) current = null;
+        });
+      }
+      return await call(await current);
+    } finally {
+      active -= 1;
+      closeWhenIdle();
+    }
+  };
+
+  await current;
+  closeWhenIdle();
+  return {
+    readSession: (...args) => withStore((store) => store.readSession(...args)),
+    upsertSession: (...args) => withStore((store) => store.upsertSession(...args)),
+    setArchiveState: (...args) => withStore((store) => store.setArchiveState(...args)),
+    renameSession: (...args) => withStore((store) => store.renameSession(...args)),
+    moveSession: (...args) => withStore((store) => store.moveSession(...args)),
+    resetSession: (...args) => withStore((store) => store.resetSession(...args)),
+    deleteSession: (...args) => withStore((store) => store.deleteSession(...args)),
+    putMessages: (...args) => withStore((store) => store.putMessages(...args)),
+    setCursor: (...args) => withStore((store) => store.setCursor(...args)),
+    markSynced: (...args) => withStore((store) => store.markSynced(...args)),
+    sessionIds: () => withStore((store) => store.sessionIds()),
+    counts: () => withStore((store) => store.counts()),
+    markLifecycleComplete: () => withStore((store) => store.markLifecycleComplete()),
+    search: (...args) => withStore((store) => store.search(...args)),
+    searchSessions: (...args) => withStore((store) => store.searchSessions(...args)),
+    optimizeFts: () => withStore((store) => store.optimizeFts()),
+    close: async (...args) => {
+      closed = true;
+      cancelIdle();
+      const store = current;
+      current = null;
+      await closing;
+      if (store) await store.then((opened) => opened.close(...args), () => undefined);
     },
   };
 };

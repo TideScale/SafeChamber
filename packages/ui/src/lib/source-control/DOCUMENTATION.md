@@ -183,7 +183,8 @@ account or anonymous identity on a non-HTTPS remote, or an SSH-key identity on a
 non-SSH remote is disabled with a localized reason (`describeIdentityApplicability`)
 and never proposed. The instance's separate SSH address (`instanceSshUrl`) counts as
 its host for an SSH remote, so a Gitea or Forgejo instance whose `SSH_DOMAIN`
-differs from its web address still serves its own repositories.
+differs from its web address, or a GitLab whose `gitlab_ssh_host` does, still
+serves its own repositories.
 An SCP remote on an SSH alias (`git@gh-work:owner/repo`) counts as the host the
 server resolved it to: binding reads and the repository context carry it as the
 remote's `sshHostName`, and `identityApplicability`, `resolveSourceControlTarget`
@@ -195,7 +196,11 @@ Git panel's header copies the read's value onto its remotes by name and
 address (`withRepositorySshHostNames`).
 Remote recognition compares the separate SSH address only with SSH remotes,
 using normalized hostname and SSH port. SCP, omitted port and explicit port 22
-have the same default-port identity. An HTTP(S) remote on an SSH-only host
+have the same default-port identity. When nothing else matches, an SSH remote
+on the host of exactly one instance without a separate SSH address belongs to
+that instance whatever its SSH port: GitLab serves SSH on
+`gitlab_shell_ssh_port` (`ssh://git@host:2222/...`), and the server matches an
+SSH remote by hostname, ignoring case but keeping a trailing dot. An HTTP(S) remote on an SSH-only host
 produces neither a provider identity nor a repository link.
 SCP detection excludes URLs with a scheme, because an HTTPS URL also has a
 colon-separated form that can otherwise look like SCP.

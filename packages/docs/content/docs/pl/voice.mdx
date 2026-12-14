@@ -11,10 +11,10 @@ Tryb głosowy pozwala dyktować wiadomości i odsłuchiwać odpowiedzi. Włącz 
 
 Wybierz, jak odpowiedzi są wymawiane:
 
-- **browser** korzysta z głosów dostępnych w przeglądarce. Na pulpicie Linux zainstaluj `speech-dispatcher`, jego bibliotekę kliencką `libspeechd` i silnik mowy, np. `espeak-ng`. Włącz usługę speech-dispatcher, jeśli dystrybucja nie uruchamia jej automatycznie, a następnie uruchom ponownie OpenChamber.
+- **Przeglądarka** korzysta z głosów dostępnych w przeglądarce. Na pulpicie Linux zainstaluj `speech-dispatcher`, jego bibliotekę kliencką `libspeechd` i silnik mowy, np. `espeak-ng`. Włącz usługę speech-dispatcher, jeśli dystrybucja nie uruchamia jej automatycznie, a następnie uruchom ponownie OpenChamber.
 - **OpenAI** — głosy OpenAI; wklej swój klucz API i wybierz głos
-- **OpenAI-compatible** — dowolna usługa mówiąca w formacie OpenAI; wprowadź jej adres URL oraz, jeśli go potrzebuje, klucz API. Jeśli usługa podaje listę głosów, **Głos** jest listą rozwijaną zakończoną pozycją **Własny…** dla dowolnej innej nazwy głosu; w przeciwnym razie wpisz nazwę
-- **macOS say** — wbudowane polecenie `say`, na Macach, które je mają
+- **Własny** — dowolna usługa mówiąca w formacie OpenAI; wprowadź jej adres URL oraz, jeśli go potrzebuje, klucz API. Jeśli usługa podaje listę głosów, **Głos** jest listą rozwijaną zakończoną pozycją **Własny…** dla dowolnej innej nazwy głosu; w przeciwnym razie wpisz nazwę
+- **Say** — wbudowane polecenie `say`, na Macach, które je mają
 
 Po włączeniu na wiadomościach pojawia się przycisk odtwarzania, aby je odsłuchać.
 
@@ -27,7 +27,8 @@ Wybierz, jak Twoja mowa jest transkrybowana:
 
 Modele lokalne:
 
-- **Parakeet v3** jest domyślny. Zna 25 języków europejskich, w tym angielski i ukraiński, i jest najszybszy. Jeśli Twoje dyktowanie działało już na Parakeet v2, zanim v3 stał się domyślny, zostaje ono na v2, dopóki nie wybierzesz innego modelu.
+- **Parakeet Ultra** jest modelem domyślnym, dopóki nie wybierzesz modelu. To wersja Parakeet v3 od Moondream, z tymi samymi 25 językami europejskimi i tą samą szybkością, ale z mniejszą liczbą błędów. Jeśli Parakeet v2 jest zainstalowany, zostajesz przy v2, dopóki nie wybierzesz innego modelu. W przeciwnym razie, jeśli Parakeet v3 jest zainstalowany, dyktujesz dalej z v3, gdy Ultra się pobiera, a potem przechodzisz na Ultra.
+- **Parakeet v3** zna te same 25 języków. Wybierz go, aby zostać przy v3.
 - **Parakeet v2** zna tylko angielski.
 - **Whisper large-v3 turbo** zna 99 języków. Jest około dziewięciu razy wolniejszy od Parakeet, więc długie dyktowania pojawiają się dopiero po kilku sekundach.
 - **Qwen3-ASR 0.6B** zna 30 języków, w tym chiński, japoński, koreański i arabski. Nie zna ukraińskiego.

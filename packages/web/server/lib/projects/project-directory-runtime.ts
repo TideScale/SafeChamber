@@ -19,6 +19,7 @@ export type ProjectDirectoryDependencies = DirectorySettingsSource & {
   sanitizeProjects: (value: SettingsDocument[string]) => SessionProject[] | null | undefined;
   refuseDirectory?: (candidate: string) => string | null;
   checkDirectory?: (directory: string) => Promise<Reachability>;
+  noProjectDirectory?: string | null;
 };
 
 export type ProjectDirectoryRequest = { get?: (name: string) => string | string[] | null | undefined; query?: Request['query'] };
@@ -49,6 +50,7 @@ export const createProjectDirectoryRuntime = (dependencies: ProjectDirectoryDepe
     sanitizeProjects,
     refuseDirectory = () => null,
     checkDirectory = directoryReachability.check,
+    noProjectDirectory = null,
   } = dependencies;
   const realpathCache = createRealpathCache({
     realpath: fsPromises.realpath.bind(fsPromises),
@@ -88,7 +90,7 @@ export const createProjectDirectoryRuntime = (dependencies: ProjectDirectoryDepe
     } catch (error) {
       const err = error;
       if (isDirectoryError(err) && err.code === 'ENOENT') {
-        return { ok: false, error: 'Directory not found' };
+        return { ok: false, error: 'Directory not found', reason: 'not-found', requestedDirectory: resolved };
       }
       if (isDirectoryError(err) && err.code === 'EACCES') {
         return { ok: false, error: 'Access to directory denied' };
@@ -97,7 +99,11 @@ export const createProjectDirectoryRuntime = (dependencies: ProjectDirectoryDepe
     }
   };
 
-  const resolveProjectDirectory = async (req: ProjectDirectoryRequest): Promise<ProjectDirectoryResolution> => {
+  const resolveProjectDirectory = async (
+    req: ProjectDirectoryRequest,
+    { orNoProjectDirectory = false }: { orNoProjectDirectory?: boolean } = {},
+  ): Promise<ProjectDirectoryResolution> => {
+    if (req.query?.machineOnly === '1') return { directory: null, requestedDirectory: null, error: 'Select a checkout.' };
     const rawHeaderDirectory = req.get ? req.get('x-opencode-directory') : null;
     const headerEncoding = req.get ? req.get('x-opencode-directory-encoding') : null;
     const headerDirectory = rawHeaderDirectory ? safeDecodeMarkedURIComponent(rawHeaderDirectory, headerEncoding) : null;
@@ -132,6 +138,10 @@ export const createProjectDirectoryRuntime = (dependencies: ProjectDirectoryDepe
 
     const projects = sanitizeProjects(settings.projects) || [];
     if (projects.length === 0) {
+      const fallback = orNoProjectDirectory && noProjectDirectory ? await validateDirectoryPath(noProjectDirectory) : null;
+      if (fallback?.ok) {
+        return { directory: fallback.directory, requestedDirectory: fallback.requestedDirectory, error: null };
+      }
       return { directory: null, requestedDirectory: null, error: 'Directory parameter or active project is required' };
     }
 
@@ -150,6 +160,7 @@ export const createProjectDirectoryRuntime = (dependencies: ProjectDirectoryDepe
   };
 
   const resolveOptionalProjectDirectory = async (req: ProjectDirectoryRequest): Promise<ProjectDirectoryResolution> => {
+    if (req.query?.machineOnly === '1') return { directory: null, requestedDirectory: null, error: null };
     const rawHeaderDirectory = req.get ? req.get('x-opencode-directory') : null;
     const headerEncoding = req.get ? req.get('x-opencode-directory-encoding') : null;
     const headerDirectory = rawHeaderDirectory ? safeDecodeMarkedURIComponent(rawHeaderDirectory, headerEncoding) : null;

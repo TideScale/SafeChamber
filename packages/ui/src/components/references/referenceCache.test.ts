@@ -228,13 +228,113 @@ test('many values are asked in batches, skipping fresh and in-flight keys', asyn
     expect(cache.read('b')).toEqual({ status: 'ready', value: null });
     expect(cache.read('c')).toEqual({ status: 'error', error: 'Not in the answer' });
 
-    // Only the failed key is asked again while the rest are fresh; all once stale.
+    // A failed key waits out its pause while the rest are fresh; all are asked once stale.
     cache.ensureMany(['a', 'b', 'c'], answer, 2);
+    expect(batches).toHaveLength(2);
     clock = 60_000;
-    await flush();
     cache.ensureMany(['a', 'b', 'c', 'd'], answer, 2);
-    expect(batches.slice(2)).toEqual([['c'], ['a', 'b'], ['c', 'd']]);
+    expect(batches.slice(2)).toEqual([['a', 'b'], ['c', 'd']]);
+    await flush();
     expect(cache.read('a')).toEqual({ status: 'ready', value: 'A' });
+});
+
+test('a failing batch is asked again only after a growing pause, and an answer ends the pauses', async () => {
+    let clock = 0;
+    const wakes: { delay: number; wake: () => void }[] = [];
+    const cache = createValueCache<string>(40, () => clock, (delay, wake) => wakes.push({ delay, wake }));
+    let failing = true;
+    let asked = 0;
+    const answer = async (keys: string[]) => {
+        asked += 1;
+        if (failing) throw new Error('502');
+        return new Map(keys.map((key) => [key, key.toUpperCase()]));
+    };
+    let heard = 0;
+    const stop = cache.subscribe('a', () => {
+        heard += 1;
+    });
+
+    // A reader that asks on every store change, as the Pull requests list does.
+    const askUntilQuiet = async () => {
+        for (let round = 0; round < 50; round += 1) {
+            const before = asked;
+            cache.ensureMany(['a'], answer, 10);
+            await flush();
+            if (asked === before) return;
+        }
+    };
+
+    await askUntilQuiet();
+    expect(asked).toBe(1);
+    expect(cache.read('a')).toEqual({ status: 'error', error: '502' });
+    expect(wakes.map((entry) => entry.delay)).toEqual([5_000]);
+
+    clock += 4_999;
+    await askUntilQuiet();
+    expect(asked).toBe(1);
+
+    // The pause ends, even when the timer fires a moment before the clock agrees:
+    // the reader hears it and asks once; the next pause is longer.
+    heard = 0;
+    wakes[0].wake();
+    expect(heard).toBe(1);
+    await askUntilQuiet();
+    expect(asked).toBe(2);
+    expect(wakes.map((entry) => entry.delay)).toEqual([5_000, 10_000]);
+
+    for (let failure = 3; failure <= 9; failure += 1) {
+        clock += wakes[wakes.length - 1].delay;
+        await askUntilQuiet();
+    }
+    expect(wakes.map((entry) => entry.delay)).toEqual([5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000, 300_000]);
+
+    // GitHub answers again: the statuses land and a later failure starts from the shortest pause.
+    failing = false;
+    clock += 300_000;
+    await askUntilQuiet();
+    expect(cache.read('a')).toEqual({ status: 'ready', value: 'A' });
+    const answered = asked;
+    await askUntilQuiet();
+    expect(asked).toBe(answered);
+
+    failing = true;
+    clock += 60_000;
+    await askUntilQuiet();
+    expect(wakes[wakes.length - 1].delay).toBe(5_000);
+
+    // Refresh forgets the statuses: they are asked at once, and the old wake tells no one.
+    const pausedWake = wakes[wakes.length - 1].wake;
+    const beforeRefresh = asked;
+    cache.forget(() => true);
+    cache.ensureMany(['a'], answer, 10);
+    expect(asked).toBe(beforeRefresh + 1);
+    await flush();
+    heard = 0;
+    pausedWake();
+    expect(heard).toBe(0);
+    stop();
+});
+
+test('a read that a clear or a forced read replaced never writes over the newer answer', async () => {
+    const cache = createValueCache<string[]>();
+    const old = deferred<string[]>();
+    const oldRead = cache.ensure('k', () => old.promise);
+    cache.clear();
+    await cache.ensure('k', async () => ['f-1']);
+    expect(cache.read('k')).toEqual({ status: 'ready', value: ['f-1'] });
+
+    old.resolve([]);
+    expect(await oldRead).toEqual([]);
+    await flush();
+    expect(cache.read('k')).toEqual({ status: 'ready', value: ['f-1'] });
+
+    const background = deferred<string[]>();
+    const backgroundRead = cache.ensure('j', () => background.promise);
+    const forced = cache.ensure('j', async () => ['new'], { force: true });
+    background.resolve(['old']);
+    await backgroundRead;
+    expect(await forced).toEqual(['new']);
+    expect(cache.read('j')).toEqual({ status: 'ready', value: ['new'] });
 });
 
 test('a failed batch fails each of its keys', async () => {
@@ -245,6 +345,54 @@ test('a failed batch fails each of its keys', async () => {
     await flush();
     expect(cache.read('a')).toEqual({ status: 'error', error: 'rate limited' });
     expect(cache.read('b')).toEqual({ status: 'error', error: 'rate limited' });
+});
+
+test('a forced value read starts over without waiting for the read it replaces', async () => {
+    const cache = createValueCache<string>();
+    const before = deferred<string>();
+    const after = deferred<string>();
+    let calls = 0;
+    const fetch = () => {
+        calls += 1;
+        return calls === 1 ? before.promise : after.promise;
+    };
+
+    const stale = cache.ensure('v', fetch);
+    const fresh = cache.ensure('v', fetch, { force: true });
+    expect(calls).toBe(2);
+
+    after.resolve('with the new comment');
+    expect(await fresh).toBe('with the new comment');
+    expect(cache.read('v')).toEqual({ status: 'ready', value: 'with the new comment' });
+
+    before.resolve('without it');
+    expect(await stale).toBe('without it');
+    expect(cache.read('v')).toEqual({ status: 'ready', value: 'with the new comment' });
+});
+
+test('a forgotten key drops the answer already on its way', async () => {
+    const cache = createValueCache<string>();
+    const request = deferred<string>();
+    const pending = cache.ensure('v', () => request.promise);
+    cache.forget((key) => key === 'v');
+    request.resolve('late');
+    await pending;
+    expect(cache.read('v')).toBeNull();
+});
+
+test('a read started after clear keeps its answer when the read from before clear lands later', async () => {
+    const cache = createValueCache<string>();
+    const before = deferred<string>();
+    const after = deferred<string>();
+    const stale = cache.ensure('v', () => before.promise);
+    cache.clear();
+    const fresh = cache.ensure('v', () => after.promise);
+
+    after.resolve('new');
+    expect(await fresh).toBe('new');
+    before.resolve('old');
+    expect(await stale).toBe('old');
+    expect(cache.read('v')).toEqual({ status: 'ready', value: 'new' });
 });
 
 test('a folder a list across repositories left out stays left out after the next page', async () => {

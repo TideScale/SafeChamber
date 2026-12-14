@@ -29,6 +29,7 @@ import {
   type ScheduledTaskDraft,
 } from './scheduledTaskEditorDraft';
 import { ScheduledTaskTargetPicker } from './ScheduledTaskTargetPicker';
+import { FieldLabel, ScheduledTaskCheckField } from './ScheduledTaskEditorFields';
 import { useScheduledTaskTargets } from './useScheduledTaskTargets';
 import { useI18n } from '@/lib/i18n';
 import { isValidCronExpression, getNextRuns, CRON_EXAMPLES } from '@/lib/cron';
@@ -55,19 +56,6 @@ const TIMEZONE_OPTIONS = (() => {
     'Asia/Tokyo',
   ];
 })();
-
-const FieldLabel: React.FC<{
-  htmlFor?: string;
-  required?: boolean;
-  children: React.ReactNode;
-}> = ({ htmlFor, required, children }) => (
-  <div className="flex items-center gap-1.5">
-    <label htmlFor={htmlFor} className="typography-meta font-medium text-foreground">
-      {children}
-      {required && <span className="ms-0.5 text-destructive">*</span>}
-    </label>
-  </div>
-);
 
 const CronScheduleSection: React.FC<{
   draft: ScheduledTaskDraft;
@@ -142,7 +130,7 @@ const CronScheduleSection: React.FC<{
               }))}
             >
               <span className="font-mono">{example.expression}</span>
-              <span className="text-muted-foreground">{t(example.labelKey as Parameters<typeof t>[0])}</span>
+              <span className="text-muted-foreground">{t(example.labelKey)}</span>
             </button>
           ))}
         </div>
@@ -362,7 +350,7 @@ export function ScheduledTaskEditorDialog(props: {
 
     const textBeforeCursor = value.substring(0, cursorPosition);
     const lastHashSymbol = textBeforeCursor.lastIndexOf('#');
-    if (lastHashSymbol !== -1) {
+    if (lastHashSymbol !== -1 && useUIStore.getState().snippetPickerEnabled) {
       const charBefore = lastHashSymbol > 0 ? textBeforeCursor[lastHashSymbol - 1] : null;
       const textAfterHash = textBeforeCursor.substring(lastHashSymbol + 1);
       const isWordBoundary = !charBefore || /\s/.test(charBefore);
@@ -518,8 +506,7 @@ export function ScheduledTaskEditorDialog(props: {
 
     if (showSnippetAutocomplete && snippetRef.current) {
       if (event.key === 'Enter' || event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'Escape' || event.key === 'Tab') {
-        event.preventDefault();
-        snippetRef.current.handleKeyDown(event.key);
+        if (snippetRef.current.handleKeyDown(event.key) !== false) event.preventDefault();
       }
     }
   }, [showCommandAutocomplete, showFileMention, showSnippetAutocomplete]);
@@ -933,6 +920,8 @@ export function ScheduledTaskEditorDialog(props: {
           </div>
           </>
           )}
+
+          <ScheduledTaskCheckField value={draft.execution.check} onChange={(check) => setDraft((prev) => ({ ...prev, execution: { ...prev.execution, check } }))} />
 
           <div className="flex flex-col gap-1">
             <FieldLabel htmlFor="sched-prompt" required>{t('sessions.scheduledTasks.editor.prompt.label')}</FieldLabel>

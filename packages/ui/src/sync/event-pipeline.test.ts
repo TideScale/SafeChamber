@@ -4,9 +4,10 @@ import type { SyncEvent } from "@/lib/opencode/events"
 import type { JsonValue } from "@/lib/opencode/model"
 import { adoptRelayTunnel, deactivateRelayTunnel } from "@/lib/relay/runtime-tunnel"
 import type { RelayTunnelClient, RelayTunnelWebSocket } from "@/lib/relay/tunnel-client"
-import { clearRuntimeUrlAuthToken, setRuntimeUrlAuthToken } from "@/lib/runtime-auth"
+import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken, setRuntimeUrlAuthToken } from "@/lib/runtime-auth"
 import { useAuthSessionStore } from "@/lib/runtime-auth-expiry"
 import { classifyStreamPayload, createEventPipeline } from "./event-pipeline"
+import type { UpstreamStream } from "./upstream-stream"
 
 const failAfter = (ms: number) => new Promise<never>((_, reject) => {
   setTimeout(() => reject(new Error("Timed out waiting for event pipeline flush")), ms)
@@ -98,6 +99,34 @@ async function collect(events: StreamPayload[], expected: number): Promise<{ dir
 }
 
 describe("createEventPipeline", () => {
+  test("publishes a delta burst on one paint without waiting for the ordinary flush timer", async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "window")
+    const paints = new Map<number, FrameRequestCallback>()
+    Object.defineProperty(globalThis, "window", { configurable: true, value: Object.assign(new EventTarget(), {
+      location: new URL("http://runtime.test"),
+      requestAnimationFrame: (run: FrameRequestCallback) => { paints.set(1, run); return 1 },
+      cancelAnimationFrame: (id: number) => paints.delete(id),
+    }) })
+    const received: string[] = []
+    let queued!: () => void
+    const ready = new Promise<void>(resolve => { queued = resolve })
+    const pipeline = createEventPipeline({
+      sdk: createSdk([textDelta("a"), textDelta("b")], queued),
+      onEvents: (_dir, events) => { received.push(...events.map(describeEvent)) },
+      transport: "sse",
+    })
+    try {
+      await ready
+      expect(received).toEqual([])
+      expect(paints.size).toBe(1)
+      paints.get(1)?.(16)
+      expect(received).toEqual(["delta:ab"])
+    } finally {
+      pipeline.cleanup()
+      if (original) Object.defineProperty(globalThis, "window", original)
+      else Reflect.deleteProperty(globalThis, "window")
+    }
+  })
   test("translates wire events, routes them by location, and delivers one ordered batch", async () => {
     const { directory, events } = await collect([textEnded("a"), textDelta("b"), textEnded("ab")], 3)
     expect(directory).toBe("/repo")
@@ -125,6 +154,21 @@ describe("createEventPipeline", () => {
     expect(events.map((event) => event.type)).toEqual(["session.status", "session.idle", "session.status"])
     const last = events[2]
     expect(last.type === "session.status" && last.properties.status.type).toBe("retry")
+  })
+
+  test("keeps a staged revert's marker ahead of a commit delivered in the same flush", async () => {
+    const { events } = await collect(
+      [
+        { ...base, type: "session.revert.staged", durable, data: { sessionID: "ses_1", revert: { messageID: "msg_u2" } } },
+        { ...base, type: "session.revert.committed", durable, data: { sessionID: "ses_1", to: "msg_u2" } },
+      ],
+      3,
+    )
+    expect(events).toEqual([
+      { type: "session.patched", properties: { sessionID: "ses_1", patch: { revert: { messageID: "msg_u2" } } } },
+      { type: "session.revert.committed", properties: { sessionID: "ses_1", to: "msg_u2" } },
+      { type: "session.patched", properties: { sessionID: "ses_1", patch: { revert: null } } },
+    ])
   })
 
   test("folds successive session patches into one", async () => {
@@ -192,18 +236,16 @@ describe("createEventPipeline", () => {
     expect(events[0]).toEqual({ type: "session.patched", properties: { sessionID: "ses_1", patch: { metadata: { pinned: true } } } })
   })
 
-  test("passes OpenChamber notification and auto-accept frames through typed", async () => {
+  test("passes OpenChamber notification frames through typed", async () => {
     const { events } = await collect(
       [
         { type: "openchamber:notification", properties: { kind: "agent-complete", sessionId: "ses_1", title: "Done" } },
-        { type: "openchamber:permission-auto-accept.updated", properties: { sessions: { ses_1: true }, modes: { ses_1: "safety" }, revision: 3 } as never },
         { type: "openchamber:notification", properties: { kind: "pull-request", title: "Merged", itemUrl: "https://github.com/acme/app/pull/7", directory: "/work/app" } },
       ],
-      3,
+      2,
     )
     expect(events[0]).toEqual({ type: "openchamber.notification", properties: { kind: "agent-complete", sessionId: "ses_1", title: "Done" } })
-    expect(events[2]).toEqual({ type: "openchamber.notification", properties: { kind: "pull-request", title: "Merged", itemUrl: "https://github.com/acme/app/pull/7", directory: "/work/app" } })
-    expect(events[1]).toEqual({ type: "openchamber.permission-auto-accept", properties: { sessions: { ses_1: true }, modes: { ses_1: "safety" }, revision: 3 } })
+    expect(events[1]).toEqual({ type: "openchamber.notification", properties: { kind: "pull-request", title: "Merged", itemUrl: "https://github.com/acme/app/pull/7", directory: "/work/app" } })
   })
 
   test("passes the server's waiting-page announcements through typed", async () => {
@@ -244,7 +286,8 @@ describe("createEventPipeline", () => {
       ],
       2,
     )
-    expect(events[0]).toEqual({ type: "openchamber.workflow-run", properties: { run } })
+    // A summary from an older server reads with no steps or questions.
+    expect(events[0]).toEqual({ type: "openchamber.workflow-run", properties: { run: { ...run, steps: [], questions: [] } } })
     expect(events[1]).toEqual({ type: "openchamber.workflow-run-removed", properties: { runId: "wf_one", parentSessionId: "ses_1" } })
   })
 
@@ -257,7 +300,7 @@ describe("createEventPipeline", () => {
     let resolveStreamFinished!: () => void
     const streamFinished = new Promise<void>((resolve) => { resolveStreamFinished = resolve })
     const delivered: SyncEvent[] = []
-    const announced: Array<{ spaceId: string; status: string; wasReady: boolean }> = []
+    const announced: UpstreamStream[] = []
     const pipeline = createEventPipeline({
       sdk: createSdk([
         { type: "openchamber:space-stream", properties: { spaceId: "a1b2c3d4e5f6", status: "connected", wasReady: false, timestamp: 1 } as never },
@@ -265,7 +308,7 @@ describe("createEventPipeline", () => {
         textEnded("a"),
       ], resolveStreamFinished),
       onEvents: (_directory, batch) => { delivered.push(...batch) },
-      onSpaceStream: (details) => { announced.push(details) },
+      onUpstreamStream: (stream) => { announced.push(stream) },
       transport: "sse",
       heartbeatTimeoutMs: 1_000,
     })
@@ -275,18 +318,18 @@ describe("createEventPipeline", () => {
     } finally {
       pipeline.cleanup()
     }
-    expect(announced).toEqual([{ spaceId: "a1b2c3d4e5f6", status: "connected", wasReady: false }])
+    expect(announced).toEqual([{ kind: "space", spaceId: "a1b2c3d4e5f6", status: "connected", wasReady: false }])
     expect(delivered.map(describeEvent)).toEqual(["updated:a"])
   })
 
-  test("hands a creation step of a space to its owner, failure included, and delivers no event for it", async () => {
+  test("hands a creation step of a space to its owner, folder and failure included, and delivers no event for it", async () => {
     let resolveStreamFinished!: () => void
     const streamFinished = new Promise<void>((resolve) => { resolveStreamFinished = resolve })
     const delivered: SyncEvent[] = []
-    const steps: Array<{ spaceId: string; step: string; failure: { code: string; message: string } | null }> = []
+    const steps: Array<{ spaceId: string; step: string; directory?: string; failure: { code: string; message: string } | null }> = []
     const pipeline = createEventPipeline({
       sdk: createSdk([
-        { type: "openchamber:space-progress", properties: { spaceId: "a1b2c3d4e5f6", step: "creating", failure: null, timestamp: 1 } as never },
+        { type: "openchamber:space-progress", properties: { spaceId: "a1b2c3d4e5f6", step: "creating", directory: "/spaces/a1b2c3d4e5f6/mono/packages/app", failure: null, timestamp: 1 } as never },
         { type: "openchamber:space-progress", properties: { spaceId: "a1b2c3d4e5f6", step: "failed", failure: { code: "docker_daemon_unreachable", message: "down", details: null }, timestamp: 2 } as never },
         { type: "openchamber:space-progress", properties: { spaceId: "a1b2c3d4e5f6", step: "dancing", failure: null } as never },
         textEnded("a"),
@@ -303,7 +346,7 @@ describe("createEventPipeline", () => {
       pipeline.cleanup()
     }
     expect(steps).toEqual([
-      { spaceId: "a1b2c3d4e5f6", step: "creating", failure: null },
+      { spaceId: "a1b2c3d4e5f6", step: "creating", directory: "/spaces/a1b2c3d4e5f6/mono/packages/app", failure: null },
       { spaceId: "a1b2c3d4e5f6", step: "failed", failure: { code: "docker_daemon_unreachable", message: "down" } },
     ])
     expect(delivered.map(describeEvent)).toEqual(["updated:a"])
@@ -715,6 +758,248 @@ describe("createEventPipeline over the WebSocket transport", () => {
     expect(unproven.sseStreams).toBe(1)
   })
 
+  test("times out a stalled URL auth mint, recovers without mutating shared errors, and falls back only per WS rules", async () => {
+    jest.useFakeTimers()
+    try {
+      clearRuntimeUrlAuthToken()
+      let mintCalls = 0
+      let abortedCalls = 0
+      const sockets: RelayTunnelWebSocket[] = []
+      let resolveFirstSocket!: () => void
+      const firstSocketOpened = new Promise<void>((resolve) => { resolveFirstSocket = resolve })
+      let resolveSecondSocket!: () => void
+      const secondSocketOpened = new Promise<void>((resolve) => { resolveSecondSocket = resolve })
+      let resolveSecondMint!: () => void
+      const secondMintStarted = new Promise<void>((resolve) => { resolveSecondMint = resolve })
+      let sseStreams = 0
+      const tunnel: RelayTunnelClient = {
+        fetch: (_input, init) => {
+          mintCalls += 1
+          if (mintCalls === 1) {
+            return Promise.resolve(Response.json({ token: "initial-tok", expiresAt: Date.now() + 60_000, expiresIn: 60_000 }))
+          }
+          if (mintCalls === 2) {
+            resolveSecondMint()
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => {
+                abortedCalls += 1
+                reject(init.signal?.reason)
+              }, { once: true })
+            })
+          }
+          return Promise.resolve(Response.json({ token: "recovered-tok", expiresAt: Date.now() + 60_000, expiresIn: 60_000 }))
+        },
+        openWebSocket: () => {
+          const socket = createFakeSocket()
+          sockets.push(socket)
+          if (sockets.length === 1) resolveFirstSocket()
+          if (sockets.length === 2) resolveSecondSocket()
+          return socket
+        },
+        getStatus: () => ({ state: "connected" }),
+        subscribeStatus: () => () => undefined,
+        retry: () => undefined,
+        close: () => undefined,
+      }
+      adoptRelayTunnel({ relayUrl: "wss://relay.test", serverId: "fixture", hostEncPubJwk: {} }, tunnel)
+
+      const disconnects: string[] = []
+      let reconnects = 0
+      const pipeline = createEventPipeline({
+        sdk: createSdk([], () => { sseStreams += 1 }),
+        onEvents: () => undefined,
+        onReconnect: () => { reconnects += 1 },
+        onDisconnect: (reason) => { disconnects.push(reason) },
+        transport: "auto",
+        reconnectDelayMs: 50,
+        heartbeatTimeoutMs: 60_000,
+      })
+
+      try {
+        // Initial WS connects and stays open >2s so WS is proven.
+        await firstSocketOpened
+        expect(sockets).toHaveLength(1)
+        sockets[0].onmessage?.({ data: JSON.stringify({ type: "ready", cursor: "c1" }) })
+        expect(reconnects).toBe(1)
+
+        jest.advanceTimersByTime(55_000)
+        // Drop established WS; token is now expired, so mint #2 starts after waitForRetry and stalls.
+        sockets[0].onclose?.({ code: 1006, reason: "" })
+        for (let i = 0; i < 10; i += 1) await Promise.resolve()
+        jest.advanceTimersByTime(500)
+        await secondMintStarted
+        expect(mintCalls).toBe(2)
+
+        // Concurrent caller shares the same mint #2 flight and must NOT see mutated WS_FALLBACK tags.
+        const bystanderErrorPromise = refreshRuntimeUrlAuthToken().then(() => null, (error) => error)
+
+        // Advance past the 8s mint deadline.
+        jest.advanceTimersByTime(8_000)
+        const bystanderError = await bystanderErrorPromise
+        expect(bystanderError).toBeInstanceOf(Error)
+        expect(bystanderError && "code" in bystanderError ? bystanderError.code : undefined).toBeUndefined()
+        expect(bystanderError && "reason" in bystanderError ? bystanderError.reason : undefined).toBeUndefined()
+        expect(abortedCalls).toBe(1)
+
+        // Let the pipeline catch block register waitForRetry(backoff), then advance timers -> mint #3 -> WS #2.
+        for (let i = 0; i < 20; i += 1) await Promise.resolve()
+        jest.advanceTimersByTime(1_000)
+        await secondSocketOpened
+
+        expect(mintCalls).toBe(3)
+        expect(sseStreams).toBe(0)
+        expect(sockets).toHaveLength(2)
+        sockets[1].onmessage?.({ data: JSON.stringify({ type: "ready", cursor: "c2" }) })
+        expect(reconnects).toBe(2)
+        expect(disconnects).toContain("ws_closed:code=1006")
+      } finally {
+        pipeline.cleanup()
+      }
+    } finally {
+      jest.useRealTimers()
+      deactivateRelayTunnel()
+      clearRuntimeUrlAuthToken()
+    }
+  })
+
+  test("canceling an unproven WS attempt while URL auth mint is stalled dispatches a fresh mint on reconnect and aborts on cleanup", async () => {
+    jest.useFakeTimers()
+    try {
+      clearRuntimeUrlAuthToken()
+      let mintCalls = 0
+      let firstAborted = false
+      let thirdAborted = false
+      let sseStreams = 0
+      let reconnects = 0
+      const sockets: RelayTunnelWebSocket[] = []
+      let resolveFirstMint!: () => void
+      const firstMintStarted = new Promise<void>((resolve) => { resolveFirstMint = resolve })
+      let resolveFirstSocket!: () => void
+      const firstSocketOpened = new Promise<void>((resolve) => { resolveFirstSocket = resolve })
+      let resolveThirdMint!: () => void
+      const thirdMintStarted = new Promise<void>((resolve) => { resolveThirdMint = resolve })
+      const tunnel: RelayTunnelClient = {
+        fetch: (_input, init) => {
+          mintCalls += 1
+          if (mintCalls === 1) {
+            resolveFirstMint()
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => {
+                firstAborted = true
+                reject(init.signal?.reason)
+              }, { once: true })
+            })
+          }
+          if (mintCalls === 2) {
+            return Promise.resolve(Response.json({ token: "post-resume-tok", expiresAt: Date.now() + 60_000, expiresIn: 60_000 }))
+          }
+          resolveThirdMint()
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              thirdAborted = true
+              reject(init.signal?.reason)
+            }, { once: true })
+          })
+        },
+        openWebSocket: () => {
+          const socket = createFakeSocket()
+          sockets.push(socket)
+          if (sockets.length === 1) resolveFirstSocket()
+          return socket
+        },
+        getStatus: () => ({ state: "connected" }),
+        subscribeStatus: () => () => undefined,
+        retry: () => undefined,
+        close: () => undefined,
+      }
+      adoptRelayTunnel({ relayUrl: "wss://relay.test", serverId: "fixture", hostEncPubJwk: {} }, tunnel)
+
+      const pipeline = createEventPipeline({
+        sdk: createSdk([], () => { sseStreams += 1 }),
+        onEvents: () => undefined,
+        onReconnect: () => { reconnects += 1 },
+        transport: "auto",
+        reconnectDelayMs: 50,
+        heartbeatTimeoutMs: 60_000,
+      })
+
+      try {
+        await firstMintStarted
+        expect(mintCalls).toBe(1)
+
+        // Reconnect while sole-waiter mint #1 is stalled must abort mint #1 immediately,
+        // dispatch a fresh mint #2 without waiting 8s, and open WS with zero SSE fallback.
+        pipeline.reconnect("manual_cancel")
+        await firstSocketOpened
+        expect(firstAborted).toBe(true)
+        expect(mintCalls).toBe(2)
+        expect(sseStreams).toBe(0)
+        sockets[0].onmessage?.({ data: JSON.stringify({ type: "ready", cursor: "c1" }) })
+        expect(reconnects).toBe(1)
+
+        // Now expire token, trigger a stalled mint #3, and verify cleanup() aborts it immediately.
+        jest.advanceTimersByTime(55_000)
+        pipeline.reconnect("trigger_third_mint")
+        await thirdMintStarted
+        expect(mintCalls).toBe(3)
+        pipeline.cleanup()
+        expect(thirdAborted).toBe(true)
+        expect(sseStreams).toBe(0)
+      } finally {
+        pipeline.cleanup()
+      }
+    } finally {
+      jest.useRealTimers()
+      deactivateRelayTunnel()
+      clearRuntimeUrlAuthToken()
+    }
+  })
+
+  test("falls back to SSE when an unproven WS attempt hits the URL auth mint timeout", async () => {
+    jest.useFakeTimers()
+    try {
+      clearRuntimeUrlAuthToken()
+      let markMintStarted!: () => void
+      const mintStarted = new Promise<void>((resolve) => { markMintStarted = resolve })
+      let sseStreams = 0
+      const tunnel: RelayTunnelClient = {
+        fetch: (_input, init) => {
+          markMintStarted()
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true })
+          })
+        },
+        openWebSocket: () => createFakeSocket(),
+        getStatus: () => ({ state: "connected" }),
+        subscribeStatus: () => () => undefined,
+        retry: () => undefined,
+        close: () => undefined,
+      }
+      adoptRelayTunnel({ relayUrl: "wss://relay.test", serverId: "fixture", hostEncPubJwk: {} }, tunnel)
+
+      const pipeline = createEventPipeline({
+        sdk: createSdk([], () => { sseStreams += 1 }),
+        onEvents: () => undefined,
+        transport: "auto",
+        reconnectDelayMs: 50,
+        heartbeatTimeoutMs: 60_000,
+      })
+
+      try {
+        await mintStarted
+        jest.advanceTimersByTime(8_000)
+        for (let i = 0; i < 20 && sseStreams === 0; i += 1) await Promise.resolve()
+        expect(sseStreams).toBe(1)
+      } finally {
+        pipeline.cleanup()
+      }
+    } finally {
+      jest.useRealTimers()
+      deactivateRelayTunnel()
+      clearRuntimeUrlAuthToken()
+    }
+  })
+
   test("a failure replayed after the stream's upstream reconnect does not end the turn that started since", async () => {
     let resolveSocket!: (socket: RelayTunnelWebSocket) => void
     const opened = new Promise<RelayTunnelWebSocket>((resolve) => { resolveSocket = resolve })
@@ -816,19 +1101,6 @@ describe("classifyStreamPayload", () => {
       .toEqual({ kind: "space-setup", spaceId: "0123456789ab" })
     expect(classifyStreamPayload({ type: "openchamber:space-setup", properties: { spaceId: "bad" } }, undefined))
       .toEqual({ kind: "events", events: [] })
-    expect(classifyStreamPayload({ type: "openchamber:space-permission-stream", properties: { spaceId: "0123456789ab", status: "connected" } }, undefined))
-      .toEqual({ kind: "space-permission-stream", spaceId: "0123456789ab" })
-    expect(classifyStreamPayload({ type: "openchamber:space-permission-stream", properties: { spaceId: "bad", status: "connected" } }, undefined))
-      .toEqual({ kind: "events", events: [] })
-    // A space's policy and a request it left for the user keep the space's id for their owner.
-    expect(classifyStreamPayload({
-      type: "openchamber:permission-auto-accept.updated",
-      properties: { sessions: { ses_1: true }, modes: { ses_1: "auto" }, revision: 2, spaceId: "0123456789ab" },
-    }, undefined)).toMatchObject({ kind: "events", events: [{ event: { type: "openchamber.permission-auto-accept", properties: { spaceId: "0123456789ab" } } }] })
-    expect(classifyStreamPayload({
-      type: "openchamber:permission-auto-accept.left-for-user",
-      properties: { permissionId: "per_1", sessionId: "ses_1", directory: null, spaceId: "0123456789ab" },
-    }, undefined)).toMatchObject({ kind: "events", events: [{ event: { type: "openchamber.permission-left-for-user", properties: { spaceId: "0123456789ab" } } }] })
     expect(classifyStreamPayload({ type: "openchamber:session-archived", properties: { sessionID: "ses_1", archivedAt: 5 } }, "/frame"))
       .toMatchObject({ kind: "events", events: [{ directory: "/frame", event: { type: "session.patched" } }] })
     expect(classifyStreamPayload({ nothing: true }, undefined)).toEqual({ kind: "events", events: [] })

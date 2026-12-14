@@ -1,5 +1,7 @@
 import type { Session } from '@/lib/opencode/model';
+import { holdChildrenInDirectory } from '@/sync/session-children-window';
 import { isReviewSession } from '@/lib/sessionReviewMetadata';
+import { isLeadSession } from '@/lib/sessionLead';
 import { isSessionInWork } from '@/lib/sessionWorkMetadata';
 import { markOverviewSessionsDone } from '@/components/overview/overviewActions';
 import { readWorktreeUse, sessionsInWorktree } from '@/lib/worktrees/worktreeUse';
@@ -50,8 +52,12 @@ export const collectWorkSessions = (nodes: readonly SessionNode[]): Session[] =>
 
 const isOffshoot = (session: Session): boolean => isReviewSession(session) || Boolean(session.fork?.sessionID);
 
-export const pickWorkSessionToOpen = (nodes: readonly SessionNode[]): Session | null => (
+export const pickLatestWorkSession = (nodes: readonly SessionNode[]): Session | null => (
   nodes.find((node) => !isOffshoot(node.session))?.session ?? nodes[0]?.session ?? null
+);
+
+export const findWorkLead = (nodes: readonly SessionNode[]): Session | null => (
+  collectWorkSessions(nodes).find(isLeadSession) ?? null
 );
 
 export const isWorkInWork = (sessions: readonly Session[]): boolean => sessions.some(isSessionInWork);
@@ -116,18 +122,23 @@ export async function finishWorktreeWork(input: {
   const use = await readWorktreeUse(input.worktree.path);
   if (use === 'unknown') return { kind: 'unknown' };
   if (use !== 'free') return { kind: 'busy' };
+  const release = await holdChildrenInDirectory(input.worktree.path);
+  if (!release) return { kind: 'unknown' };
   try {
+    const held = await readWorktreeUse(input.worktree.path);
+    if (held !== 'free') return { kind: held === 'unknown' ? 'unknown' : 'busy' };
     const sessions = sessionsInWorktree(useGlobalSessionsStore.getState().activeSessions, input.worktree.path);
     await archiveWorktreeWork({ project: input.project, worktree: input.worktree, sessions, title: input.title });
     return { kind: 'archived' };
   } catch (error) {
     return { kind: 'failed', error: error instanceof Error ? error : new Error(String(error)), doneFailed: 0 };
+  } finally {
+    release();
   }
 }
 
-export async function finishSpaceWork(input: {
+export async function finishFolderWork(input: {
   sessions: readonly Session[];
-  spaceId: string;
   directory: string;
   projectId: string;
   alreadyDone?: ReadonlySet<string>;
@@ -138,6 +149,18 @@ export async function finishSpaceWork(input: {
     return { kind: 'failed', error: new Error(`Could not mark ${failed.length} session(s) done`), doneFailed: failed.length };
   }
   leaveWorkFolder(input.sessions, input.directory, input.projectId);
+  return { kind: 'done' };
+}
+
+export async function finishSpaceWork(input: {
+  sessions: readonly Session[];
+  spaceId: string;
+  directory: string;
+  projectId: string;
+  alreadyDone?: ReadonlySet<string>;
+}): Promise<Extract<FinishWorktreeWorkOutcome, { kind: 'done' | 'failed' | 'cancelled' }>> {
+  const finished = await finishFolderWork(input);
+  if (finished.kind !== 'done') return finished;
   const running = useSpacesStore.getState().journey?.get(input.spaceId)?.state === 'running';
   if (running && !isAgentWorkingInSpace(useGlobalSessionStatusStore.getState(), input.spaceId)) {
     void runSpaceAction(input.spaceId, 'stop');
@@ -166,7 +189,8 @@ export const finishBulkDoneWork = (
   alreadyDone: ReadonlySet<string>,
   archiveOnDone: boolean,
 ): Promise<FinishWorktreeWorkOutcome> | null => {
-  const project = useProjectsStore.getState().projects.find((entry) => entry.id === work.projectId);
+  const project = useProjectsStore.getState().projects.find((entry) => entry.id === work.projectId)
+    ?? (work.group.machine && work.group.worktree ? { id: work.projectId, path: work.group.worktree.projectDirectory } : null);
   if (!project) return null;
   const { group } = work;
   const sessions = collectWorkSessions(group.sessions);
@@ -174,9 +198,10 @@ export const finishBulkDoneWork = (
   if (worktree) {
     const title = bulkDoneWorkLabel(group);
     const archive = archiveOnDone && canArchiveWorktrees() && !isWorktreeRemoving(worktree.path);
-    return finishWorktreeWork({ sessions, worktree, project: { id: project.id, path: project.path }, title, archive, alreadyDone });
+    return finishWorktreeWork({ sessions, worktree, project: { id: project.id, path: worktree.projectDirectory }, title, archive, alreadyDone });
   }
   const directory = normalizePath(group.directory ?? null);
   if (group.space && directory) return finishSpaceWork({ sessions, spaceId: group.space.id, directory, projectId: project.id, alreadyDone });
+  if (group.machine && directory) return finishFolderWork({ sessions, directory, projectId: project.id, alreadyDone });
   return null;
 };

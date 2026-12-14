@@ -30,6 +30,7 @@ interface EnvironmentRuntimeOptions {
   commandTimeoutMs?: number;
   commandTtlMs?: number;
   projectLookupTtlMs?: number;
+  projectIdsSharing?: (projectId: string) => string[];
 }
 
 export type EnvironmentRuntime = ReturnType<typeof createEnvironmentRuntime>;
@@ -110,6 +111,7 @@ export const createEnvironmentRuntime = ({
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
   commandTtlMs = DEFAULT_COMMAND_TTL_MS,
   projectLookupTtlMs = DEFAULT_PROJECT_LOOKUP_TTL_MS,
+  projectIdsSharing = (projectId: string) => [projectId],
 }: EnvironmentRuntimeOptions) => {
   const targetCache = new Map<string, { at: number; target: Target | null }>();
   const commandCache = new Map<string, { at: number; variables: EnvironmentVariables }>();
@@ -140,7 +142,7 @@ export const createEnvironmentRuntime = ({
     } catch (error) {
       if (!hasReadableMessage(error)) throw new TypeError(`Cannot read properties of ${error} (reading 'message')`);
       warnOnce(`[environment] project variables not applied: ${error.message}`);
-      return { variables: {}, command: null };
+      return { variables: {}, command: null, agents: false };
     }
   };
 
@@ -256,6 +258,25 @@ export const createEnvironmentRuntime = ({
     return Object.keys(variables).length > 0 ? variables : null;
   };
 
+  const forAgentShell = async (directory: string) => {
+    if (isEnterpriseMode()) return null;
+    try {
+      if (!store.hasProjectEntries()) return null;
+      const target = await targetFor(path.resolve(directory));
+      if (!target) return null;
+      const entry = readProjectEntry(target.projectId);
+      if (!entry.agents) return null;
+      const fromCommand = entry.command ? await commandVariables(target.projectId, target.root, entry.command, true) : {};
+      const current = readProjectEntry(target.projectId);
+      if (!current.agents || isEnterpriseMode() || current.command !== entry.command) return null;
+      const variables = { ...fromCommand, ...current.variables };
+      return Object.keys(variables).length > 0 ? variables : null;
+    } catch (error) {
+      warnOnce(`[environment] project variables not applied to an agent command: ${error instanceof Error ? error.message : 'unknown error'}`);
+      return null;
+    }
+  };
+
   const forOpenCode = () => {
     if (isEnterpriseMode()) return {};
     let serviceVariables: EnvironmentVariables = {};
@@ -283,11 +304,13 @@ export const createEnvironmentRuntime = ({
 
   const projectStatus = (projectId: string) => statuses.get(projectId) ?? null;
 
-  const invalidateProject = (projectId: string) => {
-    generations.set(projectId, generationOf(projectId) + 1);
-    statuses.delete(projectId);
-    for (const key of commandCache.keys()) {
-      if (key.startsWith(`${projectId}\0`)) commandCache.delete(key);
+  const invalidateProject = (changedProjectId: string) => {
+    for (const projectId of projectIdsSharing(changedProjectId)) {
+      generations.set(projectId, generationOf(projectId) + 1);
+      statuses.delete(projectId);
+      for (const key of commandCache.keys()) {
+        if (key.startsWith(`${projectId}\0`)) commandCache.delete(key);
+      }
     }
   };
 
@@ -304,5 +327,5 @@ export const createEnvironmentRuntime = ({
     return variables ? overlayEnvironment(env, variables) : env;
   };
 
-  return { forDirectory, applyToDirectory, forOpenCode, forClaudeQuota, projectIdFor, projectStatus, invalidateProject, reloadProject };
+  return { forDirectory, applyToDirectory, forAgentShell, forOpenCode, forClaudeQuota, projectIdFor, projectStatus, invalidateProject, reloadProject };
 };

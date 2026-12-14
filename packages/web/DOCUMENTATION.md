@@ -28,13 +28,14 @@ This package owns the browser build, Vite plugins, development launchers and web
   `check:packed-install` installs the packed tarball outside the repository
   with bun and npm, runs its checks with the installed package as the working
   directory so bare imports resolve as they do for its server, fails when that
-  resolves an unpatched zod or bun-pty or when a patched dependency is missing
+  resolves an unpatched zod or a bun-pty that drops output written before its first listener, or when a patched dependency is missing
   from the list, and runs in release and canary before publishing. It packs the
   SDK too and points the install at that tarball, because the web package
   depends on an SDK version that may not be on npm yet. Patches of UI
   dependencies need no entry: Vite bundles them into `dist`.
-- Local and remote `oc-dev` deployment resolves the installed executable from
-  the package's `bin.openchamber`, including when stopping the previous layout.
+- Local `oc-dev` deployment resolves the installed executable from the
+  package's `bin.openchamber`. Remote deployment uses the package manager's
+  existing global `openchamber` command and restarts the host's service.
 - Runtime JSON, text and CJS siblings are copied beside their emitted importers,
   including built-in extensions. Tests and test-support files are excluded.
   Paired handwritten declarations remain source-side; the 2 declaration-only
@@ -51,9 +52,16 @@ This package owns the browser build, Vite plugins, development launchers and web
 - Test workers leave capacity for loopback handshakes and Git subprocesses. Git operations need a timeout above Vitest's default because subprocess round trips vary with machine load.
 - UI fixtures that import Vite assets execute through Vitest because Bun's raw TypeScript loader cannot load those assets.
 - Tests use isolated configuration and loopback binds. Inherited enterprise policy, pinned endpoints and OpenCode skill-discovery switches cannot determine a test's result; cases that need those settings provide them explicitly.
+- Vitest starts each file with empty global and system Git configuration and clears inherited `GIT_CONFIG*` overrides. Tests that exercise Git configuration supply their own.
 - The development launcher removes names recorded in `OPENCHAMBER_INJECTED_ENV`, including inline replacements, so an app-owned password, desktop runtime or asset path cannot leak into the dev instance. Removing that record from the launch environment preserves inherited values. With the inherited bind removed, the server defaults to loopback; the Vite UI has a separate allowed loopback origin.
 
 ## Decisions
+
+### Why the web suite clears Git overrides before loading tests
+
+Disabling the user's Git config files leaves environment overrides active. They
+reach both fixture commands and Git subprocesses that the server starts during
+the test. Clearing them in Vitest setup covers both paths before modules load.
 
 ### Why declarations are generated separately from the source contracts
 
@@ -69,7 +77,8 @@ install resolved zod and bun-pty from npm without the patches, so the server
 rejected absent object keys and lost early terminal output there while desktop,
 Docker and development worked. Rewriting the server to work without each patch
 was the alternative: for zod that is 19 schemas, and nothing would stop the
-next schema from relying on the patch again; bun-pty has no such rewrite.
+next schema from relying on the patch again. bun-pty's fix landed upstream in
+0.6.2, so it needs no patch now; it stays bundled, which costs nothing.
 
 ### Why locale imports are sliced and not bundled whole
 

@@ -1,4 +1,4 @@
-# Process-wide server helpers
+# Server environment and network helpers
 
 ## Ownership
 
@@ -36,11 +36,20 @@ belong to `../DOCUMENTATION.md`.
 - Outbound proxy environment resolution accepts uppercase and lowercase names,
   appends loopback bypasses and writes both NO_PROXY spellings. Node's optional
   global proxy API and Bun's environment-based fetch retain their own behavior.
+- Only quota and usage queries, models.dev metadata, skill catalogs and server
+  update checks use the saved outbound proxy. New requests check enterprise
+  policy when selecting the proxy. The override never changes the launch
+  environment or the process-wide proxy on Bun or on Node.
 - Enterprise policy parses file JSON through its existing schema. Invalid or
   unreadable policy enables protection. Environment values cannot override a
   file that enables enterprise mode. Policy polling rewrites managed config
   when its effective value changes, including when the policy file first
   appears.
+- The policy's agent limits (`permissionModes`, `permissionDefaultMode`,
+  `workflows`) apply at every read through `withAgentPolicy`, over the stored
+  settings, which stay untouched so lifting the policy restores the user's
+  choices. They come from the file only, with or without enterprise mode; a
+  broken file allows Ask only, defaults to Ask and turns workflows off.
 - Provider-route matching retains case folding, duplicate separators, escapes,
   MCP OAuth exceptions and refusal of ambiguous paths. MCP integration ids
   contain 16 hexadecimal digits. Credential creation is refused in enterprise
@@ -67,6 +76,30 @@ belong to `../DOCUMENTATION.md`.
   excluded. Authentication, origin and target allowlists remain independent gates.
 
 ## Decisions
+
+### Why the saved proxy is selected per request
+
+Bun's per-request proxy keeps the override out of unrelated fetches and child
+processes. Node, the packaged desktop's embedded server included, has no public
+per-request fetch proxy. Its global proxy API (`http.setGlobalProxyFromEnv`)
+builds an `EnvHttpProxyAgent` and installs it under undici's
+`Symbol.for('undici.globalDispatcher.2')` (Node 26.14 and later, which also put
+a new compatibility wrapper under `.1` on every install) or
+`Symbol.for('undici.globalDispatcher.1')` (earlier). The server reads `.2`
+first, because the `.1` wrapper never matches the dispatcher it saved before.
+The server calls it, takes that
+dispatcher and restores the previous globals in one synchronous step, then
+passes the dispatcher to the supported requests only, so no other request of the
+process can run while the saved proxy is global. Installing the proxy around
+each request was rejected: every other request started meanwhile went through
+it too, and supported requests had to queue behind each other. The dispatcher is
+kept until the proxy URL or `NO_PROXY` changes, and a replaced one closes only
+once every fetch still using it has settled, so a request that follows a
+redirect on the old proxy is not cut off. The server advertises support
+only where Bun runs or this capture works; a Node build where it fails reports
+the setting as unsupported instead of sending requests direct. Clearing removes the override and
+leaves the normal launch proxy and `NO_PROXY` rules in place. A settings read
+failure at startup also leaves the launch proxy usable.
 
 ### Why runtime guards remain at external inputs
 
@@ -135,6 +168,21 @@ accepts both formats.
 scripts in pnpm 10+. Update commands approve the existing `msgpackr-extract` and
 `node-pty` builds only from 10.4 onward, because earlier releases reject
 `--allow-build`.
+
+### Why Linux npm checks the containing directories
+
+npm moves aside the old package and its executable link before replacing
+them. Write and search access are needed on the scope directory and the
+global bin directory even when the package files themselves are readable.
+If npm has bin linking disabled and there is no old link, it can leave the
+bin directory alone.
+The CLI and web route check those directories before their update can stop
+the server. Unresolved directories are left to npm; only an access denial
+triggers the permission guidance.
+
+### Why a repeated package-manager detection runs no command
+
+The probes run with `spawnSync`, and the server answers no request while one runs. Every update check asks for the package manager: 3 s after each page load, then on a timer (hourly by default), and on each check the user starts. `detectPackageManager()` answers from the first detection, and only `detectPackageManagerDetails()` repeats the detection's global-root probes. With npm each repeat took 0.75 to 0.95 s, long enough for a delete made then to be lost when the page reloaded.
 
 ### Why DO_NOT_TRACK drops the install ID and keeps the update check
 

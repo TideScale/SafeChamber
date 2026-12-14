@@ -1,6 +1,7 @@
 import type { I18nKey } from './en';
 import { settingsDict } from './ko.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
+import { machineWorkI18n } from './machine-work.i18n';
 import { referencePickerI18n } from './reference-picker.i18n';
 import { repositoryDiscussionsI18n } from './repository-discussions.i18n';
 import { sessionMenuHintsI18n } from './session-menu-hints.i18n';
@@ -11,15 +12,22 @@ import { pluginPanelI18n } from './plugin-panel.i18n';
 import { surfacePanelI18n } from './surface-panel.i18n';
 import { fileArtifactsI18n } from './file-artifacts.i18n';
 import { fileContentSearchI18n } from './file-content-search.i18n';
+import { fileDownloadsI18n } from './file-downloads.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
+import { mcpAppsI18n } from './mcp-apps.i18n';
+import { browserAuthI18n } from './browser-auth.i18n';
+import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { connectLinkHeadersI18n } from './connect-link-headers.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
+import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
+import { folderGoneI18n } from './folder-gone.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
 import { sessionNoticesI18n } from './session-notices.i18n';
 import { settingsHintsI18n } from './settings-hints.i18n';
@@ -28,27 +36,39 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { machineUsageI18n } from './machine-usage.i18n';
+import { openCodeProxyI18n } from './opencode-proxy.i18n';
+import { workStatusAccountsI18n } from './work-status-accounts.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
+import { usageAccountSourceI18n } from './usage-account-source.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
 import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
+import { accountPagesI18n } from './account-pages.i18n';
 import { memoryDreamingI18n } from './memory-dreaming.i18n';
 import { usageToolI18n } from './usage-tool.i18n';
 import { externalOpenCodePluginI18n } from './external-opencode-plugin.i18n';
+import { enterpriseAgentPolicyI18n } from './enterprise-agent-policy.i18n';
 import { openchamberToolsLayoutI18n } from './openchamber-tools-layout.i18n';
 import { openchamberToolOutputI18n } from './openchamber-tool-output.i18n';
 import { opencodeToolOutputI18n } from './opencode-tool-output.i18n';
 import { agentStatusI18n } from './agent-status.i18n';
 import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
+import { pendingSteerI18n } from './pending-steer.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
+import { machinesInWindowI18n } from './machines-in-window.i18n';
+import { machineDelegationI18n } from './machine-delegation.i18n';
+import { machineSatellitesI18n } from './machine-satellites.i18n';
+import { machinesUnifiedI18n } from './machines-unified.i18n';
 import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
 import { isolatedSpacesI18n } from './isolated-spaces.i18n';
@@ -59,19 +79,24 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
 import { integrationsCatalogI18n } from './integrations-catalog.i18n';
 import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
+import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
 import { chatExchangeI18n } from './chat-exchange.i18n';
 import { integrateConflictI18n } from './integrate-conflict.i18n';
 import { workflowsI18n } from './workflows.i18n';
+import { workflowsPanelI18n } from './workflows-panel.i18n';
+import { workflowWebhooksI18n } from './workflow-webhooks.i18n';
 import { subagentsI18n } from './subagents.i18n';
 import { sessionReferencesI18n } from './session-references.i18n';
 import { guestStatusViewI18n } from './guest-status-view.i18n';
@@ -86,6 +111,12 @@ import { tooltipsPanelI18n } from './tooltips-panel.i18n';
 import { tooltipsChatI18n } from './tooltips-chat.i18n';
 
 export const dict: Record<I18nKey, string> = {
+  'agents.builtin.build': '개발',
+  'agents.builtin.plan': '계획',
+  'agents.builtin.general': '범용',
+  'agents.builtin.explore': '탐색',
+  'settings.appearance.font.system': '시스템 글꼴',
+  'settings.appearance.font.systemMono': '시스템 고정폭 글꼴',
   'quota.family.zen': 'Zen 모델',
   'quota.value.requests': '요청: {count}',
   'quota.value.spent': '{spent} 사용',
@@ -145,6 +176,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.projectAction.active': '프로젝트 작업 실행 중',
   ...settingsDict,
   ...selectionApprovalI18n.ko,
+  ...pendingSteerI18n.ko,
   'gitView.operation.title': 'Git 작업',
   'gitView.operation.recovery.storage': 'OpenChamber가 여기에 Git 전송 상태를 저장할 수 없습니다. 사이트 저장소를 허용하고 새로 고치세요. 그때까지 push와 pull은 일시 중지됩니다.',
   'gitView.operation.recovery.capacity': '끝나지 않은 Git 전송이 너무 많이 저장되어 있습니다. 새로 시작하기 전에 아래 항목을 확인하세요.',
@@ -174,7 +206,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.hydration.identity': '이 서버의 아이덴티티',
   'gitView.hydration.authorizationNeeded': '일부 서브모듈이나 LFS 파일이 OpenChamber가 아직 닿지 않는 서버에 있습니다. 각각 아이덴티티를 고른 뒤 다시 다운로드하세요.',
   'gitView.hydration.chooseEndpoint': '서버 선택',
-  'gitView.hydration.lfsMissing': 'Git LFS가 설치되어 있지 않습니다. git-lfs를 설치한 뒤 다시 다운로드하세요.',
+  'gitView.hydration.lfsMissing': '필요하면 서버에 Git LFS를 설치하세요. OpenChamber를 실행하는 계정에서 git lfs install을 실행한 다음 다시 다운로드하세요.',
   'gitView.hydration.kind.submodule': '하위 모듈',
   'gitView.hydration.kind.lfs': 'Git LFS',
   'gitView.hydration.status.succeeded': '완료됨',
@@ -182,7 +214,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.hydration.status.cancelled': '취소됨',
   'gitView.hydration.status.authorization-required': '승인 필요',
   'gitView.hydration.status.invalid': '잘못된 구성',
-  'gitView.hydration.status.client-missing': 'Git LFS 미설치',
+  'gitView.hydration.status.client-missing': 'Git LFS 설정 필요',
   'gitView.hydration.status.not-needed': '필요 없음',
   'gitView.publish.title': '게시',
   'gitView.publish.pushTo': '푸시 위치…',
@@ -207,6 +239,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.publish.cancelled': 'push를 취소했습니다. 아무것도 보내지 않았습니다.',
   'gitView.publish.succeeded': 'push 완료',
   ...linearIssuePickerI18n.ko,
+  ...machineWorkI18n.ko,
   ...referencePickerI18n.ko,
   ...repositoryDiscussionsI18n.ko,
   ...sessionMenuHintsI18n.ko,
@@ -217,15 +250,22 @@ export const dict: Record<I18nKey, string> = {
   ...surfacePanelI18n.ko,
   ...fileArtifactsI18n.ko,
   ...fileContentSearchI18n.ko,
+  ...fileDownloadsI18n.ko,
   ...fileEditorAidsI18n.ko,
   ...htmlRenderI18n.ko,
+  ...mcpAppsI18n.ko,
+  ...browserAuthI18n.ko,
+  ...accountLoginI18n.ko,
   ...documentToolbarI18n.ko,
   ...uiBlocksI18n.ko,
-  ...updateDialogCanaryI18n.ko, ...updateIdleI18n.ko,
+  ...updateDialogCanaryI18n.ko, ...updateIdleI18n.ko, ...connectLinkHeadersI18n.ko, ...machineUpdateI18n.ko,
   ...aboutReleaseNotesI18n.ko,
+  ...themePackageI18n.ko,
   ...connectionUnavailableI18n.ko,
+  ...partLoadFailedI18n.ko,
   ...updateCheckErrorsI18n.ko,
   ...secretRequestI18n.ko,
+  ...folderGoneI18n.ko,
   ...questionsInChatI18n.ko,
   ...sessionNoticesI18n.ko,
   ...settingsHintsI18n.ko,
@@ -234,15 +274,21 @@ export const dict: Record<I18nKey, string> = {
   ...sessionWarmingI18n.ko,
   ...sessionCostI18n.ko,
   ...connectionHeartbeatI18n.ko,
+  ...machineUsageI18n.ko,
+  ...openCodeProxyI18n.ko,
+  ...workStatusAccountsI18n.ko,
   ...compactionSettingsI18n.ko,
+  ...usageAccountSourceI18n.ko,
   ...heapSnapshotI18n.ko,
   ...consoleBudgetsI18n.ko,
   ...imageToolI18n.ko,
   ...sharePagesI18n.ko,
   ...receivedPagesI18n.ko,
+  ...accountPagesI18n.ko,
   ...memoryDreamingI18n.ko,
   ...usageToolI18n.ko,
   ...externalOpenCodePluginI18n.ko,
+  ...enterpriseAgentPolicyI18n.ko,
   ...openchamberToolsLayoutI18n.ko,
   ...openchamberToolOutputI18n.ko,
   ...opencodeToolOutputI18n.ko,
@@ -250,10 +296,15 @@ export const dict: Record<I18nKey, string> = {
   ...androidWidgetsI18n.ko,
   ...snippetsI18n.ko,
   ...sidebarWorkI18n.ko,
+  ...machinesInWindowI18n.ko,
+  ...machineDelegationI18n.ko,
+  ...machineSatellitesI18n.ko,
+  ...machinesUnifiedI18n.ko,
   ...sidebarSectionsI18n.ko,
   ...worktreeArchiveI18n.ko,
   ...operatorChildrenI18n.ko,
   ...leadI18n.ko,
+  ...syncedItemsI18n.ko,
   ...omniSearchI18n.ko,
   ...overviewI18n.ko,
   ...isolatedSpacesI18n.ko,
@@ -264,19 +315,24 @@ export const dict: Record<I18nKey, string> = {
   ...projectActionsI18n.ko,
   ...gitIdentityEditorI18n.ko,
   ...environmentI18n.ko,
+  ...projectRepositoryI18n.ko,
   ...providersI18n.ko,
   ...mcpGridI18n.ko,
   ...pluginsGridI18n.ko,
   ...integrationsCatalogI18n['ko'],
   ...diffFindI18n['ko'],
   ...diffReviewedI18n['ko'],
+  ...gitRepositoriesI18n['ko'],
   ...contextWindowI18n['ko'],
+  ...usageHistoryI18n['ko'],
   ...markdownOutlineI18n['ko'],
   ...markdownGithubI18n['ko'],
   ...autocompleteScopeI18n['ko'],
   ...chatExchangeI18n['ko'],
   ...integrateConflictI18n['ko'],
   ...workflowsI18n['ko'],
+  ...workflowsPanelI18n['ko'],
+  ...workflowWebhooksI18n['ko'],
   ...subagentsI18n['ko'],
   ...sessionReferencesI18n['ko'],
   ...guestStatusViewI18n['ko'],
@@ -344,7 +400,9 @@ export const dict: Record<I18nKey, string> = {
   'common.language.turkish': '터키어',
   'common.language.arabic': '아랍어',
   'common.language.hebrew': '히브리어',
+  'common.language.italian': '이탈리아어',
   'common.language.dutch': '네덜란드어',
+  'common.language.galician': '갈리시아어',
   'common.revealPath.finder': 'Finder에서 보기',
   'common.revealPath.fileExplorer': 'File Explorer에서 열기',
   'common.revealPath.fileManager': '파일 관리자에서 열기',
@@ -376,9 +434,9 @@ export const dict: Record<I18nKey, string> = {
   'mobile.connect.notice.unreachable': '{label}에 연결할 수 없습니다. 서버가 실행 중인지 확인하세요.',
   'mobile.connect.notice.relayLimit': "Relay가 {label} 연결을 거부했습니다. 기기 또는 재연결이 너무 많습니다. 다른 기기에서 OpenChamber를 닫거나 1분 기다린 뒤 {label}을(를) 탭하여 다시 시도하세요.",
   'mobile.connect.notice.authExpired': '{label} 액세스가 만료되었거나 취소되었습니다. 다시 로그인하세요.',
-  'mobile.connect.recovery.description': '저장된 서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하거나 다른 인스턴스를 선택하세요.',
+  'mobile.connect.recovery.description': '저장된 서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하거나 다른 머신을 선택하세요.',
   'mobile.connect.scanQr': 'QR 코드 스캔',
-  'mobile.connect.welcome.scanHint': '컴퓨터에서 「기기 추가」를 열어 QR 코드를 표시한 뒤 여기에서 스캔하세요.',
+  'mobile.connect.welcome.scanHint': '컴퓨터에서 「{computer}」를 열고 「{phone}」을 선택하세요. QR 코드를 만들어 여기에서 스캔하세요.',
   'mobile.connect.advanced': '고급',
   'mobile.connect.manual.toggle': '주소로 연결',
   'mobile.connect.scan.permissionDenied': '카메라 접근이 꺼져 있습니다. QR 코드를 스캔하려면 설정에서 사용 설정하세요.',
@@ -387,7 +445,6 @@ export const dict: Record<I18nKey, string> = {
   'mobile.connect.scan.unsupported': 'QR 스캔은 설치된 모바일 앱에서만 사용할 수 있습니다.',
   'mobile.connect.firstRun.title': '어디서나 에이전트와 함께.',
   'mobile.connect.firstRun.description': '컴퓨터에서 실행 중인 OpenChamber에 연결하세요.',
-  'mobile.connect.firstRun.scanHint': '「기기 추가」에서',
   'mobile.connect.firstRun.addressHint': 'URL 및 토큰',
   'mobile.connect.lastConnected': '마지막 연결',
   'mobile.connect.saved.other': '기타',
@@ -400,16 +457,16 @@ export const dict: Record<I18nKey, string> = {
   'mobile.connect.error.relayLimit': "Relay가 연결을 거부했습니다. 기기 또는 재연결이 너무 많습니다. 다른 기기에서 OpenChamber를 닫거나 1분 기다린 뒤 다시 시도하세요.",
   'mobile.connect.error.authRequired': '이 서버에는 비밀번호 또는 클라이언트 토큰이 필요합니다.',
   'mobile.connect.error.passwordFailed': '서버 잠금을 해제할 수 없습니다. 비밀번호를 확인하세요.',
-  'mobile.instances.addTitle': '인스턴스 추가',
+  'mobile.instances.addTitle': '머신 추가',
   'mobile.instances.addManual': '주소로 추가',
-  'mobile.instances.editTitle': '인스턴스 편집',
+  'mobile.instances.editTitle': '머신 편집',
   'mobile.instances.edit': '편집',
   'mobile.instances.delete': '삭제',
   'mobile.instances.confirmDeleteAria': '{label} 삭제 확인',
   'mobile.instances.cancelEdit': '취소',
   'mobile.instances.label.label': '이름',
   'mobile.instances.label.placeholder': '표시 이름 (선택 사항)',
-  'mobile.instances.saveNew': '인스턴스 저장',
+  'mobile.instances.saveNew': '머신 저장',
   'mobile.instances.status.connectedDirect': '연결됨 · 로컬 네트워크',
   'mobile.instances.status.connectedRelay': '연결됨 · 비공개 릴레이',
   'mobile.instances.saveEdit': '변경 사항 저장',
@@ -431,7 +488,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.menu.files': '파일',
   'mobile.menu.git': 'Git',
   'mobile.menu.terminal': '터미널',
-  'mobile.menu.instances': '인스턴스',
+  'mobile.menu.instances': '머신',
   'mobile.menu.update': '업데이트',
   'mobile.menu.settings': '설정',
   'mobile.sessions.newChatCta': '{project}에서 새 채팅',
@@ -476,6 +533,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.sessions.showMore': '{count}개 더 보기',
   'mobile.sessions.search.section.archived': '보관됨',
   'mobile.sessions.clearSearchAria': '검색 지우기',
+  'mobile.sessions.showAllAria': '모든 세션 표시',
   'mobile.header.noProject': '프로젝트 선택',
   'mobile.header.activeSession': '활성 세션',
   'mobile.header.noSession': '활성 세션 없음',
@@ -524,7 +582,7 @@ export const dict: Record<I18nKey, string> = {
   'layout.rightSidebar.git': 'Git',
   'layout.rightSidebar.files': '파일',
   'layout.rightSidebar.context': '컨텍스트',
-  'layout.services.instance': '인스턴스',
+  'layout.services.instance': '머신',
   'layout.services.usage': '사용량',
   'sessions.sidebar.header.actions.closeSessions': '세션 닫기',
   'sessions.sidebar.header.actions.addProject': '프로젝트 추가',
@@ -965,6 +1023,7 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.group.issue.status.open': 'Issue 열림',
   'sessions.sidebar.group.issue.status.completed': '완료됨',
   'sessions.sidebar.group.issue.status.notPlanned': '계획 없음',
+  'sessions.sidebar.group.issue.status.duplicate': '중복',
   'sessions.sidebar.group.pr.status.draft': '드래프트 PR',
   'sessions.sidebar.group.mr.status.draft': '드래프트 MR',
   'sessions.sidebar.group.pr.status.closed': '닫힘',
@@ -1028,11 +1087,13 @@ export const dict: Record<I18nKey, string> = {
   'sessions.sidebar.sessionDialogs.worktree.label': '워크트리',
   'sessions.sidebar.sessionDialogs.worktree.pathUnavailable': '워크트리 경로를 사용할 수 없습니다.',
   'sessions.sidebar.sessionDialogs.worktree.uncommittedWarning': '커밋하지 않은 변경 사항은 버려집니다.',
+  'sessions.sidebar.sessionDialogs.worktree.uncommittedCheckFailedWarning': '커밋되지 않은 변경 사항을 확인할 수 없습니다. 변경 사항이 손실됩니다.',
   'sessions.sidebar.sessionDialogs.actions.deleteRemoteBranch': '리모트 브랜치 삭제',
   'sessions.sidebar.sessionDialogs.actions.remoteBranchInfoUnavailable': '리모트 브랜치 정보를 사용할 수 없음',
   'sessions.sidebar.sessionDialogs.actions.deleteLocalBranch': '로컬 브랜치 삭제',
   'sessions.sidebar.sessionDialogs.actions.deleting': '삭제 중…',
   'sessions.sidebar.sessionDialogs.actions.deleteWorktree': '워크트리 삭제',
+  'sessions.sidebar.sessionDialogs.actions.deleteAnyway': '그래도 삭제',
   'gitView.branch.branchToMergeInto': '병합 대상 브랜치',
   'gitView.branch.branchToRebaseOnto': '리베이스 대상 브랜치',
   'gitView.branch.create': '새 브랜치 생성...',
@@ -1280,7 +1341,7 @@ export const dict: Record<I18nKey, string> = {
   'gitView.stashes.actions.pop': 'Pop',
   'gitView.stashes.actions.stashCurrent': 'Stash current changes',
   'gitView.stashes.actions.stashCurrentWithCount': 'Stash {count} files',
-  'gitView.stashes.confirm.drop': 'Drop {ref}?',
+  'gitView.stashes.confirm.drop': 'Drop {name}?',
   'gitView.stashes.description': 'Save, restore, and clean up Git stashes for this repository.',
   'gitView.stashes.empty.list': 'No stashes yet.',
   'gitView.stashes.empty.search': 'No matching stashes.',
@@ -1344,7 +1405,7 @@ export const dict: Record<I18nKey, string> = {
   'worktree.bootstrap.toast.failed': '워크트리 설정 실패',
   'worktree.bootstrap.toast.failedDescription': '워크트리는 생성되었지만 백그라운드 설정이 완료되지 않았습니다.',
   'worktree.bootstrap.toast.authorizationRequired': 'OpenChamber가 저장소나 서브모듈에 닿지 않습니다. 저장소 구성에서 접근을 설정한 뒤 다시 시도하세요.',
-  'worktree.bootstrap.toast.lfsClientMissing': '서버에 Git LFS를 설치한 후 워크트리 설정을 다시 시도하세요.',
+  'worktree.bootstrap.toast.lfsClientMissing': '필요하면 서버에 Git LFS를 설치하세요. 서버에서 OpenChamber를 실행하는 계정으로 git lfs install을 실행한 다음 워크트리 설정을 다시 시도하세요.',
   'worktree.bootstrap.toast.invalidConfiguration': '저장소의 하위 모듈 및 Git LFS 설정을 검토한 후 다시 시도하세요.',
   'worktree.bootstrap.toast.repositoryTooManyFiles': '저장소에 파일이 너무 많습니다.',
   'worktree.bootstrap.toast.branchNameConflict': '브랜치 이름이 기존 브랜치와 충돌합니다. 이름이 같거나 한쪽이 다른 쪽 안에 중첩되어 있습니다. 브랜치 이름을 바꾸고 워크트리를 다시 만드세요.',
@@ -1749,6 +1810,7 @@ export const dict: Record<I18nKey, string> = {
   'terminalView.preview.open': '미리보기',
   'terminalView.preview.openTitle': '미리보기 패널 열기',
   'contextPanel.tab.closeTabAria': '{label} 탭 닫기',
+  'contextPanel.tab.menu.openInMainChat': '메인 채팅에서 열기',
   'contextPanel.tab.menu.close': '닫기',
   'contextPanel.tab.menu.closeOthers': '다른 탭 닫기',
   'contextPanel.tab.menu.closeToLeft': '왼쪽 탭 닫기',
@@ -1779,6 +1841,7 @@ export const dict: Record<I18nKey, string> = {
   'sidebarFilesTree.toast.revealFailed': '경로 표시 실패',
   'sidebarFilesTree.toast.filenameRequired': '파일 이름 필수',
   'sidebarFilesTree.toast.writeNotSupported': '쓰기를 지원하지 않음',
+  'sidebarFilesTree.toast.createNotSupported': '이 서버는 파일을 안전하게 만들 수 없습니다. 새 파일을 사용하려면 서버의 OpenChamber를 업데이트하세요',
   'sidebarFilesTree.toast.fileCreated': '파일 생성됨',
   'sidebarFilesTree.toast.operationFailed': '작업 실패',
   'sidebarFilesTree.toast.uploaded': '파일을 업로드했습니다',
@@ -1962,6 +2025,7 @@ export const dict: Record<I18nKey, string> = {
   'planView.actions.implement': '구현',
   'planView.actions.sendToNewSession': '새 세션으로 보내기',
   'planView.actions.sendToNewWorktreeSession': '새 워크트리 세션으로 보내기',
+  'planView.actions.runOnSeveralModels': '여러 모델에서 실행',
   'planView.actions.copyPlanContents': '플랜 내용 복사',
   'planView.state.loading': '로드 중…',
   'diffView.binary.unavailable': '이 파일의 콘텐츠는 볼 수 없습니다.',
@@ -2096,7 +2160,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.extensionWait.actions.stop': '대기 중지',
   'chat.extensionWait.toast.stopFailed': '대기를 중지하려고 서버에 연결하지 못했습니다. 다시 시도하세요.',
   'chat.draftDirtyNotice.tooltip': '이 브랜치에 커밋되지 않은 변경 사항이 있습니다.\n새 세션의 변경 사항과 충돌할 수 있습니다. 먼저 커밋하거나 다른 워크트리를 사용하는 것이 좋습니다.',
-  'chat.draftDirtyNotice.indicatorAria': '이 디렉터리에 커밋되지 않은 변경 사항이 있습니다',
+  'chat.draftDirtyNotice.label': '커밋되지 않은 변경 사항',
+  'chat.draftDirtyNotice.shortLabel': '미커밋',
   'diffView.hunk.label': '허크',
   'diffView.hunk.stage': '스테이지',
   'diffView.hunk.unstage': '스테이지 해제',
@@ -2194,7 +2259,7 @@ export const dict: Record<I18nKey, string> = {
   'inlineComment.actions.deleteComment': '댓글 삭제',
   'inlineComment.toast.selectSessionToSave': '댓글을 저장할 세션을 선택하세요',
   'inlineComment.toast.noRoom': '댓글을 저장할 수 없습니다. 보내지 않은 댓글이 사용 가능한 공간을 모두 차지했습니다. 이 세션이나 다른 세션에서 일부를 보내거나 삭제한 뒤 다시 시도하세요.',
-  'header.services.openWithCurrent': '인스턴스, 사용량, MCP 열기(현재: {current})',
+  'header.services.openWithCurrent': '머신, 사용량, MCP 열기(현재: {current})',
   'header.services.open': '서비스, 사용량, MCP 열기',
   'header.services.title': '서비스',
   'header.services.viewAria': '서비스 보기',
@@ -2204,11 +2269,11 @@ export const dict: Record<I18nKey, string> = {
   'header.services.noRateLimits': '사용 가능한 레이트 리밋이 없습니다.',
   'header.services.noRateLimitsReported': '보고된 레이트 리밋이 없습니다.',
   'header.services.usageRefreshFailedStale': '이전에 받은 사용량을 표시하고 있습니다. 새로고침 실패: {error}',
-  'header.services.remoteUpdate.title': '원격 인스턴스 업데이트',
+  'header.services.remoteUpdate.title': '머신 업데이트',
   'header.services.remoteUpdate.checking': '업데이트를 확인하는 중...',
-  'header.services.remoteUpdate.upToDate': '이 인스턴스는 최신 상태입니다.',
-  'header.services.remoteUpdate.available': '이 인스턴스에 버전 {version} 업데이트가 있습니다.',
-  'header.services.remoteUpdate.error': '원격 인스턴스 업데이트를 확인하지 못했습니다',
+  'header.services.remoteUpdate.upToDate': '이 머신은 최신 상태입니다.',
+  'header.services.remoteUpdate.available': '이 머신에 버전 {version} 업데이트가 있습니다.',
+  'header.services.remoteUpdate.error': '머신 업데이트를 확인하지 못했습니다',
   'header.services.remoteUpdate.actions.open': '업데이트',
   'header.services.used': '사용됨',
   'header.services.remaining': '남은 양',
@@ -2237,6 +2302,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.goal.dialog.evaluationModelLabel': '평가 모델',
   'chat.goal.status.active': '진행 중',
   'chat.goal.status.evaluating': '평가 중…',
+  'chat.goal.status.waitingForSubagents': '하위 에이전트 대기 중…',
   'chat.goal.status.paused': '일시 중지됨',
   'chat.goal.status.blocked': '차단됨',
   'chat.goal.status.budgetLimited': '예산 도달',
@@ -2544,6 +2610,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.promptNavigator.aria': '프롬프트 탐색',
   'chat.promptNavigator.currentPrompt': '현재 프롬프트',
   'chat.promptNavigator.loadMore': '더 많은 프롬프트 불러오기',
+  'chat.promptNavigator.searchPlaceholder': '프롬프트 검색...',
+  'chat.promptNavigator.emptySearch': '일치하는 프롬프트 없음',
   'chat.timeline.relative.justNow': '방금 전',
   'chat.timeline.relative.minutesAgo': '{count}분 전',
   'chat.timeline.relative.hoursAgo': '{count}시간 전',
@@ -2586,6 +2654,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.revert.toast.redo': '다시 실행',
   'chat.revert.toast.restored': '모든 메시지 복원됨',
   'chat.revert.toast.filesUnchanged': '채팅을 되돌렸습니다. 파일은 변경되지 않았습니다.',
+  'chat.revert.toast.failed': '해당 메시지로 되돌리지 못했습니다',
   'chat.toast.opencodeRestartInterrupted.title': '채팅이 중단되었습니다',
   'chat.toast.opencodeRestartInterrupted.description': '응답이 진행 중인 동안 OpenCode가 다시 시작되었습니다. 계속하려면 메시지를 보내세요.',
   'chat.toast.opencodeRestartInterrupted.autoResumeDescription': '응답이 진행 중인 동안 OpenCode가 다시 시작되었습니다. 채팅은 자동으로 이어집니다. 이어지지 않으면 메시지를 보내세요.',
@@ -2702,7 +2771,6 @@ export const dict: Record<I18nKey, string> = {
   'chat.textSelection.toast.addToNotesFailed': '메모 추가 실패',
   'chat.textSelection.toast.addToNotesSuccess': '선택한 텍스트를 메모에 추가함',
   'chat.textSelection.toast.addToNotesSummaryFailed': '선택 영역을 요약할 수 없어 선택한 텍스트를 메모에 추가함',
-  'chat.textSelection.actions.addToInput': '인용',
   'chat.textSelection.actions.read': '읽기',
   'chat.textSelection.actions.stopReading': '중지',
   'chat.textSelection.actions.comment': '댓글',
@@ -2714,7 +2782,6 @@ export const dict: Record<I18nKey, string> = {
   'chat.textSelection.comment.save': '댓글 저장',
   'chat.textSelection.comment.attachFailed': '댓글을 첨부하지 못했습니다. 댓글을 줄이거나 다른 첨부 컨텍스트를 제거한 후 다시 시도하세요.',
   'chat.textSelection.actions.addToNotes': '메모에 추가',
-  'chat.textSelection.title.addToCurrentChat': '현재 채팅에 추가',
   'chat.textSelection.title.saveInsightToNotes': '선택한 텍스트를 메모에 저장',
   'chat.messageBody.actions.revertAria': '이 메시지로 되돌리기',
   'chat.messageBody.actions.revert': '여기부터 되돌리기',
@@ -2752,7 +2819,6 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageBody.actions.startNewSession': '이 응답에서 새 세션 시작',
   'chat.messageBody.actions.startNewMultiRun': '이 응답에서 새 멀티런 시작',
   'chat.messageBody.actions.branchMenu': '이 응답에서 이어가기',
-  'chat.messageBody.footer.reasoningTooltip': '추론: {effort}',
   'chat.messageBody.forkDialog.instructions.label': '지침',
   'chat.messageBody.forkDialog.instructions.placeholder': '새 세션에 대한 지침을 입력하세요…',
   'chat.messageBody.forkDialog.createWorktree': '워크트리 만들기',
@@ -2778,12 +2844,15 @@ export const dict: Record<I18nKey, string> = {
   'chat.messageBody.toast.generateImageFailed': '이미지 생성 실패',
   'chat.chatInput.actions.commands': '명령',
   'chat.chatInput.actions.attachFiles': '파일 첨부',
+  'chat.chatInput.actions.takePhoto': '사진 찍기',
   'chat.chatInput.actions.addAttachment': '첨부 파일 추가',
   'chat.chatInput.actions.modelAgentSettings': '모델 및 에이전트 설정',
   'chat.chatInput.actions.sendMessageAria': '메시지 보내기',
   'chat.chatInput.actions.queueMessageAria': '메시지 대기열에 추가',
   'chat.chatInput.actions.stopGeneratingAria': '생성 중지',
   'chat.chatInput.placeholder.shell': '셸 명령 입력…',
+  'chat.chatInput.agentStatus.nextMessage': '다음 메시지는 {agent}(으)로 갑니다',
+  'chat.chatInput.agentStatus.selected': '선택한 에이전트: {agent}',
   'chat.chatInput.placeholder.chat': '계획하고, 만들고, 질문하세요. @ 멘션, $ 스킬, / 명령',
   'chat.chatInput.placeholder.chatCompact': '계획하고, 만들고, 질문하세요',
   'chat.chatInput.placeholder.selectSession': '채팅을 시작할 세션을 선택하거나 새로 만드세요',
@@ -2822,6 +2891,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.skillLoadFailed': '스킬 "{skill}"을(를) MCP 서버에서 불러오지 못했습니다. 설정에서 서버가 연결되어 있는지 확인한 뒤 다시 보내세요.',
   'chat.chatInput.toast.noModelSelected': '전송하기 전에 제공업체와 모델을 선택하세요.',
   'chat.chatInput.toast.clipboardAttachFailed': '클립보드 이미지 첨부 실패',
+  'chat.chatInput.toast.photoAttachFailed': '사진을 읽을 수 없습니다',
   'chat.chatInput.toast.clipboardTextAttachFailed': '붙여넣은 텍스트를 파일로 첨부하지 못했습니다',
   'chat.chatInput.largeTextPaste.title': '긴 텍스트 감지됨',
   'chat.chatInput.largeTextPaste.attach': '파일로 첨부',
@@ -2858,6 +2928,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.draftPicker.searchBranches': '브랜치 검색...',
   'chat.chatInput.draftPicker.noProjectsFound': '프로젝트를 찾을 수 없습니다.',
   'chat.chatInput.draftPicker.addProject': '프로젝트 추가…',
+  'chat.chatInput.draftPicker.noBranchesFound': '브랜치 또는 워크트리를 찾을 수 없습니다.',
   'chat.chatInput.worktrees': '워크트리',
   'chat.chatInput.worktreeQuick': '빠른 worktree',
   'chat.chatInput.worktreeCustom': '새 worktree…',
@@ -3172,9 +3243,9 @@ export const dict: Record<I18nKey, string> = {
   'openInApp.actions.refreshApps': '앱 새로고침',
   'openInApp.toast.pathCopied': '경로를 클립보드에 복사했습니다',
   'openInApp.toast.sshOpenFailed': '{app}을(를) 열 수 없습니다. 이 컴퓨터에 설치되어 있는지 확인하세요.',
-  'openInApp.toast.sshInstanceChanged': '{app}이(가) 열리기 전에 이 창이 다른 인스턴스로 전환되었습니다. 다시 시도하세요.',
-  'openInApp.toast.sshSettingsMismatch': '{app}은(는) 이 인스턴스와 같은 방식으로 연결하지 않습니다. SSH 명령이 {settings}을(를) 설정하지만 {app}은(는) 이를 읽지 않습니다. ~/.ssh/config의 호스트 항목으로 옮기세요.',
-  'openInApp.toast.sshUnresolved': '이 인스턴스의 SSH 설정을 읽을 수 없어 {app}을(를) 열지 않았습니다. SSH 명령을 확인하세요.',
+  'openInApp.toast.sshInstanceChanged': '{app}이(가) 열리기 전에 이 창이 다른 머신으로 전환되었습니다. 다시 시도하세요.',
+  'openInApp.toast.sshSettingsMismatch': '{app}은(는) 이 머신과 같은 방식으로 연결하지 않습니다. SSH 명령이 {settings}을(를) 설정하지만 {app}은(는) 이를 읽지 않습니다. ~/.ssh/config의 호스트 항목으로 옮기세요.',
+  'openInApp.toast.sshUnresolved': '이 머신의 SSH 설정을 읽을 수 없어 {app}을(를) 열지 않았습니다. SSH 명령을 확인하세요.',
   'openInApp.toast.sshUnsupported': '{app}은(는) 이 프로젝트를 SSH로 열 수 없습니다.',
   'projectActions.actions.addActionAria': '작업 추가',
   'projectActions.actions.addAction': '작업 추가',
@@ -3255,7 +3326,7 @@ export const dict: Record<I18nKey, string> = {
   'sessionAuth.password.placeholder': '비밀번호 입력',
   'sessionAuth.toast.passkeyAdded': '패스키를 추가했습니다',
   'sessionAuth.toast.passkeySetupCanceled': '패스키 설정을 취소했습니다',
-  'desktopHostSwitcher.title': '인스턴스',
+  'desktopHostSwitcher.title': '머신',
   'desktopHostSwitcher.description': '로컬과 원격 OpenChamber 서버 간에 전환합니다',
   'desktopHostSwitcher.header.current': '현재',
   'desktopHostSwitcher.header.default': '기본값',
@@ -3271,7 +3342,7 @@ export const dict: Record<I18nKey, string> = {
   'desktopHostSwitcher.status.relayLimit': "Relay 한도 도달",
   'desktopHostSwitcher.status.unknown': '알 수 없음',
   'desktopHostSwitcher.status.ping': ' · {ms}ms 핑',
-  'desktopHostSwitcher.statusAria': '인스턴스 상태',
+  'desktopHostSwitcher.statusAria': '머신 상태',
   'desktopHostSwitcher.sshPhase.ready': '준비됨',
   'desktopHostSwitcher.sshPhase.error': '오류',
   'desktopHostSwitcher.sshPhase.reconnecting': '다시 연결 중',
@@ -3285,38 +3356,38 @@ export const dict: Record<I18nKey, string> = {
   'desktopHostSwitcher.sshPhase.startingServer': '서버 시작 중',
   'desktopHostSwitcher.sshPhase.forwardingPorts': '포트 포워딩 중',
   'desktopHostSwitcher.sshPhase.idle': '대기 중',
-  'desktopHostSwitcher.ssh.needInstancesHint': 'SSH 인스턴스가 필요하신가요? 설정에서 관리하세요.',
-  'desktopHostSwitcher.ssh.instanceFallback': 'SSH 인스턴스',
+  'desktopHostSwitcher.ssh.needInstancesHint': 'SSH 머신이 필요하신가요? 설정에서 관리하세요.',
+  'desktopHostSwitcher.ssh.instanceFallback': 'SSH 머신',
   'desktopHostSwitcher.ssh.connectingTo': '{host}에 연결 중',
   'desktopHostSwitcher.actions.refresh': '새로고침',
-  'desktopHostSwitcher.actions.refreshInstancesAria': '인스턴스 새로고침',
+  'desktopHostSwitcher.actions.refreshInstancesAria': '머신 새로고침',
   'desktopHostSwitcher.actions.remoteSsh': '리모트 SSH',
-  'desktopHostSwitcher.actions.instanceActionsAria': '인스턴스 작업',
+  'desktopHostSwitcher.actions.instanceActionsAria': '머신 작업',
   'desktopHostSwitcher.actions.edit': '편집',
   'desktopHostSwitcher.actions.delete': '삭제',
   'desktopHostSwitcher.actions.connect': '연결',
-  'desktopHostSwitcher.actions.defaultInstanceAria': '기본 인스턴스',
+  'desktopHostSwitcher.actions.defaultInstanceAria': '기본 머신',
   'desktopHostSwitcher.actions.setAsDefaultAria': '기본값으로 설정',
   'desktopHostSwitcher.actions.setAsDefault': '기본값으로 설정',
   'desktopHostSwitcher.actions.openInNewWindowAria': '새 창에서 열기',
   'desktopHostSwitcher.actions.openInNewWindow': '새 창에서 열기',
-  'desktopHostSwitcher.actions.addInstance': '인스턴스 추가',
+  'desktopHostSwitcher.actions.addInstance': '머신 추가',
   'desktopHostSwitcher.actions.cancel': '취소',
   'desktopHostSwitcher.actions.save': '저장',
   'desktopHostSwitcher.actions.add': '추가',
   'desktopHostSwitcher.actions.switchToLocal': '로컬로 전환',
   'desktopHostSwitcher.actions.retry': '다시 시도',
-  'desktopHostSwitcher.actions.switchInstanceAria': '인스턴스 전환',
-  'desktopHostSwitcher.actions.switchInstance': '인스턴스 전환',
+  'desktopHostSwitcher.actions.switchInstanceAria': '머신 전환',
+  'desktopHostSwitcher.actions.switchInstance': '머신 전환',
   'desktopHostSwitcher.actions.switchToAria': '{instance}(으)로 전환',
   'desktopHostSwitcher.field.labelPlaceholder': '레이블',
   'desktopHostSwitcher.field.labelOptionalPlaceholder': '레이블(선택)',
   'desktopHostSwitcher.field.urlPlaceholder': 'https://host:port',
-  'desktopHostSwitcher.state.limitedOnPage': '이 페이지에서는 인스턴스 전환 기능이 제한됩니다. 복구하려면 로컬을 사용하세요.',
+  'desktopHostSwitcher.state.limitedOnPage': '이 페이지에서는 머신 전환 기능이 제한됩니다. 복구하려면 로컬을 사용하세요.',
   'desktopHostSwitcher.state.loading': '로드 중…',
-  'desktopHostSwitcher.state.instanceUnreachable': '인스턴스에 연결할 수 없습니다',
-  'desktopHostSwitcher.edit.title': '인스턴스 편집',
-  'desktopHostSwitcher.add.title': '인스턴스 추가',
+  'desktopHostSwitcher.state.instanceUnreachable': '머신에 연결할 수 없음',
+  'desktopHostSwitcher.edit.title': '머신 편집',
+  'desktopHostSwitcher.add.title': '머신 추가',
   'desktopHostSwitcher.error.failedToSave': '저장에 실패했습니다',
   'desktopHostSwitcher.error.failedToLoad': '불러오기에 실패했습니다',
   'desktopHostSwitcher.error.invalidUrl': '유효하지 않은 URL(http/https 필요)',
@@ -3326,18 +3397,19 @@ export const dict: Record<I18nKey, string> = {
   'desktopHostSwitcher.error.failedToOpenNewWindow': '새 창 열기에 실패했습니다',
   'desktopHostSwitcher.instance.local': '로컬',
   'tray.instance.local': '로컬 OpenChamber',
-  'tray.instance.fallback': '인스턴스',
-  'desktopHostSwitcher.instance.fallback': '인스턴스',
-  'desktopHostSwitcher.startup.title': '기본 SSH 인스턴스를 사용할 수 없습니다',
+  'tray.instance.fallback': '머신',
+  'desktopHostSwitcher.instance.fallback': '머신',
+  'desktopHostSwitcher.startup.title': '기본 SSH 머신을 사용할 수 없습니다',
   'desktopHostSwitcher.startup.connectingTo': '{host}에 연결 중…',
-  'desktopHostSwitcher.startup.failed': '기본 SSH 인스턴스에 연결하지 못했습니다.',
-  'desktopHostSwitcher.toast.sshConnected': 'SSH 인스턴스 "{host}"에 연결했습니다',
-  'desktopHostSwitcher.toast.sshFailedToConnect': 'SSH 인스턴스 "{host}" 연결에 실패했습니다',
-  'desktopHostSwitcher.toast.instanceUnreachable': '인스턴스 "{host}"에 연결할 수 없음',
+  'desktopHostSwitcher.startup.failed': '기본 SSH 머신에 연결하지 못했습니다.',
+  'desktopHostSwitcher.toast.sshConnected': 'SSH 머신 "{host}"에 연결했습니다',
+  'desktopHostSwitcher.toast.sshFailedToConnect': 'SSH 머신 "{host}" 연결에 실패했습니다',
+  'desktopHostSwitcher.toast.instanceUnreachable': '머신 "{host}"에 연결할 수 없습니다',
   'desktopHostSwitcher.toast.relayLimit': "Relay가 \"{host}\" 연결을 거부했습니다. 기기 또는 재연결이 너무 많습니다. 다른 기기에서 OpenChamber를 닫거나 1분 기다린 뒤 다시 시도하세요.",
   'relayConnection.limitReached.title': "Relay가 연결을 거부했습니다",
-  'relayConnection.limitReached.description': "이 인스턴스에 연결된 기기 또는 재연결이 너무 많습니다. 다른 기기에서 OpenChamber를 닫거나 1분 기다린 뒤 다시 시도하세요.",
+  'relayConnection.limitReached.description': "이 머신에 연결된 기기 또는 재연결이 너무 많습니다. 다른 기기에서 OpenChamber를 닫거나 1분 기다린 뒤 다시 시도하세요.",
   'relayConnection.limitReached.retry': "다시 시도",
+  'miniChat.window.title': '미니 채팅',
   'miniChat.header.newSession': '새 세션',
   'miniChat.header.session': '세션',
   'miniChat.header.defaultAgent': '기본 에이전트',
@@ -3465,7 +3537,7 @@ export const dict: Record<I18nKey, string> = {
   'onboarding.remoteConnection.actions.chooseDifferentServer': '다른 서버 선택',
   'onboarding.remoteConnection.actions.useLocalInstead': '대신 로컬 사용',
   'onboarding.remoteConnection.probe.authMessage': '서버에 인증이 필요합니다. 연결은 가능하지만 자격 증명을 입력해야 할 수 있습니다.',
-  'onboarding.remoteConnection.probe.updateRecommendedMessage': '이 인스턴스는 다른 OpenChamber 버전을 실행 중입니다. 연결할 수 있지만 문제가 있으면 양쪽 앱을 업데이트하세요.',
+  'onboarding.remoteConnection.probe.updateRecommendedMessage': '이 머신은 다른 OpenChamber 버전을 실행 중입니다. 연결할 수 있지만 문제가 있으면 양쪽 앱을 업데이트하세요.',
   'onboarding.remoteConnection.probe.incompatibleMessage': '서버에서 OpenChamber가 실행 중이지만 이 앱 버전과 호환되지 않습니다. 서버의 OpenChamber를 업데이트한 후 다시 시도하세요.',
   'onboarding.remoteConnection.probe.wrongServiceMessage': '서버가 응답했지만 OpenChamber가 실행 중이 아닙니다. 주소가 OpenChamber 서버를 가리키는지 확인하세요.',
   'onboarding.remoteConnection.probe.unreachableMessage': '서버에 연결할 수 없습니다. 네트워크 연결과 서버 주소를 확인하세요.',
@@ -3538,6 +3610,8 @@ export const dict: Record<I18nKey, string> = {
   'updateDialog.status.waitingForServer': '서버 대기 중…',
   'updateDialog.status.autoReloadHint': '업데이트가 완료되면 페이지가 자동으로 새로고침됩니다.',
   'updateDialog.fallback.updateViaTerminal': '또는 터미널에서 업데이트:',
+  'updateDialog.fallback.runAsRoot': '서버에서 root로 실행:',
+  'updateDialog.error.npmPermissionDenied': '{directory}에 쓸 수 없습니다.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version}을(를) 사용할 수 있습니다. 실행 중인 컴퓨터에서 업데이트하세요.',
   'updateDialog.openCodeTooOld': 'OpenChamber {version}에는 OpenCode {required}이(가) 필요합니다. 이 서버는 {current}입니다. 먼저 OpenCode를 업데이트하세요.',
   'updateDialog.actions.copyCommand': '명령어 복사',
@@ -3551,6 +3625,7 @@ export const dict: Record<I18nKey, string> = {
   'updateDialog.actions.openMobileUpdate': '업데이트 열기',
   'updateDialog.status.updating': '업데이트 중…',
   'updateDialog.error.updateFailed': '업데이트 실패',
+  'updateDialog.error.installFailed': '업데이트에 실패했습니다. OpenChamber {version}이(가) 계속 실행 중입니다.',
   'updateDialog.error.takingLonger': '업데이트가 예상보다 오래 걸립니다. 잠시 기다린 뒤 새로고침하거나 `openchamber update`를 실행하세요.',
   'updateDialog.error.signatureRejected': '다운로드한 업데이트가 거부되었습니다. 코드 서명이 이 설치본과 일치하지 않습니다. 보통 실행 중인 복사본이 공식 서명 릴리스에서 설치되지 않았다는 뜻입니다. 공식 릴리스에서 OpenChamber를 설치한 뒤 다시 업데이트하세요.',
   'updateDialog.error.updaterDisabled': '설치에 실패하여 업데이터가 중지되었습니다. OpenChamber를 종료했다가 다시 열고 업데이트를 재시도하세요.',
@@ -3679,13 +3754,15 @@ export const dict: Record<I18nKey, string> = {
   'common.duration.secondsCompact': '{seconds}초',
   'common.duration.minutesSecondsCompact': '{minutes}분 {seconds}초',
   'common.duration.hoursMinutesCompact': '{hours}시간 {minutes}분',
+  'common.duration.daysHoursCompact': '{days}일 {hours}시간',
   'contextFileOpen.failure.tooLarge': '{name}은(는) 너무 커서 열 수 없습니다',
   'contextFileOpen.failure.tooLargeDetail': '{count}줄 초과 · {size}',
   'contextFileOpen.failure.tooLargeSize': '{limit} 초과 · {size}',
   'contextFileOpen.failure.missing': '{name}을(를) 찾을 수 없습니다',
   'contextFileOpen.failure.unreadable': '{name}을(를) 열 수 없습니다',
   'quota.window.5h': '5시간',
-  'quota.window.7d': '7일 한도',
+  'quota.reset.inDuration': '{duration} 후',
+  'quota.reset.lessThanMinute': '1분 이내',
   'quota.window.extraUsage': '추가 사용량',
   'quota.window.weekly': '매주',
   'quota.window.daily': '매일',
@@ -3756,6 +3833,21 @@ export const dict: Record<I18nKey, string> = {
   'chat.workStatus.action.openMr': '머지 리퀘스트 열기',
   'chat.workStatus.action.openSubagent': '{name} 열기',
   'chat.workStatus.section.usage': '사용량',
+  'chat.workStatus.usage.limitReset.session': '사용 가능한 5시간 초기화',
+  'chat.workStatus.usage.limitReset.weekly': '사용 가능한 주간 초기화',
+  'chat.workStatus.usage.limitReset.model': '사용 가능한 {model} 초기화',
+  'chat.workStatus.usage.limitReset.general': '사용 가능한 한도 초기화',
+  'chat.workStatus.usage.limitReset.until': '{date}까지',
+  'chat.workStatus.usage.limitReset.use': '지금 초기화 사용',
+  'chat.workStatus.usage.limitReset.confirm.title': '한도 초기화를 사용할까요?',
+  'chat.workStatus.usage.limitReset.confirm.session': '{provider}에서 5시간 한도를 바로 가득 채웁니다. 초기화 1회가 사용되며 되돌릴 수 없습니다.',
+  'chat.workStatus.usage.limitReset.confirm.weekly': '{provider}에서 주간 한도를 바로 가득 채웁니다. 초기화 1회가 사용되며 되돌릴 수 없습니다.',
+  'chat.workStatus.usage.limitReset.confirm.model': '{provider}에서 {model}에 쓴 주간 사용량을 돌려줍니다. 초기화 1회가 사용되며 되돌릴 수 없습니다.',
+  'chat.workStatus.usage.limitReset.confirm.general': '{provider}에서 한도를 바로 가득 채웁니다. 초기화 1회가 사용되며 되돌릴 수 없습니다.',
+  'chat.workStatus.usage.limitReset.confirm.action': '초기화 사용',
+  'chat.workStatus.usage.limitReset.used': '한도 초기화를 사용했습니다',
+  'chat.workStatus.usage.limitReset.useFailed': '한도 초기화를 사용하지 못했습니다',
+  'chat.workStatus.usage.limitReset.unconfirmed': '한도 초기화를 확인하지 못했습니다',
   'chat.workStatus.section.telemetry': '턴 통계',
   'chat.workStatus.telemetry.previousTurn': '이전 턴',
   'chat.workStatus.telemetry.previousTurnRate': '이전 턴 · {rate}',
@@ -3829,7 +3921,7 @@ export const dict: Record<I18nKey, string> = {
   'header.workStatusPanel.show': '작업 상태 표시',
   'chat.workStatus.mcp.authorizeOpenFailed': '인증 페이지를 열지 못했습니다',
   'chat.workStatus.mcp.authorizeFailed': '인증에 실패했습니다',
-  'header.services.tooltip.currentInstance': '현재 인스턴스: {current} ({toggle})',
+  'header.services.tooltip.currentInstance': '현재 머신: {current} ({toggle})',
   'header.workStatusPanel.showOverlay': '채팅 위에 작업 상태 표시',
   'settings.mcp.page.connection.title': '연결 방법',
   'settings.mcp.page.connection.description': '실행 명령 또는 호스팅 서버 링크를 붙여넣으세요.',
@@ -3875,6 +3967,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.formDock.linkInfo': '링크를 연 다음 계속하세요.',
   'chat.permissionCard.title': '권한 필요',
   'chat.permissionCard.summary.externalDirectory': "프로젝트 외부 파일에 접근",
+  'chat.permissionCard.summary.anyFolderOutsideProject': "프로젝트 외부의 모든 폴더",
   'chat.permissionCard.summary.read': "파일 읽기",
   'chat.permissionCard.summary.edit': "파일 편집",
   'chat.permissionCard.summary.shell': "명령 실행",
@@ -3905,6 +3998,10 @@ export const dict: Record<I18nKey, string> = {
   'chat.dispatchedSession.completedUntitled': '세션 완료',
   'chat.dispatchedSession.failedUntitled': '세션 실패',
   'chat.dispatchedSession.cancelledUntitled': '세션 중지됨',
+  'chat.dispatchedSession.waiting': '세션 대기 중: {title}',
+  'chat.dispatchedSession.waitingUntitled': '세션 대기 중',
+  'chat.dispatchedSession.needsDecision': '세션에 결정이 필요함: {title}',
+  'chat.dispatchedSession.needsDecisionUntitled': '세션에 결정이 필요함',
   'chat.dispatchedSession.showAnswer': '답변 보기',
   'chat.dispatchedSession.hideAnswer': '답변 숨기기',
   'chat.dispatchedSession.open': '세션 열기',
@@ -3968,6 +4065,8 @@ export const dict: Record<I18nKey, string> = {
   'multirun.overview.keep.confirmSingle': '{name}을(를) 남길까요? 다른 실행은 보관되고 워크트리는 제거됩니다. 작업 내용은 복구할 수 있습니다.',
   'multirun.overview.keep.done': '{name}을(를) 남겼습니다',
   'multirun.overview.keep.failed': '다른 실행을 정리하지 못했습니다.',
+  'multirun.overview.keep.inUsePlural': '{name}을(를) 남겼습니다. 워크트리 {count}개에는 아직 열린 채팅이 있어 그대로 둡니다.',
+  'multirun.overview.keep.inUseSingle': '{name}을(를) 남겼습니다. {other}의 워크트리에는 아직 열린 채팅이 있어 그대로 둡니다.',
   'multirun.overview.keep.partialPlural': '{name}을(를) 남겼습니다. 실행 {count}개는 정리하지 못해 그대로 두었습니다.',
   'multirun.overview.keep.partialSingle': '{name}을(를) 남겼습니다. 실행 하나는 정리하지 못해 그대로 두었습니다.',
   'multirun.overview.keep.working': '정리하는 중…',
@@ -4060,6 +4159,8 @@ export const dict: Record<I18nKey, string> = {
   'sessions.scheduledTasks.editor.useDefaults.hint': '각 실행은 시작할 때 설정 → 세션(또는 프로젝트 자체 기본값)의 기본 모델, 사고 수준, 에이전트를 사용합니다.',
   'sessions.scheduledTasks.editor.worktree.label': '각 실행을 새 워크트리에서 실행',
   'sessions.scheduledTasks.editor.worktree.hint': '각 실행은 자체 워크트리와 브랜치를 만듭니다.',
+  'sessions.scheduledTasks.editor.check.label': '실행 조건',
+  'sessions.scheduledTasks.editor.check.hint': '실행할 때마다 먼저 프로젝트 폴더에서 이 명령을 실행합니다. 아무것도 출력하지 않거나 종료 코드 1로 끝나면 실행을 건너뜁니다. 그렇지 않으면 출력이 프롬프트에 추가됩니다.',
   'sessions.scheduledTasks.editor.worktree.baseBranch.label': '소스 브랜치',
   'sessions.scheduledTasks.editor.worktree.cleanup.label': '실행 후 워크트리 정리',
   'sessions.scheduledTasks.editor.worktree.cleanup.hint': '실행이 끝나면 워크트리와 브랜치가 제거됩니다.',
@@ -4080,7 +4181,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.trustPaused.action': '검토 후 신뢰',
   'chat.worktreeSetup.running': 'worktree 준비 중: 프로젝트 설정 명령을 실행하고 있습니다…',
   'chat.draft.creatingSession': '세션을 만드는 중…',
-  'desktopHostSwitcher.startup.fellBackToLocal': '연결을 열지 못해 OpenChamber가 Local로 시작했습니다. 접속할 수 있게 되면 인스턴스 전환기에서 연결하세요.',
+  'desktopHostSwitcher.startup.fellBackToLocal': '연결을 열지 못해 OpenChamber가 Local로 시작했습니다. 접속할 수 있게 되면 머신 전환기에서 연결하세요.',
   'desktopSafeStart.title': 'OpenChamber가 계속 충돌했습니다',
   'desktopSafeStart.description': '패널을 닫고 폴더를 접었습니다.',
   'chat.chatInput.contextPreview.cancelEdit': '편집 취소',

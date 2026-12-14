@@ -43,6 +43,7 @@ Touch-owned viewports have no menu and no paste shortcut, so `TerminalView` puts
 - Hosts call `refresh()` after a container transition such as an opened panel or a released resize handle: the canvas does not change, but a compositor that cached it mid-transition drops that cache only when its contents update.
 - The cursor blinks only when the surface is focused, the program enabled blinking, the cursor is visible and reduced motion is off. Otherwise it is drawn steady, and an unfocused surface draws a hollow cursor. Every write, replay, focus and reveal restarts from the visible phase, and a reduced-motion change wakes an idle cursor that has no timer left.
 - The grid sits at the top while there is no scrollback and anchors to the bottom once there is. The origin changes only with a full repaint, never between dirty-row redraws.
+- A hidden surface releases its canvas bitmap. It keeps the same terminal core, including scrollback, selection and output received while hidden; the next fit allocates the bitmap and paints it again.
 - Before the font and WASM loads, the theme background is painted into the canvas so setup never flashes black. The first fit installs the DPR transform even when the target size equals the default 300×150 backing store and renders synchronously, because ResizeObserver fires before paint; a deferred frame would composite the old store stretched into the new box. The resolution media query is re-armed after every change because it fires once for the ratio it was created at.
 - Link hit-testing uses only the viewport rows in the snapshot. The row soft-wrap flag decides where a line continues, and a URL whose tail continues below the viewport does not activate.
 - Word and line selection keep their base in screen coordinates so streaming output cannot shift a drag. Dragging past the edge scrolls and keeps extending into the revealed rows. Selection changes force a full render because their highlight spans rows Ghostty may not mark dirty.
@@ -96,6 +97,10 @@ A drag reports selection changes for every cell, and writing every value would q
 ### Why the terminal times its middle-click suppression
 
 Chromium emits a paste event after middle-click even when the surface handled the pointer event. The local bridge timestamps both clicks it turns into PRIMARY paste and plain clicks it sends to a mouse-reporting TUI, so the TUI's mouse event is not followed by clipboard text in the PTY. `pointerup` refreshes the timestamp because Chromium may paste on release. A keyboard shortcut and a pointer cancel clear the timestamp so it cannot swallow a later paste. A terminal without the bridge and Ctrl or Meta middle clicks keep the browser's native paste.
+
+### Why the terminal cancels the middle button's mousedown on Linux
+
+On Linux, an uncancelled middle `mousedown` on the canvas moves focus to the nearest focusable container, such as the panel around the terminal, before the paste that follows the release. Chromium then fires no paste at all, because nothing editable holds focus, and Firefox fires it at the terminal's container, which has no paste handler, so the terminal pasted nothing and lost focus. The surface cancels that `mousedown` as it does the left button's, so focus stays in the hidden input and both browsers deliver the paste to `onPaste` there. Cancelling it does not stop the paste itself. Other platforms keep the browser's default middle `mousedown`, because there the middle button is not a paste gesture and cancelling it would change how the click behaves there.
 
 ### Why the terminal refuses a proportional face
 

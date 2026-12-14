@@ -14,6 +14,7 @@ import type {
     TrackerAPI,
     TrackerItem,
     TrackerItemSummary,
+    TrackerSavedFilter,
     SourceControlIdentity,
     SourceControlProvider,
     SourceControlReadContext,
@@ -23,7 +24,7 @@ import { defaultSourceControlIdentities, gitRemoteOf, resolveSourceControlIdenti
 import { unknownProviderDescriptor, type SourceControlProviderDescriptor } from '@/lib/source-control/providers/descriptor';
 import { useSourceControlProvider, useSourceControlProviderRegistry, useSourceControlProviders } from '@/lib/source-control/providers/registry';
 import { useRepositoryUrlMatcher } from '@/lib/source-control/repositoryUrlMatcher';
-import { getSourceControlAuthKey, useSourceControlAuthStore } from '@/stores/useSourceControlAuthStore';
+import { getSourceControlAuthKey, hasConnectedSourceControlAccount, useSourceControlAuthStore } from '@/stores/useSourceControlAuthStore';
 import { useRepositoryBinding, useRepositoryBindings } from '@/lib/source-control/repository-binding';
 import { currentTrackerAccountId, useTrackerAuthStore } from '@/stores/useTrackerAuthStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -52,7 +53,7 @@ import {
 import { reconcileLabelWrites, useLabelWrites } from './labelWrites';
 import { fetchListBackedReferenceDetail, fetchListBackedReferencePage } from './listBackedReferences';
 import { isNewerThanRead, useLivePullStatuses, useLiveReferences, useLiveTrackerItems, type LivePullStatus } from './liveReferences';
-import { createListCache, createValueCache, useCachedList, useCachedValue, useReferenceRevalidation, type CachedValue, type ListPage, type PageRead, type ReadStamp } from './referenceCache';
+import { createListCache, createValueCache, revalidateReferences, useCachedList, useCachedValue, useReferenceRevalidation, type CachedValue, type ListPage, type PageRead, type ReadStamp } from './referenceCache';
 import type { TrackerReferenceFilter } from './referencePickerItems';
 import { joinProjectPath } from '@/lib/source-control/projectPath';
 
@@ -60,6 +61,7 @@ const repositoryLists = createListCache<RepositoryReference>((reference) => refe
 const repositoryAcrossLists = createListCache<AcrossReference>((reference) => `${reference.directory}\n${reference.url}`);
 const trackerLists = createListCache<TrackerItemSummary>((item) => item.id);
 const trackerDetails = createValueCache<TrackerItem>();
+const trackerSavedFilterLists = createValueCache<TrackerSavedFilterRead>();
 const repositoryDetails = createValueCache<RepositoryReferenceDetail>();
 
 export type ReferenceSourceStatus = 'ready' | 'disconnected' | 'unsupported';
@@ -134,7 +136,7 @@ function useFolderReadStates(directories: readonly string[]): Array<{ directory:
             const binding = bindings[index];
             if (!binding || providersPending) return { directory, state: null };
             const hostPending = repositoryHostsOf(binding.read, knownIdentities, defaultIdentities)
-                .some((host) => !authEntries[getSourceControlAuthKey(host)]?.hasChecked);
+                .some((host) => !authEntries[getSourceControlAuthKey({ ...host, directory })]?.hasChecked);
             return { directory, state: pickReadContext(binding, hostPending, descriptors) };
         });
     }, [authEntries, bindings, descriptors, directories, knownIdentities, providersPending]);
@@ -179,7 +181,7 @@ export function useRepositoryHostProvider(directory: string | null): SourceContr
 export function useRepositoryReadContext(directory: string | null): SourceControlReadContext | 'missing' | null {
     const { binding, hosts, descriptors } = useRepositoryHosts(directory);
     const hostPending = useSourceControlAuthStore((state) => hosts
-        .some((host) => !state.entries[getSourceControlAuthKey(host)]?.hasChecked));
+        .some((host) => !state.entries[getSourceControlAuthKey({ ...host, directory: directory ?? undefined })]?.hasChecked));
     const providersPending = useProvidersPending();
     if (providersPending) return null;
     return pickReadContext(binding, hostPending, descriptors);
@@ -213,16 +215,15 @@ export function useRepositorySourceStatus(directory: string | null): ReferenceSo
     const { runtime } = useRuntimeAPIs();
     const context = useRepositoryReadContext(directory);
     const { hosts, defaultIdentities } = useRepositoryHosts(directory);
-    const anyConnected = useSourceControlAuthStore((state) => Object.values(state.entries)
-        .some((entry) => entry.status?.connected === true));
+    const anyConnected = useSourceControlAuthStore((state) => hasConnectedSourceControlAccount(state.entries, directory ?? undefined));
     const defaultChecked = useSourceControlAuthStore((state) => defaultIdentities
-        .some((identity) => state.entries[getSourceControlAuthKey(identity)]?.hasChecked));
+        .some((identity) => state.entries[getSourceControlAuthKey({ ...identity, directory: directory ?? undefined })]?.hasChecked));
     if (runtime.isVSCode) return 'unsupported';
     if (context !== 'missing') return 'ready';
     return hosts.length > 0 || (defaultChecked && !anyConnected) ? 'disconnected' : 'ready';
 }
 
-const useTrackerAccount = (provider: string | null): string => useTrackerAuthStore((state) => (
+export const useTrackerAccountId = (provider: string | null): string => useTrackerAuthStore((state) => (
     provider ? currentTrackerAccountId(state.entries[provider]) : ''
 ));
 
@@ -337,6 +338,46 @@ export function useRepositoryAcrossProvider(directories: readonly string[] | nul
     return useRepositoryReadContexts(directories ?? NO_DIRECTORIES).provider;
 }
 
+const NO_SAVED_FILTERS: TrackerSavedFilter[] = [];
+const UNREAD_SAVED_FILTERS: TrackerSavedFilterRead = { filters: NO_SAVED_FILTERS, settled: false, connected: false };
+
+export type TrackerSavedFilterRead = {
+    filters: readonly TrackerSavedFilter[];
+    settled: boolean;
+    connected: boolean;
+};
+
+export function useTrackerSavedFilters(options: { enabled: boolean; provider: string | null }): TrackerSavedFilterRead {
+    const { trackers } = useRuntimeAPIs();
+    const { enabled, provider } = options;
+    const account = useTrackerAccountId(provider);
+    const key = enabled && trackers && provider ? JSON.stringify([getRuntimeKey(), provider, account]) : null;
+    const fetch = React.useCallback(async (): Promise<TrackerSavedFilterRead> => {
+        if (!trackers || !provider) return UNREAD_SAVED_FILTERS;
+        const result = await trackers.savedFilters(provider, account || null);
+        return result.connected === false
+            ? { filters: NO_SAVED_FILTERS, settled: true, connected: false }
+            : { filters: result.filters, settled: true, connected: true };
+    }, [account, provider, trackers]);
+    const cached = useCachedValue(trackerSavedFilterLists, key, fetch);
+    const settled = cached.status === 'ready';
+    const read = settled ? cached.value : UNREAD_SAVED_FILTERS;
+    return React.useMemo(
+        () => (settled ? { filters: read.filters, settled, connected: read.connected } : UNREAD_SAVED_FILTERS),
+        [read.connected, read.filters, settled],
+    );
+}
+
+export function refreshTrackerSavedFilters(): void {
+    trackerSavedFilterLists.clear();
+    revalidateReferences();
+}
+
+export async function refreshTrackerBoard(trackers: TrackerAPI | null | undefined, provider: string): Promise<void> {
+    refreshTrackerSavedFilters();
+    await trackers?.refreshListReads(provider).catch(() => undefined);
+}
+
 export function useTrackerReferenceList(options: {
     enabled: boolean;
     provider: string | null;
@@ -346,12 +387,12 @@ export function useTrackerReferenceList(options: {
 }) {
     const { trackers } = useRuntimeAPIs();
     const { enabled, provider, filter, query } = options;
-    const account = useTrackerAccount(provider);
+    const account = useTrackerAccountId(provider);
     const containerId = options.containerId ?? null;
     const text = query.trim();
-    const { state, people, priority } = filter;
+    const { state, people, priority, saved } = filter;
     const key = enabled && trackers && provider
-        ? JSON.stringify([getRuntimeKey(), provider, account, state, people, priority, text, containerId])
+        ? JSON.stringify([getRuntimeKey(), provider, account, state, people, priority, saved, text, containerId])
         : null;
     const fetchPage = React.useCallback(async (cursor: string | null): Promise<ListPage<TrackerItemSummary>> => {
         if (!trackers || !provider) return { kind: 'unavailable', reason: 'disconnected' };
@@ -362,10 +403,12 @@ export function useTrackerReferenceList(options: {
             people: people === 'any' ? undefined : people,
             priority: priority === 'all' ? undefined : priority,
             containerId,
+            savedFilter: saved || undefined,
+            account: account || null,
         });
         if (result.connected === false) return { kind: 'unavailable', reason: 'disconnected' };
         return { kind: 'page', items: result.items, cursor: result.cursor, hasMore: result.hasMore };
-    }, [containerId, people, priority, provider, state, text, trackers]);
+    }, [account, containerId, people, priority, provider, saved, state, text, trackers]);
     const list = useCachedList(trackerLists, key, fetchPage);
     const live = useLiveTrackerItems(list.items, list.pageReads);
     return { ...list, items: live.items, followed: live.followed };
@@ -514,30 +557,33 @@ export function useRepositoryPullStatusesAcross(contexts: AcrossContexts, items:
     );
 }
 
-const trackerDetailKey = (provider: string, account: string, itemId: string) => JSON.stringify([getRuntimeKey(), provider, account, itemId]);
+const trackerDetailKey = (provider: string, account: string, itemId: string, instance?: string) => (
+    JSON.stringify([getRuntimeKey(), provider, account, instance?.toLowerCase() ?? '', itemId])
+);
 
-const fetchTrackerItem = async (trackers: TrackerAPI, provider: string, itemId: string): Promise<TrackerItem> => {
-    const result = await trackers.get(provider, itemId);
+const fetchTrackerItem = async (trackers: TrackerAPI, provider: string, itemId: string, instance?: string): Promise<TrackerItem> => {
+    const result = await trackers.get(provider, itemId, instance);
     if (result.connected === false) throw new Error(`${provider} is not connected`);
     if (!result.item) throw new Error('Item not found');
     return result.item;
 };
 
-export function readTrackerItemDetail(trackers: TrackerAPI, provider: string, itemId: string): Promise<TrackerItem> {
+export function readTrackerItemDetail(trackers: TrackerAPI, provider: string, itemId: string, instance?: string): Promise<TrackerItem> {
     const account = currentTrackerAccountId(useTrackerAuthStore.getState().entries[provider]);
-    return trackerDetails.ensure(trackerDetailKey(provider, account, itemId), () => fetchTrackerItem(trackers, provider, itemId));
+    return trackerDetails.ensure(trackerDetailKey(provider, account, itemId, instance), () => fetchTrackerItem(trackers, provider, itemId, instance));
 }
 
-export function useTrackerItemDetail(item: { provider: string; id: string; identifier: string } | null, settled: boolean) {
+export function useTrackerItemDetail(item: { provider: string; id: string; identifier: string; instance?: string } | null, settled: boolean) {
     const { trackers } = useRuntimeAPIs();
     const provider = item?.provider ?? null;
     const itemId = item?.id ?? null;
-    const account = useTrackerAccount(provider);
-    const key = provider && itemId && trackers ? trackerDetailKey(provider, account, itemId) : null;
+    const instance = item?.instance;
+    const account = useTrackerAccountId(provider);
+    const key = provider && itemId && trackers ? trackerDetailKey(provider, account, itemId, instance) : null;
     const fetch = React.useCallback(async () => {
         if (!trackers || !provider || !itemId) throw new Error('Trackers are not available here');
-        return fetchTrackerItem(trackers, provider, itemId);
-    }, [itemId, provider, trackers]);
+        return fetchTrackerItem(trackers, provider, itemId, instance);
+    }, [instance, itemId, provider, trackers]);
     const cached = useCachedValue(trackerDetails, key, fetch, settled);
     const items = React.useMemo(() => (cached.status === 'ready' ? [cached.value] : []), [cached]);
     const read = key ? trackerDetails.readOf(key) : null;

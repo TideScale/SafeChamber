@@ -1,12 +1,13 @@
 import React from 'react';
+import { captureDraftGuard } from '@/lib/settings/draft-guard';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { CodeMirrorEditor } from '@/components/ui/CodeMirrorEditor';
 import { toast } from '@/components/ui';
-import { useSettingsDirectory } from '@/hooks/useSettingsDirectory';
-import { selectSkillsForDirectory, selectSkillsLoadedForDirectory, useSkillsStore, type SkillConfig, type SkillScope, type SupportingFile, type PendingFile } from '@/stores/useSkillsStore';
+import { hasSettingsCheckout, useSettingsDirectory } from '@/hooks/useSettingsDirectory';
+import { selectSkillsForDirectory, selectSkillsLoadedForDirectory, useSkillsStore, type SkillScope, type SupportingFile, type PendingFile } from '@/stores/useSkillsStore';
 import { useShallow } from 'zustand/react/shallow';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
@@ -44,6 +45,7 @@ import { ToolbarTooltipButton } from '@/components/ui/action-toolbar';
 import { SkillsCatalogPage } from './catalog/SkillsCatalogPage';
 import { SkillUseField } from './SkillUseField';
 import { useDraftFill } from './useDraftFill';
+import { useSupportingFileDialog } from './useSupportingFileDialog';
 import {
   SKILL_LOCATION_OPTIONS,
   locationPartsFrom,
@@ -113,11 +115,6 @@ const parseSkillMarkdown = (value: string): SkillDocumentParseResult => {
   };
 };
 
-const replaceSkillMarkdownDescription = (value: string, description: string): string => {
-  const parsed = parseSkillMarkdown(value);
-  return buildSkillMarkdown(description, parsed.instructions);
-};
-
 const SkillsInstalledPage: React.FC = () => {
   const { t } = useI18n();
   const { currentTheme } = useThemeSystem();
@@ -174,19 +171,11 @@ const SkillsInstalledPage: React.FC = () => {
   const [originalInstructions, setOriginalInstructions] = React.useState('');
   const [originalDisableModelInvocation, setOriginalDisableModelInvocation] = React.useState(false);
   
-  const [isFileDialogOpen, setIsFileDialogOpen] = React.useState(false);
-  const [newFileName, setNewFileName] = React.useState('');
-  const [newFileContent, setNewFileContent] = React.useState('');
-  const [editingFilePath, setEditingFilePath] = React.useState<string | null>(null);
-  const [isLoadingFile, setIsLoadingFile] = React.useState(false);
-  const [originalFileContent, setOriginalFileContent] = React.useState('');
+  const fileDialog = useSupportingFileDialog();
+  const editingFilePath = fileDialog.editingPath;
   const [deleteFilePath, setDeleteFilePath] = React.useState<string | null>(null);
   const [isDeletingFile, setIsDeletingFile] = React.useState(false);
   
-  const hasFileChanges = editingFilePath 
-    ? newFileContent !== originalFileContent
-    : newFileName.trim() !== '';
-
   const locationLabelText = React.useCallback((value: SkillLocationValue) => {
     switch (value) {
       case 'project-opencode':
@@ -302,7 +291,7 @@ const SkillsInstalledPage: React.FC = () => {
   }, [currentTheme, editorFontSize]);
 
   const supportingFileEditorExtensions = React.useMemo<Extension[]>(() => {
-    const filePath = newFileName.trim() || 'supporting-file.md';
+    const filePath = fileDialog.fileName.trim() || 'supporting-file.md';
     const highlightLanguage = getLanguageFromExtension(filePath);
     const useHighlight = Boolean(highlightLanguage) && highlightLanguage !== 'markdown';
     const extensions: Extension[] = [createFlexokiCodeMirrorTheme(currentTheme, useHighlight ? { syntaxColors: false, fontSize: editorFontSize } : { fontSize: editorFontSize })];
@@ -318,11 +307,11 @@ const SkillsInstalledPage: React.FC = () => {
     }
     extensions.push(EditorView.lineWrapping);
     return extensions;
-  }, [currentTheme, newFileName, editorFontSize]);
+  }, [currentTheme, fileDialog.fileName, editorFontSize]);
 
   const handleDescriptionChange = React.useCallback((nextDescription: string) => {
     setDescription(nextDescription);
-    setSkillMarkdown((current) => replaceSkillMarkdownDescription(current, nextDescription));
+    setSkillMarkdown((current) => buildSkillMarkdown(nextDescription, parseSkillMarkdown(current).instructions));
   }, []);
 
   const handleSkillMarkdownChange = React.useCallback((nextMarkdown: string) => {
@@ -414,8 +403,9 @@ const SkillsInstalledPage: React.FC = () => {
     }
 
     setIsCreating(true);
+    const { runtimeActive, draftActive } = captureDraftGuard(skillDraft, () => useSkillsStore.getState().skillDraft);
     try {
-      const config: SkillConfig = {
+      const success = await createSkill({
         name: skillName,
         description: description.trim(),
         instructions: instructions.trim() || undefined,
@@ -423,8 +413,8 @@ const SkillsInstalledPage: React.FC = () => {
         source: draftSource,
         supportingFiles: pendingFiles.length > 0 ? pendingFiles : undefined,
         disableModelInvocation,
-      };
-      const success = await createSkill(config, settingsDirectory);
+      }, settingsDirectory);
+      if (!draftActive() || useSkillsStore.getState().selectedSkillName !== selectedSkillName) return;
       if (success) {
         setSkillDraft(null);
         setPendingFiles([]);
@@ -434,6 +424,7 @@ const SkillsInstalledPage: React.FC = () => {
         toast.error(t('settings.skills.page.toast.createSkillFailed'));
       }
     } catch (error) {
+      if (!runtimeActive()) return;
       console.error('Error creating skill:', error);
       toast.error(t('settings.skills.page.toast.saveUnexpectedError'));
     } finally {
@@ -446,59 +437,40 @@ const SkillsInstalledPage: React.FC = () => {
     setSelectedSkill(null);
   };
 
-  const handleAddFile = () => {
-    setEditingFilePath(null);
-    setNewFileName('');
-    setNewFileContent('');
-    setOriginalFileContent('');
-    setIsFileDialogOpen(true);
-  };
-
-  const handleEditFile = async (filePath: string) => {
-    setEditingFilePath(filePath);
-    setNewFileName(filePath);
-    
+  const handleEditFile = (filePath: string) => {
     if (isNewSkill) {
-      const pendingFile = pendingFiles.find(f => f.path === filePath);
-      const content = pendingFile?.content || '';
-      setNewFileContent(content);
-      setOriginalFileContent(content);
-      setIsFileDialogOpen(true);
+      fileDialog.show(filePath, pendingFiles.find(f => f.path === filePath)?.content ?? '');
       return;
     }
-    
     if (!selectedSkillName) return;
-    
-    setIsLoadingFile(true);
-    setIsFileDialogOpen(true);
-    
-    try {
-      const { readSupportingFile } = useSkillsStore.getState();
-      const content = await readSupportingFile(selectedSkillName, filePath, settingsDirectory);
-      setNewFileContent(content || '');
-      setOriginalFileContent(content || '');
-    } catch {
-      toast.error(t('settings.skills.page.toast.loadFileContentFailed'));
-      setNewFileContent('');
-      setOriginalFileContent('');
-    } finally {
-      setIsLoadingFile(false);
+    void fileDialog.load(
+      filePath,
+      () => useSkillsStore.getState().readSupportingFile(selectedSkillName, filePath, settingsDirectory),
+      () => toast.error(t('settings.skills.page.toast.loadFileContentFailed')),
+    );
+  };
+
+  const closeFileDialog = () => {
+    if (editingFilePath !== null && fileDialog.hasChanges) {
+      void handleSaveFile();
+      return;
     }
+    fileDialog.dismiss();
   };
 
   const handleSaveFile = async () => {
-    if (!newFileName.trim()) {
+    if (!fileDialog.fileName.trim()) {
       toast.error(t('settings.skills.page.toast.fileNameRequired'));
       return;
     }
 
-    const filePath = newFileName.trim();
+    const filePath = fileDialog.fileName.trim();
     const isEditing = editingFilePath !== null;
 
     if (isNewSkill) {
       if (isEditing) {
         setPendingFiles(prev => prev.map(f => 
-          f.path === editingFilePath ? { path: filePath, content: newFileContent } : f
+          f.path === editingFilePath ? { path: filePath, content: fileDialog.content } : f
         ));
         toast.success(t('settings.skills.page.toast.fileUpdated', { path: filePath }));
       } else {
@@ -506,11 +478,10 @@ const SkillsInstalledPage: React.FC = () => {
           toast.error(t('settings.skills.page.toast.fileExists'));
           return;
         }
-        setPendingFiles(prev => [...prev, { path: filePath, content: newFileContent }]);
+        setPendingFiles(prev => [...prev, { path: filePath, content: fileDialog.content }]);
         toast.success(t('settings.skills.page.toast.fileAdded', { path: filePath }));
       }
-      setIsFileDialogOpen(false);
-      setEditingFilePath(null);
+      fileDialog.dismiss();
       return;
     }
 
@@ -520,12 +491,11 @@ const SkillsInstalledPage: React.FC = () => {
     }
 
     const { writeSupportingFile } = useSkillsStore.getState();
-    const success = await writeSupportingFile(selectedSkillName, filePath, newFileContent, settingsDirectory);
+    const success = await writeSupportingFile(selectedSkillName, filePath, fileDialog.getContentToSave(), settingsDirectory);
     
     if (success) {
       toast.success(isEditing ? t('settings.skills.page.toast.fileUpdated', { path: filePath }) : t('settings.skills.page.toast.fileCreated', { path: filePath }));
-      setIsFileDialogOpen(false);
-      setEditingFilePath(null);
+      fileDialog.dismiss();
       const detail = await getSkillDetail(selectedSkillName, settingsDirectory);
       if (detail) {
         setSupportingFiles(detail.sources.md.supportingFiles || []);
@@ -644,7 +614,7 @@ const SkillsInstalledPage: React.FC = () => {
                   </SelectTrigger>
                   <SelectContent align="start">
                     {SKILL_LOCATION_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
+                      <SelectItem key={option.value} value={option.value} disabled={option.scope === 'project' && !hasSettingsCheckout(settingsDirectory)}>
                         <div className="flex flex-col gap-0.5">
                           <div className="flex items-center gap-2">
                             {option.scope === 'user' ? <Icon name="user-3" className="h-3.5 w-3.5" /> : <Icon name="folder" className="h-3.5 w-3.5" />}
@@ -740,7 +710,7 @@ const SkillsInstalledPage: React.FC = () => {
         <SettingsSection
           title={t('settings.skills.page.section.supportingFiles')}
           headerAction={(
-            <Button variant="outline" size="xs" className="!font-normal gap-1" onClick={handleAddFile} disabled={isReadOnlySkill}>
+            <Button variant="outline" size="xs" className="!font-normal gap-1" onClick={() => fileDialog.show(null, '')} disabled={isReadOnlySkill}>
               <Icon name="add" className="h-3.5 w-3.5" /> {t('settings.skills.page.actions.addFile')}
             </Button>
           )}
@@ -848,17 +818,8 @@ const SkillsInstalledPage: React.FC = () => {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={isFileDialogOpen} onOpenChange={(open) => {
-        if (open) {
-          setIsFileDialogOpen(true);
-          return;
-        }
-        if (editingFilePath !== null && newFileContent !== originalFileContent) {
-          void handleSaveFile();
-          return;
-        }
-        setIsFileDialogOpen(false);
-        setEditingFilePath(null);
+      <Dialog open={fileDialog.isOpen} onOpenChange={(open) => {
+        if (!open) closeFileDialog();
       }}>
         <DialogContent className="max-w-3xl max-h-[85vh] flex flex-col">
           <DialogHeader className="flex-shrink-0">
@@ -867,7 +828,7 @@ const SkillsInstalledPage: React.FC = () => {
               {editingFilePath ? t('settings.skills.page.fileDialog.descriptionEdit') : t('settings.skills.page.fileDialog.descriptionAdd')}
             </DialogDescription>
           </DialogHeader>
-          {isLoadingFile ? (
+          {fileDialog.isLoading ? (
             <div className="flex-1 flex items-center justify-center py-8">
               <span className="typography-meta text-muted-foreground">{t('settings.skills.page.loading.fileContent')}</span>
             </div>
@@ -883,8 +844,8 @@ const SkillsInstalledPage: React.FC = () => {
                   )}
                 </div>
                 <Input
-                  value={newFileName}
-                  onChange={(e) => setNewFileName(e.target.value)}
+                  value={fileDialog.fileName}
+                  onChange={(e) => fileDialog.setFileName(e.target.value)}
                   placeholder={t('settings.skills.page.fileDialog.field.filePathPlaceholder')}
                   className="text-foreground placeholder:text-muted-foreground focus-visible:ring-ring"
                   disabled={editingFilePath !== null}
@@ -896,8 +857,8 @@ const SkillsInstalledPage: React.FC = () => {
                 </label>
                 <div className="h-[45vh] min-h-[250px] max-h-[55vh] overflow-hidden rounded-md border border-[var(--surface-subtle)] bg-background">
                   <CodeMirrorEditor
-                    value={newFileContent}
-                    onChange={setNewFileContent}
+                    value={fileDialog.content}
+                    onChange={fileDialog.setContent}
                     extensions={supportingFileEditorExtensions}
                     className="h-full"
                     enableSearch
@@ -910,8 +871,8 @@ const SkillsInstalledPage: React.FC = () => {
             {editingFilePath ? (
               <Button
                 size="sm"
-                onClick={() => void handleSaveFile()}
-                disabled={isLoadingFile}
+                onClick={closeFileDialog}
+                disabled={fileDialog.isLoading}
               >
                 {t('settings.common.actions.close')}
               </Button>
@@ -920,14 +881,11 @@ const SkillsInstalledPage: React.FC = () => {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => {
-                    setIsFileDialogOpen(false);
-                    setEditingFilePath(null);
-                  }}
+                  onClick={fileDialog.dismiss}
                 >
                   {t('settings.common.actions.cancel')}
                 </Button>
-                <Button size="sm" onClick={() => void handleSaveFile()} disabled={isLoadingFile || !hasFileChanges}>
+                <Button size="sm" onClick={() => void handleSaveFile()} disabled={fileDialog.isLoading || !fileDialog.hasChanges}>
                   {t('settings.skills.page.actions.createFile')}
                 </Button>
               </>
