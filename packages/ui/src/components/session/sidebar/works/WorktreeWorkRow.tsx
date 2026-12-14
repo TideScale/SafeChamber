@@ -23,6 +23,8 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { Spinner } from '@/components/ui/spinner';
+import { LeadAvatarIcon } from '@/components/session/LeadAvatarIcon';
+import { LeadAppearanceMenuItem } from '../sessions/HandToLeadMenu';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { FileTreeChevron } from '@/components/views/files/FileTreeRowParts';
 import { handleSessionRenameKeyDown } from '@/components/session/sessionRenameKeyboard';
@@ -57,6 +59,8 @@ import { requestNewFolder } from '../folders/newFolderRequest';
 import { worktreeFolderMemberId } from './sidebarWorks';
 import { SpaceMenuItems } from '@/components/session/spaces/SpaceActions';
 import { SpaceStatusLines, SpaceStatusMark } from '@/components/session/spaces/SpaceStatus';
+import { MachineStatusLines, MachineStatusMark } from './MachineStatus';
+import { MenuAvailability } from '@/components/ui/menu-availability';
 
 const NO_FOLDERS: never[] = [];
 
@@ -128,14 +132,14 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
     },
   });
   const {
-    worktree, space, spaceName, directory, openDirectory, worktreeRemoving, sessions, project, projectLabel, refs, selected,
+    worktree, space, spaceName, machineLocation, directory, openDirectory, lead: workLead, worktreeRemoving, sessions, project, projectLabel, refs, selected,
     title, branch, label, secondName, finishing, canArchive, canRename, canNewChat, pinned, canPin, workAction, inWork, activityState,
     runningSessionId, durationSessionId,
   } = work;
   const projectNamed = useZoneProjectNames();
   const namesProject = mixed && projectNamed && project !== null && project !== undefined;
   const lineName = namesProject && secondName === title ? null : secondName;
-  const guestMarks = useWorkRowGuestMarks({ space: Boolean(space), projectId: project?.id ?? projectId ?? null, projectPath: project?.path ?? null, directory, branch });
+  const guestMarks = useWorkRowGuestMarks({ space: Boolean(space) || Boolean(group.machine), projectId: project?.id ?? projectId ?? null, projectPath: project?.path ?? null, directory, branch });
   const openGuestMark = (mark: RowGuestMark): void => {
     if (!mark.panel) {
       if (mark.url) void openGuestUrl(mark.url, resolveEffectiveDirectory() ?? null, true);
@@ -213,6 +217,9 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
   const stateMark = worktreeRemoving || finishing
     ? <Spinner className="h-3 w-3" />
     : activityState ? <CollapsedActivityIndicator state={activityState} /> : null;
+  const machineMark = (className: string) => machineLocation ? (
+    <Icon name="server" className={cn(className, 'flex-shrink-0 text-muted-foreground')} aria-hidden={false} role="img" aria-label={t('sessions.sidebar.group.machineNamed', { machine: machineLocation.name })} />
+  ) : null;
   const workMark = (className: string) => space ? (
     <Icon name="instance" className={cn(className, 'flex-shrink-0 text-muted-foreground')} aria-hidden={false} role="img" aria-label={t('sessions.sidebar.group.space')} />
   ) : (
@@ -225,7 +232,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
       aria-label={t('sessions.sidebar.work.worktreeMark')}
     />
   );
-  const slotMark = workMark('h-3.5 w-3.5');
+  const slotMark = machineMark('h-3.5 w-3.5') ?? workMark('h-3.5 w-3.5');
   const chevron = expandable ? (
     <span
       role="button"
@@ -326,7 +333,11 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
   const actionIconClass = alwaysShowActions ? 'h-3.5 w-3.5' : 'h-2.5 w-2.5';
 
   const renderMenuItems = (Slots: WorkMenuSlots): React.ReactNode => (
-    <>
+    <MenuAvailability reason={work.unavailable}>
+      {workAction && <Slots.Item disabled={finishing || worktreeRemoving} onClick={work.toggleWork}>
+        <Icon name={inWork ? 'check' : 'eye'} className="h-4 w-4" />
+        <span>{inWork ? t('sessions.sidebar.session.work.markDone') : t('sessions.sidebar.session.work.track')}</span>
+      </Slots.Item>}
       {canRename ? (
         <Slots.Item onClick={startRename}>
           <Icon name="edit" className="h-4 w-4" />
@@ -348,6 +359,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
           onUnpin={() => { void work.setPin(false); }}
         />
       ) : null}
+      {workLead ? <LeadAppearanceMenuItem session={workLead.session} avatar={workLead.avatar} Item={Slots.Item} /> : null}
       {worktree ? <TakeOverWorktreeItem path={directory} Item={Slots.Item} /> : null}
       {canFile ? (
         <Slots.Sub>
@@ -382,7 +394,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
         {canFile ? <Slots.Separator /> : null}
         <SpaceMenuItems spaceId={space.id} slots={Slots} />
       </> : null}
-      {worktree && !worktreeRemoving ? <>
+      {work.canDeleteWorktree ? <>
         <Slots.Separator />
         {canArchive ? (
           <Slots.Item onClick={() => { void finish(true); }}>
@@ -398,7 +410,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
           <span>{shiftHeld ? t('sessions.sidebar.group.actions.deleteWorktreeAndBranch') : t('sessions.sidebar.group.actions.deleteWorktree')}</span>
         </Slots.Item>
       </> : null}
-    </>
+    </MenuAvailability>
   );
   const titleNode = renaming ? (
     <form
@@ -436,12 +448,18 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
         <Icon name="close" className="size-3.5" />
       </button>
     </form>
-  ) : (
+  ) : (<>
+    {workLead ? (
+      <span className="inline-flex size-3 flex-shrink-0 items-center justify-center">
+        <LeadAvatarIcon sessionId={workLead.session.id} avatar={workLead.avatar} className="size-3" role="img" aria-hidden={false} aria-label={t('sessions.sidebar.session.leadMark')} />
+      </span>
+    ) : null}
     <span
       dir="auto"
       className={cn(
         'oc-ui-start-align min-w-0 flex-1 truncate',
         'typography-ui-label',
+        workLead && '[--oc-actions-inset:1rem]',
         selected
           ? 'text-interactive-selection-foreground'
           : activityState === 'unread' || activityState === 'permission' || activityState === 'form'
@@ -452,7 +470,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
     >
       {label}
     </span>
-  );
+  </>);
 
   return (
     <ContextMenu disabled={renaming}>
@@ -471,6 +489,8 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
       >
         <div className={cn('flex w-full min-w-0 flex-1 items-center gap-1.5', detailed && 'h-5')}>
         {detailed ? null : slot}
+        {!detailed && machineLocation && expandable && alwaysShowActions ? <span className="inline-flex size-3.5 flex-shrink-0 items-center justify-center">{machineMark('h-3.5 w-3.5')}</span> : null}
+        {!detailed && machineLocation ? <span className="inline-flex size-3.5 flex-shrink-0 items-center justify-center">{workMark('h-3.5 w-3.5')}</span> : null}
         <Tooltip>
           <TooltipTrigger asChild closeDelay={SIDEBAR_REF_TOOLTIP_CLOSE_DELAY_MS}>
             <div
@@ -497,6 +517,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
                   </span>
                 ) : null}
                 {space ? <SpaceStatusMark spaceId={space.id} /> : null}
+                {machineLocation ? <MachineStatusMark nodeId={machineLocation.nodeId} /> : null}
                 {pinnedMark}
                 {detailed ? null : ref}
                 {detailed ? null : marks}
@@ -529,6 +550,13 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
                   <span className="min-w-0 truncate">{spaceName}</span>
                 </div>
               ) : null}
+              {machineLocation ? (
+                <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+                  <Icon name="server" className="h-3 w-3 flex-shrink-0" />
+                  <span dir="auto" className="min-w-0 truncate">{machineLocation.name}</span>
+                </div>
+              ) : null}
+              {machineLocation ? <MachineStatusLines nodeId={machineLocation.nodeId} /> : null}
               {tooltipLinks.length > 0 ? <SidebarRefLinks items={tooltipLinks} directory={project?.path ?? group.directory ?? null} /> : null}
               {guestMarks.length > 0 ? <GuestRowMarkLines marks={guestMarks} /> : null}
               {space ? <SpaceStatusLines spaceId={space.id} /> : null}
@@ -538,6 +566,9 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
         </div>
         {detailed ? (
           <div className="flex h-4 w-full min-w-0 items-center gap-1">
+            {machineLocation ? <RowMarkTooltip label={t('sessions.sidebar.group.machineNamed', { machine: machineLocation.name })}>
+              <span className="inline-flex size-3 flex-shrink-0 items-center justify-center">{machineMark('h-3 w-3')}</span>
+            </RowMarkTooltip> : null}
             {lead}
             {namesProject ? <TimelineProjectName project={project} fallback={projectLabel} separated={false} /> : null}
             {mixed && project && space ? workMark('h-3 w-3') : null}
@@ -562,7 +593,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
                     type="button"
                     className={cn(actionButtonClass, inWork && 'text-status-success hover:text-status-success')}
                     aria-label={inWork ? t('sessions.sidebar.session.work.markDone') : t('sessions.sidebar.session.work.track')}
-                    disabled={finishing || worktreeRemoving}
+                    disabled={Boolean(work.unavailable) || finishing || worktreeRemoving}
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={toggleWork}
                     onKeyDown={(event) => event.stopPropagation()}
@@ -582,7 +613,7 @@ export function WorktreeWorkRow(props: Props): React.ReactNode {
                     type="button"
                     className={actionButtonClass}
                     aria-label={t('sessions.sidebar.work.menu.archive')}
-                    disabled={finishing}
+                    disabled={Boolean(work.unavailable) || finishing}
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => {
                       event.stopPropagation();

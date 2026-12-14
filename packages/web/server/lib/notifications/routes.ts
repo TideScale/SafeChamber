@@ -3,9 +3,12 @@ import type { JsonValue, SseWriter } from './contracts.js';
 import type { UpdateSettingsFromDisk } from '../settings/settings-write-queue.js';
 import type { createPushRuntime } from './push-runtime.js';
 import type { createSessionRuntime } from '../opencode/session-runtime.js';
+import { wantsOwnState } from '../upstreams/own-origin.js';
 import type { IncomingHttpHeaders } from 'node:http';
 
 interface NotificationRequest {
+  url?: string;
+  originalUrl?: string;
   body?: JsonValue;
   params: { id: string };
   headers: IncomingHttpHeaders;
@@ -30,12 +33,12 @@ type PushRuntime = ReturnType<typeof createPushRuntime>;
 interface NotificationRouteDependencies extends Pick<PushRuntime,
   'ensurePushInitialized' | 'getOrCreateVapidKeys' | 'addOrUpdatePushSubscription' | 'removePushSubscription' |
   'updateUiVisibility' | 'isUiVisible' | 'setPushInitialized'>, Pick<SessionRuntime,
-  'getSessionActivitySnapshot' | 'getSessionStateSnapshot' | 'getSessionState'> {
+  'getSessionActivitySnapshot' | 'getSessionStateSnapshot'> {
   uiAuthController?: { ensureSessionToken?: (req: NotificationRequest, res: NotificationResponse) => string | null | Promise<string | null> };
   ensureGlobalWatcherStarted?: () => Promise<void>;
   getUiSessionTokenFromRequest: (req: NotificationRequest) => string | null;
   updateSettingsFromDisk: UpdateSettingsFromDisk;
-  addOrUpdateApnsToken?: (token: string, deviceToken: string, userAgent: string | undefined, platform: string, environment: string, pushKey: JsonValue | undefined) => Promise<void>;
+  addOrUpdateApnsToken?: (token: string, deviceToken: string, userAgent: string | undefined, platform: string, environment: string, pushKey: JsonValue | undefined, accountDeviceIds: JsonValue | undefined) => Promise<void>;
   removeApnsToken?: (token: string, deviceToken: string) => Promise<void>;
   clearPendingPushBadge?: () => void;
   clearSessionPushNotifications?: (sessionId: string, options?: { viewed?: boolean }) => Promise<void>;
@@ -43,7 +46,9 @@ interface NotificationRouteDependencies extends Pick<PushRuntime,
   writeSseEvent: (res: SseWriter, payload: { type: string; properties: { uiToken: string } }) => void;
   getPendingBlockingRequestsSnapshot?: SessionRuntime['getPendingBlockingRequestsSnapshot'];
   getSessionContextSnapshot?: SessionRuntime['getSessionContextSnapshot'];
-  setAutoAcceptSession?: (sessionId: string, enabled: boolean) => void;
+  isRemoteSession?: SessionRuntime['isRemoteSession'];
+  remoteOriginOf?: SessionRuntime['remoteOriginOf'];
+  isSessionStatusComplete: () => boolean;
   isLocalOnlyPushRequest: (req: NotificationRequest, uiToken: string) => Promise<boolean>;
 }
 
@@ -99,9 +104,10 @@ export const registerNotificationRoutes = (app: {
     getSessionStateSnapshot,
     getPendingBlockingRequestsSnapshot,
     getSessionContextSnapshot,
-    getSessionState,
+    isRemoteSession,
+    remoteOriginOf,
+    isSessionStatusComplete,
     setPushInitialized,
-    setAutoAcceptSession,
     isLocalOnlyPushRequest,
   } = dependencies;
 
@@ -226,7 +232,7 @@ export const registerNotificationRoutes = (app: {
     const platform = body.platform === 'android' ? 'android' : 'ios';
     const environment = body.environment === 'sandbox' ? 'sandbox' : 'production';
     if (addOrUpdateApnsToken) {
-      await addOrUpdateApnsToken(uiToken, deviceToken, req.headers['user-agent'], platform, environment, body.pushKey);
+      await addOrUpdateApnsToken(uiToken, deviceToken, req.headers['user-agent'], platform, environment, body.pushKey, body.accountDeviceIds);
     }
     return res.json({ ok: true });
   });
@@ -272,7 +278,9 @@ export const registerNotificationRoutes = (app: {
 
     const body = isJsonObject(req.body) ? req.body : {};
     const platform = isString(body.platform) ? body.platform : undefined;
-    updateUiVisibility(uiToken, body.visible === true, platform);
+    const trimmedClientId = isString(body.clientId) ? body.clientId.trim() : '';
+    const clientId = trimmedClientId.length >= 1 && trimmedClientId.length <= 128 ? trimmedClientId : undefined;
+    updateUiVisibility(uiToken, body.visible === true, platform, clientId);
     return res.json({ ok: true });
   });
 
@@ -366,34 +374,31 @@ export const registerNotificationRoutes = (app: {
     });
   });
 
-  app.get('/api/sessions/status', async (_req, res) => {
+  app.get('/api/sessions/status', async (req, res) => {
     await ensureSessionWatcher();
-    const snapshot = getSessionStateSnapshot();
+    const ownOnly = isRemoteSession !== undefined && await wantsOwnState(req);
+    const machines = new URL(req.originalUrl ?? req.url ?? '/', 'http://localhost').searchParams.get('machines');
+    const selected = machines === null ? null : new Set(machines.split(','));
+    const own = <Entry,>(records: Record<string, Entry>) => {
+      if (!ownOnly && !selected) return records;
+      return Object.fromEntries(Object.entries(records).filter(([id]) => {
+        if (ownOnly && isRemoteSession?.(id)) return false;
+        if (!selected) return true;
+        const origin = remoteOriginOf?.(id);
+        return origin !== undefined && selected.has(origin);
+      }));
+    };
     res.json({
-      sessions: snapshot,
-      pending: getPendingBlockingRequestsSnapshot ? getPendingBlockingRequestsSnapshot() : {},
-      context: getSessionContextSnapshot ? getSessionContextSnapshot() : {},
+      sessions: own(getSessionStateSnapshot()),
+      pending: own(getPendingBlockingRequestsSnapshot ? getPendingBlockingRequestsSnapshot() : {}),
+      context: own(getSessionContextSnapshot ? getSessionContextSnapshot() : {}),
+      complete: isSessionStatusComplete(),
       serverTime: Date.now(),
     });
   });
 
-  app.get('/api/sessions/:id/status', async (req, res) => {
-    await ensureSessionWatcher();
-    const sessionId = req.params.id;
-    const state = getSessionState(sessionId);
-
-    if (!state) {
-      return res.status(404).json({
-        error: 'Session not found or no state available',
-        sessionId,
-      });
-    }
-
-    return res.json({
-      sessionId,
-      ...state,
-    });
-  });
+  app.get('/api/sessions/:id/status', (_req, res) =>
+    res.status(410).json({ error: 'This OpenChamber route has been retired' }));
 
   app.post('/api/sessions/:id/view', (req, res) => {
     const sessionId = req.params.id;
@@ -419,16 +424,6 @@ export const registerNotificationRoutes = (app: {
     });
   });
 
-  app.post('/api/notifications/auto-accept', (req, res) => {
-    const body = isJsonObject(req.body) ? req.body : {};
-    const sessionId = isString(body.sessionId) ? body.sessionId.trim() : '';
-    const enabled = body.enabled === true;
-    if (!sessionId) {
-      return res.status(400).json({ error: 'sessionId required' });
-    }
-    if (setAutoAcceptSession) {
-      setAutoAcceptSession(sessionId, enabled);
-    }
-    return res.json({ success: true, sessionId, enabled });
-  });
+  app.post('/api/notifications/auto-accept', (_req, res) =>
+    res.status(410).json({ error: 'This OpenChamber route has been retired' }));
 };

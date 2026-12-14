@@ -1,3 +1,4 @@
+import { useLocalProviderLogoPlan } from './useLocalProviderLogoPlan';
 import { rankByQuery } from '@/lib/search/fuzzySearch';
 import React from 'react';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
@@ -17,11 +18,8 @@ import { useDeviceInfo } from '@/lib/device';
 import type { ModelMetadata } from '@/types';
 import { useI18n } from '@/lib/i18n';
 import { formatCompactNumber } from '@/lib/numberFormat';
-import { runtimeFetch } from '@/lib/runtime-fetch';
-import { updateDesktopSettings } from '@/lib/persistence';
-import { opencodeClient } from '@/lib/opencode/client';
-import { loadIntegrationCatalog, peekIntegrationCatalog, subscribeCredentialChanges, type IntegrationCatalog } from '@/lib/opencode/integration-catalog';
-import { fetchDisabledProviders, setProviderDisabled as setProviderDisabledRequest } from '@/lib/disabledProviders';
+import { captureRuntimeInstance, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { useProviderModelVisibility } from '@/hooks/useProviderModelVisibility';
 import { listCanonicalProviders, listConnectableProviders } from './connectableProviders';
 import { fetchProviderSource, type ProviderSources } from './providerSource';
 import { ProviderPageActions } from './ProviderPageActions';
@@ -38,40 +36,52 @@ import {
   getKeyMethod,
   getSignInMethods,
   getProviderConnections,
+  borrowsAccountsOnLimit,
+  getKeyIntegrationId,
   getSignInIntegrationId,
+  getUnusedAccountIds, serverMovesStrandedKeys,
   getAccountSwitching,
   readProviderApiKeySetting,
   type CredentialConnection,
 } from './providerAuth';
+import { useProviderAccountRenewal } from './useProviderAccountRenewal';
 import { ProviderGrid } from './ProviderGrid';
+import { canDisableProviders, useDisabledProviders } from './providerPolicy';
+import { useProviderIntegrations } from './useProviderIntegrations';
 import { useEnterpriseMode } from '@/stores/useEnterprisePolicyStore';
+import { MachineCredentialLock } from '@/hooks/useMachineSettingsSupport';
 import { ClassificationProvidersPage } from '@/components/sections/classification/ClassificationProvidersPage';
+import { ClassificationTarget, useClassificationTarget } from '@/components/sections/classification/classification-target';
 import { SettingsBackButton } from '@/components/sections/shared/SettingsCards';
 import { ProviderAccounts } from './ProviderAccounts';
 import { ProviderAccountSwitchToggle } from './ProviderAccountSwitchToggle';
 import { isVSCodeRuntime } from '@/lib/desktop';
+import { nodeIdOfLocation } from '@/lib/locations/location';
 import { CustomProviderForm, type CatalogProviders } from './CustomProviderForm';
 import { ProviderLogoImageControl } from './ProviderLogoImageControl';
-import { providerLogoUploadSupported, removeProviderLogo, uploadProviderLogo } from '@/lib/customProviderLogos';
+import { MachineProviderLogoControl } from './MachineProviderLogoControl';
+import { MachineProviderDiscovery } from './MachineProviderDiscovery';
+import { MachineProviderLabels } from './MachineProviderLabels';
+import { providerCreationAttempt } from './provider-creation-attempt';
+import { useMachineProviderLogo } from '@/hooks/useMachineProviderLogo';
+import { providerLogoUploadSupported } from '@/lib/customProviderLogos';
+import { persistCustomProvider } from './custom-provider-persistence';
 
 import { ProviderAuthMethodCards } from './ProviderAuthMethodCards';
 import { ProviderAuthMethodsLoading } from './ProviderAuthMethodsLoading';
 import type { IntegrationKeyRequest } from './ProviderApiKeyForm';
 import {
-  buildIntegrationKeyRequest,
-  buildProviderUpsertRequest,
   CUSTOM_PROVIDER_ID,
   isConfigDefinedCustomProvider,
   isCustomOpenAICompatibleProvider,
   providerToEditFormState,
   resolveProviderConfigScope,
   type CustomProviderFormState,
-  type CustomProviderLogoPlan,
   type CustomProviderPersistPlan,
   type ProviderConfigScope,
   type StoredProviderSource,
 } from './custom-provider-form';
-import { connectProviderKey, removeProviderCredentials, storeCustomProviderKey } from './provider-key-writes';
+import { connectProviderKey, removeProviderCredentials } from './provider-key-writes';
 
 const formatTokens = (value?: number | null) => {
   if (typeof value !== 'number' || Number.isNaN(value)) {
@@ -91,6 +101,10 @@ export const ProvidersPage: React.FC = () => {
   const { t } = useI18n();
   const { isMobile } = useDeviceInfo();
   const settingsDirectory = useSettingsDirectory();
+  const nodeId = nodeIdOfLocation(settingsDirectory);
+  const remote = Boolean(nodeId);
+  const runtimeKey = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeKey, getRuntimeKey);
+  const classifierTarget = useClassificationTarget(nodeId, settingsDirectory);
   const chatProviders = useConfigStore((state) => selectProvidersForDirectory(state, settingsDirectory));
   const settingsOnlyProviders = useConfigStore((state) => selectSettingsOnlyProvidersForDirectory(state, settingsDirectory));
   const connectRequested = useUIStore((state) => state.settingsProvidersConnectRequested);
@@ -118,24 +132,20 @@ export const ProvidersPage: React.FC = () => {
     setOpenRequested(null);
   }, [openRequested, setOpenRequested]);
   const getModelMetadata = useConfigStore((state) => state.getModelMetadata);
-  const hiddenModels = useUIStore((state) => state.hiddenModels);
+  const visibility = useProviderModelVisibility(settingsDirectory);
   const customProviderIcons = useUIStore((state) => state.customProviderIcons);
   const setCustomProviderIcon = useUIStore((state) => state.setCustomProviderIcon);
   const customProviderLogos = useUIStore((state) => state.customProviderLogos);
-  const setCustomProviderLogo = useUIStore((state) => state.setCustomProviderLogo);
-  const toggleHiddenModel = useUIStore((state) => state.toggleHiddenModel);
-  const hideAllModels = useUIStore((state) => state.hideAllModels);
-  const showAllModels = useUIStore((state) => state.showAllModels);
 
   const loadProviders = useConfigStore((state) => state.loadProviders);
   const catalogReloadRevision = useConfigStore((state) => state.catalogReloadRevision);
   React.useEffect(() => {
+    void classifierTarget.store.getState().load();
     void loadProviders({ directory: settingsDirectory, source: 'settings:providers' });
-  }, [catalogReloadRevision, loadProviders, settingsDirectory]);
+  }, [catalogReloadRevision, classifierTarget, loadProviders, runtimeKey, settingsDirectory]);
 
-  const [catalog, setCatalog] = React.useState<IntegrationCatalog | null>(() => peekIntegrationCatalog(settingsDirectory));
+  const { catalog, integrationsLoadFailed, refreshIntegrations, markCredentialSaved } = useProviderIntegrations(settingsDirectory, runtimeKey);
   const connectIntegrationKey = (request: IntegrationKeyRequest) => connectProviderKey(settingsDirectory, request);
-  const [integrationsLoadFailed, setIntegrationsLoadFailed] = React.useState(false);
   const integrations = catalog?.integrations ?? null;
   const storedLoginIds = settingsOnlyProviders
     .filter((provider) => providerHoldsStoredLogin(integrations, provider))
@@ -148,38 +158,33 @@ export const ProvidersPage: React.FC = () => {
     );
     return manageable.length > 0 ? [...chatProviders, ...manageable] : chatProviders;
   }, [chatProviders, settingsOnlyProviders, storedLoginIds]);
-  const [disabledProviders, setDisabledProviders] = React.useState<string[] | null>(null);
-  React.useEffect(() => {
-    let active = true;
-    fetchDisabledProviders()
-      .then((list) => { if (active) setDisabledProviders(list); })
-      .catch((error) => { console.warn('[providers] could not read disabled providers:', error); });
-    return () => { active = false; };
-  }, []);
+  const { disabledProviders, updateDisabledProvider } = useDisabledProviders(settingsDirectory, runtimeKey);
   const handleProviderDisabled = React.useCallback(async (providerId: string, disabled: boolean) => {
+    const isCurrentRuntime = captureRuntimeInstance();
     try {
-      setDisabledProviders(await setProviderDisabledRequest(providerId, disabled));
+      if (!await updateDisabledProvider(providerId, disabled)) return;
       if (disabled) setSelectedProvider('');
       toast.success(disabled
         ? t('settings.providers.disabled.toast.disabled', { provider: providerId })
         : t('settings.providers.disabled.toast.enabled', { provider: providerId }));
       void loadProviders({ directory: settingsDirectory, source: 'settings:providers', fresh: true });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      if (isCurrentRuntime()) toast.error(error instanceof Error ? error.message : String(error));
     }
-  }, [loadProviders, setSelectedProvider, settingsDirectory, t]);
+  }, [loadProviders, setSelectedProvider, settingsDirectory, t, updateDisabledProvider]);
   const authLoading = catalog === null && !integrationsLoadFailed;
   const [authBusyKey, setAuthBusyKey] = React.useState<string | null>(null);
-  const [accountBusyId, setAccountBusyId] = React.useState<string | null>(null);
   const [modelQuery, setModelQuery] = React.useState('');
   const [candidateProviderId, setCandidateProviderId] = React.useState('');
   const [providerSources, setProviderSources] = React.useState<Record<string, ProviderSources>>({});
   const [storedProviderConfigs, setStoredProviderConfigs] = React.useState<Record<string, StoredProviderSource | null>>({});
   const [sourcesFailedFor, setSourcesFailedFor] = React.useState<string | null>(null);
   const [providerSourcesRevision, setProviderSourcesRevision] = React.useState(0);
-  const [integrationsRevision, setIntegrationsRevision] = React.useState(0);
-  const backgroundIntegrationsReadRef = React.useRef(false);
-  const enterpriseLocked = useEnterpriseMode();
+  const hubLocked = useEnterpriseMode();
+  const machineLock = React.useContext(MachineCredentialLock);
+  const enterpriseLocked = hubLocked || Boolean(machineLock);
+  const toggleLockReason = remote && enterpriseLocked ? t('settings.providers.enterpriseMode')
+    : disabledProviders.status !== 'ready' ? t('common.unavailable') : undefined;
   const [editingCustomProviderId, setEditingCustomProviderId] = React.useState<string | null>(null);
   const [editingCustomFormInitial, setEditingCustomFormInitial] = React.useState<CustomProviderFormState | null>(null);
   const [editingCustomScope, setEditingCustomScope] = React.useState<ProviderConfigScope | null>(null);
@@ -192,41 +197,6 @@ export const ProvidersPage: React.FC = () => {
     && selectedProviderId
     && editingCustomProviderId === selectedProviderId
     && !isAddMode,
-  );
-
-  React.useEffect(() => {
-    let isMounted = true;
-    const background = backgroundIntegrationsReadRef.current;
-    backgroundIntegrationsReadRef.current = false;
-
-    const loadIntegrations = async () => {
-      try {
-        const next = await loadIntegrationCatalog(settingsDirectory);
-        if (!isMounted) return;
-        setCatalog(next);
-        setIntegrationsLoadFailed(false);
-      } catch (error) {
-        if (!isMounted) return;
-        console.error('Failed to load provider integrations:', error);
-        if (background) return;
-        setIntegrationsLoadFailed(true);
-        toast.error(t('settings.providers.page.toast.authMethodsLoadFailed'));
-      }
-    };
-
-    loadIntegrations();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [integrationsRevision, settingsDirectory, t]);
-
-  React.useEffect(
-    () => subscribeCredentialChanges(() => {
-      backgroundIntegrationsReadRef.current = true;
-      setIntegrationsRevision((revision) => revision + 1);
-    }, settingsDirectory),
-    [settingsDirectory],
   );
 
   const connectedProviderIds = React.useMemo(
@@ -308,99 +278,47 @@ export const ProvidersPage: React.FC = () => {
     setProviderSourcesRevision((revision) => revision + 1);
   }, []);
 
-  const refreshIntegrations = React.useCallback(() => {
-    setIntegrationsRevision((revision) => revision + 1);
-  }, []);
-
   const markAuthWriteSucceeded = React.useCallback((providerId: string) => {
-    setCatalog((prev) => prev && {
-      ...prev,
-      integrations: prev.integrations.map((integration) => (
-        integration.id === providerId && integration.connections.length === 0
-          ? { ...integration, connections: [{ type: 'credential', id: `pending:${providerId}`, label: providerId, method: 'key' }] }
-          : integration
-      )),
-    });
+    markCredentialSaved(providerId);
     setCandidateProviderId('');
     setSelectedProvider(providerId);
     refreshProviderSources();
     refreshIntegrations();
-  }, [refreshIntegrations, refreshProviderSources, setSelectedProvider]);
+  }, [markCredentialSaved, refreshIntegrations, refreshProviderSources, setSelectedProvider]);
 
   const selectedProvider = providers.find((provider) => provider.id === selectedProviderId);
+  const machineLogo = useMachineProviderLogo(selectedProvider?.id ?? '', remote ? settingsDirectory : null, runtimeKey);
   const selectedSources = selectedProviderId ? providerSources[selectedProviderId] : undefined;
 
-  const [logoBusyId, setLogoBusyId] = React.useState<string | null>(null);
-  const applyLogoPlan = async (providerId: string, logoPlan: CustomProviderLogoPlan) => {
-    if (logoPlan.kind === 'keep' || !providerLogoUploadSupported()) return;
-    if (logoPlan.kind === 'remove' && !useUIStore.getState().customProviderLogos[providerId]) return;
-    setLogoBusyId(providerId);
-    try {
-      if (logoPlan.kind === 'upload') {
-        setCustomProviderLogo(providerId, await uploadProviderLogo(providerId, logoPlan.file));
-      } else {
-        await removeProviderLogo(providerId);
-        setCustomProviderLogo(providerId, null);
-      }
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      toast.error(logoPlan.kind === 'upload'
-        ? t('settings.providers.page.logo.toast.uploadFailed', { reason })
-        : t('settings.providers.page.logo.toast.removeFailed', { reason }));
-    } finally {
-      setLogoBusyId(null);
-    }
-  };
+  const { logoBusyId, applyLogoPlan } = useLocalProviderLogoPlan();
 
   const handleSaveCustomProvider = async (plan: CustomProviderPersistPlan) => {
-    const busyKey = `custom:${plan.providerID}`;
-    setAuthBusyKey(busyKey);
+    const current = captureRuntimeInstance();
+    setAuthBusyKey(`custom:${plan.providerID}`);
     setLastCustomPersistId(plan.providerID);
     setCustomAuthFailureHint(null);
 
     try {
-      const keyRequest = buildIntegrationKeyRequest(plan);
-      const upsertBody = buildProviderUpsertRequest(plan, {
-        scope: editingCustomProviderId
+      await persistCustomProvider(plan, {
+        directory: settingsDirectory, remote, current,
+        resolveScope: () => editingCustomProviderId
           ? (editingCustomScope ?? resolveProviderConfigScope(providerSources[editingCustomProviderId]))
           : 'user',
-      });
-      const response = await runtimeFetch(`/api/provider${settingsDirectory ? `?directory=${encodeURIComponent(settingsDirectory)}` : ''}`, {
-        method: 'PUT',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
+      }, {
+        t, setCustomProviderIcon, applyLogoPlan,
+        onKeyFailure: () => setCustomAuthFailureHint(t('settings.providers.page.custom.authFailure.keyAfterConfig')),
+        onSaved: (finishAttempt) => {
+          toast.success(t('settings.providers.page.toast.customProviderSaved', { provider: plan.name }));
+          setCandidateProviderId('');
+          setEditingCustomProviderId(null);
+          setEditingCustomFormInitial(null);
+          setEditingCustomScope(null);
+          setCustomAuthFailureHint(null);
+          setLastCustomPersistId(null);
+          finishAttempt();
+          markAuthWriteSucceeded(plan.providerID);
         },
-        body: JSON.stringify(upsertBody),
       });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok) {
-        throw new Error(payload?.error || t('settings.providers.page.toast.customProviderSaveFailed'));
-      }
-      if (keyRequest) {
-        try {
-          await storeCustomProviderKey(settingsDirectory, keyRequest);
-        } catch (error) {
-          setCustomAuthFailureHint(t('settings.providers.page.custom.authFailure.keyAfterConfig'));
-          throw error;
-        }
-      }
-
-      const nextCustomProviderIcons = { ...useUIStore.getState().customProviderIcons };
-      if (plan.icon) nextCustomProviderIcons[plan.providerID] = plan.icon;
-      else delete nextCustomProviderIcons[plan.providerID];
-      await updateDesktopSettings({ customProviderIcons: nextCustomProviderIcons });
-      setCustomProviderIcon(plan.providerID, plan.icon);
-      await applyLogoPlan(plan.providerID, plan.logo);
-
-      toast.success(t('settings.providers.page.toast.customProviderSaved', { provider: plan.name }));
-      setCandidateProviderId('');
-      setEditingCustomProviderId(null);
-      setEditingCustomFormInitial(null);
-      setEditingCustomScope(null);
-      setCustomAuthFailureHint(null);
-      setLastCustomPersistId(null);
-      markAuthWriteSucceeded(plan.providerID);
     } catch (error) {
       console.error('Failed to save custom provider:', error);
       toast.error(
@@ -422,7 +340,7 @@ export const ProvidersPage: React.FC = () => {
     setAuthBusyKey(busyKey);
 
     try {
-      await removeProviderCredentials(integrations, providerId);
+      await removeProviderCredentials(settingsDirectory, integrations, providerId);
 
       toast.success(t('settings.providers.page.toast.providerDisconnected'));
       refreshProviderSources();
@@ -449,60 +367,29 @@ export const ProvidersPage: React.FC = () => {
   };
 
   const handleRemoveSettled = (removed: boolean) => {
-    if (removed) setSelectedProvider('');
+    if (removed) {
+      if (remote && settingsDirectory) providerCreationAttempt(settingsDirectory, selectedProviderId).finish();
+      setSelectedProvider('');
+    }
     refreshProviderSources();
     refreshIntegrations();
     void loadProviders({ directory: settingsDirectory, source: 'settings:providers', fresh: true });
   };
 
-  const runAccountAction = async (
-    account: CredentialConnection,
-    action: () => Promise<void>,
-    messages: { success?: string; failure: string },
-  ) => {
-    setAccountBusyId(account.id);
-    try {
-      await action();
-      if (messages.success) toast.success(messages.success);
-    } catch (error) {
-      console.error('Provider account action failed:', error);
-      toast.error(messages.failure);
-    } finally {
-      setAccountBusyId(null);
-      refreshIntegrations();
-    }
-  };
-
-  const handleActivateAccount = (account: CredentialConnection) => runAccountAction(
-    account,
-    async () => {
-      await opencodeClient.getSdkClient().credential.activate({ credentialID: account.id });
-    },
-    {
-      success: t('settings.providers.accounts.toast.switched', { account: account.label }),
-      failure: t('settings.providers.accounts.toast.switchFailed'),
-    },
-  );
-
-  const handleRenameAccount = (account: CredentialConnection, label: string) => runAccountAction(
-    account,
-    async () => {
-      await opencodeClient.getSdkClient().credential.update({ credentialID: account.id, label });
-    },
-    { failure: t('settings.providers.accounts.toast.renameFailed') },
-  );
-
-  const handleRemoveAccount = (account: CredentialConnection) => runAccountAction(
-    account,
-    async () => {
-      await opencodeClient.getSdkClient().credential.remove({ credentialID: account.id });
-      refreshProviderSources();
-    },
-    {
-      success: t('settings.providers.accounts.toast.removed'),
-      failure: t('settings.providers.accounts.toast.removeFailed'),
-    },
-  );
+  const {
+    accountBusyId,
+    renewingAccountId,
+    accountRenewStates,
+    handleActivateAccount,
+    handleRenameAccount,
+    handleRemoveAccount,
+    handleRenewAccount,
+    handleReplacedAccount,
+  } = useProviderAccountRenewal({
+    providerId: selectedProviderId,
+    refreshIntegrations,
+    refreshProviderSources,
+  });
 
   const backToGrid = () => {
     setCandidateProviderId('');
@@ -521,7 +408,7 @@ export const ProvidersPage: React.FC = () => {
   };
 
   if (selectedProviderId === CLASSIFICATION_PAGE_ID) {
-    return <ClassificationProvidersPage titleLeading={backButton} onOpenProvider={openProviderForKey} />;
+    return <ClassificationTarget.Provider value={classifierTarget}><ClassificationProvidersPage key={JSON.stringify([runtimeKey, settingsDirectory])} titleLeading={backButton} onOpenProvider={openProviderForKey} /></ClassificationTarget.Provider>;
   }
 
   if (isAddMode && !enterpriseLocked && !candidateProviderId) {
@@ -535,7 +422,7 @@ export const ProvidersPage: React.FC = () => {
           providers={unconnectedProviders}
           loadFailed={integrationsLoadFailed}
           onSelect={setCandidateProviderId}
-          onSelectCustom={() => setCandidateProviderId(CUSTOM_PROVIDER_ID)}
+          onSelectCustom={remote && !canDisableProviders(disabledProviders) ? null : () => setCandidateProviderId(CUSTOM_PROVIDER_ID)}
         />
       </SettingsPageLayout>
     );
@@ -558,9 +445,11 @@ export const ProvidersPage: React.FC = () => {
         showSaveStatus={false}
       >
           {isCustomCreateMode ? (
-            <CustomProviderForm
+             <CustomProviderForm
+              directory={settingsDirectory}
               mode="create"
               existingProviderIDs={connectedProviderIds}
+              onOpenSavedProvider={setSelectedProvider}
               catalogProviders={catalogProviders}
               busy={authBusyKey?.startsWith('custom:') ?? false}
               authFailureHint={customAuthFailureHint}
@@ -615,31 +504,36 @@ export const ProvidersPage: React.FC = () => {
     );
   }
 
-  if (!selectedProvider) {
-    return (
+  if (!selectedProvider) return (
+    <ClassificationTarget.Provider value={classifierTarget}>
       <ProviderGrid
         providers={providers}
-        integrations={integrations}
+        catalog={catalog}
         directory={settingsDirectory}
+        runtimeKey={runtimeKey}
+        reloadRevision={catalogReloadRevision}
         onSelect={setSelectedProvider}
         onConnect={() => setSelectedProvider(ADD_PROVIDER_ID)}
         onOpenClassification={() => setSelectedProvider(CLASSIFICATION_PAGE_ID)}
         disabledProviders={disabledProviders}
+        toggleLockReason={toggleLockReason}
+        requestedProviderId={selectedProviderId}
         onEnableProvider={(providerId) => void handleProviderDisabled(providerId, false)}
       />
-    );
-  }
+    </ClassificationTarget.Provider>
+  );
 
   const providerModels = Array.isArray(selectedProvider.models) ? selectedProvider.models : [];
-  const canHideModels = !settingsOnlyProviders.includes(selectedProvider);
-  const selectedIntegration = findIntegrationForProvider(integrations ?? [], selectedProvider.id);
+  const canHideModels = visibility.ready && !settingsOnlyProviders.includes(selectedProvider);
   const signInMethods = getSignInMethods(
     findIntegrationForProvider(integrations ?? [], getSignInIntegrationId(selectedProvider.id)),
   );
-  const showApiKeyAuth = shouldShowApiKeyAuth(selectedIntegration);
+  const keyIntegrationId = getKeyIntegrationId(selectedProvider);
+  const keyIntegration = findIntegrationForProvider(integrations ?? [], keyIntegrationId);
+  const showApiKeyAuth = shouldShowApiKeyAuth(keyIntegration);
   const integrationsLoaded = integrations !== null;
   const sourcesLoaded = Boolean(selectedSources);
-  const isEditableCustomProvider = isConfigDefinedCustomProvider(selectedProvider, selectedSources);
+  const isEditableCustomProvider = remote ? selectedSources?.editableLabels === true : isConfigDefinedCustomProvider(selectedProvider, selectedSources);
   const hasCredentials = providerHasCredentials({
     connections: getProviderConnections(integrations ?? [], selectedProvider.id),
     optionsApiKey: readProviderApiKeySetting(selectedProvider),
@@ -659,12 +553,8 @@ export const ProvidersPage: React.FC = () => {
   const usedIntegrationId = selectedProvider.integrationID ?? selectedProvider.id;
   const usedCredentials = getCredentialConnections(findIntegrationForProvider(integrations ?? [], usedIntegrationId));
   const activeAccountId = usedCredentials[0]?.id ?? null;
-  const unusedAccountIds = new Set(
-    providerConnections.flatMap((connection) => (
-      connection.type === 'credential' && !usedCredentials.some((used) => used.id === connection.id)
-        ? [connection.id]
-        : []
-    )),
+  const unusedAccountIds = getUnusedAccountIds(
+    providerConnections, usedCredentials, keyIntegrationId !== selectedProvider.id && serverMovesStrandedKeys(),
   );
   const storedCredentials = providerConnections.filter(
     (connection): connection is CredentialConnection => connection.type === 'credential',
@@ -685,7 +575,7 @@ export const ProvidersPage: React.FC = () => {
   const providerTitleLeading = (
     <span className="flex items-center gap-2">
       {backButton}
-      <ProviderLogo providerId={selectedProvider.id} className="h-5 w-5 shrink-0" />
+      {remote && machineLogo.preview ? <img src={machineLogo.preview} alt="" className="size-5 shrink-0 object-contain" /> : <ProviderLogo ignoreCustomIcon={remote} providerId={selectedProvider.id} className="h-5 w-5 shrink-0" />}
     </span>
   );
   const providerDescription = (
@@ -706,6 +596,16 @@ export const ProvidersPage: React.FC = () => {
     typeof model?.id === 'string' ? model.id : '',
   ]);
 
+  if (isCustomEditMode && remote && settingsDirectory && isEditableCustomProvider && !enterpriseLocked && canDisableProviders(disabledProviders)) {
+    return <SettingsPageLayout title={selectedProvider.name || selectedProvider.id} titleLeading={providerTitleLeading} showSaveStatus={false}>
+      <MachineProviderLabels key={JSON.stringify([runtimeKey, settingsDirectory, selectedProvider.id])} directory={settingsDirectory} providerId={selectedProvider.id}
+        onCancel={() => setEditingCustomProviderId(null)} onSaved={() => {
+          setEditingCustomProviderId(null);
+          refreshProviderSources();
+          void loadProviders({ directory: settingsDirectory, source: 'settings:providers', fresh: true });
+        }} />
+    </SettingsPageLayout>;
+  }
   if (isCustomEditMode && isEditableCustomProvider && editingCustomFormInitial) {
     return (
       <SettingsPageLayout
@@ -714,7 +614,8 @@ export const ProvidersPage: React.FC = () => {
         description={providerDescription}
         showSaveStatus={false}
       >
-        <CustomProviderForm
+         <CustomProviderForm
+          directory={settingsDirectory}
           mode="edit"
           existingProviderIDs={connectedProviderIds}
           catalogProviders={catalogProviders}
@@ -750,10 +651,14 @@ export const ProvidersPage: React.FC = () => {
           <ProviderPageActions
             providerId={selectedProvider.id}
             providerName={selectedProvider.name || selectedProvider.id}
-            removableFrom={selectedSources && configSources.length > 0 && !enterpriseLocked ? selectedSources : null}
+            removableFrom={selectedSources && configSources.length > 0 && !enterpriseLocked && (!remote || canDisableProviders(disabledProviders)) ? selectedSources : null}
             directory={settingsDirectory}
-            onEdit={isEditableCustomProvider && !enterpriseLocked ? () => {
+            onEdit={isEditableCustomProvider && !enterpriseLocked && (!remote || canDisableProviders(disabledProviders)) ? () => {
               setCustomAuthFailureHint(null);
+              if (remote) {
+                setEditingCustomProviderId(selectedProvider.id);
+                return;
+              }
               setEditingCustomFormInitial(providerToEditFormState(
                 selectedProvider,
                 storedProviderConfigs[selectedProvider.id] ?? null,
@@ -762,7 +667,8 @@ export const ProvidersPage: React.FC = () => {
               setEditingCustomScope(resolveProviderConfigScope(selectedSources));
               setEditingCustomProviderId(selectedProvider.id);
             } : null}
-            onDisable={disabledProviders !== null ? () => void handleProviderDisabled(selectedProvider.id, true) : null}
+            onDisable={canDisableProviders(disabledProviders) ? () => void handleProviderDisabled(selectedProvider.id, true) : null}
+            toggleLockReason={toggleLockReason}
             onRemoveSettled={handleRemoveSettled}
           />
         )}
@@ -788,9 +694,9 @@ export const ProvidersPage: React.FC = () => {
         ) : (
           <ProviderAuthMethodCards
             key={selectedProvider.id}
-            integrationId={selectedProvider.id}
+            integrationId={keyIntegrationId}
             showApiKey={showApiKeyAuth}
-            keyMethod={getKeyMethod(selectedIntegration)}
+            keyMethod={getKeyMethod(keyIntegration)}
             signInIntegrationId={getSignInIntegrationId(selectedProvider.id)}
             signInMethods={signInMethods}
             credentials={storedCredentials}
@@ -798,10 +704,16 @@ export const ProvidersPage: React.FC = () => {
               activeId: activeAccountId,
               unusedIds: unusedAccountIds,
               busyId: accountBusyId,
+              renewingId: renewingAccountId,
+              renewStates: accountRenewStates,
               ...getAccountSwitching(providerConnections, unusedAccountIds),
               onActivate: (account) => void handleActivateAccount(account),
               onRename: (account, label) => void handleRenameAccount(account, label),
               onRemove: (account) => void handleRemoveAccount(account),
+              onRenew: !enterpriseLocked ? (account) => void handleRenewAccount(account) : undefined,
+              onReplacedAccount: !enterpriseLocked
+                ? (oldAccount) => handleReplacedAccount(oldAccount, activeAccountId)
+                : undefined,
             }}
             inUseWithoutCredential={inUseWithoutCredential}
             canAdd={!enterpriseLocked}
@@ -813,28 +725,31 @@ export const ProvidersPage: React.FC = () => {
         )}
 
         {usedCredentials.length > 0 && !isVSCodeRuntime() ? (
-          <ProviderAccountSwitchToggle providerId={selectedProvider.id} accountCount={usedCredentials.length} />
+          <ProviderAccountSwitchToggle key={JSON.stringify([runtimeKey, settingsDirectory, selectedProvider.id])} directory={settingsDirectory} providerId={selectedProvider.id} accountCount={usedCredentials.length} borrows={borrowsAccountsOnLimit(usedIntegrationId)} />
         ) : null}
 
         {enterpriseLocked ? (
-          <p className="typography-meta text-muted-foreground">{t('settings.providers.enterpriseMode')}</p>
+          <p className="typography-meta text-muted-foreground">{machineLock && `${machineLock}: `}{t('settings.providers.enterpriseMode')}</p>
         ) : null}
       </SettingsSection>
 
+      {remote && settingsDirectory && isEditableCustomProvider && !enterpriseLocked && canDisableProviders(disabledProviders) && (
+        <MachineProviderDiscovery key={JSON.stringify([runtimeKey, settingsDirectory, selectedProvider.id])} directory={settingsDirectory} providerId={selectedProvider.id} />
+      )}
       {sections.logo ? (
         <SettingsSection
           title={t('settings.providers.page.logo.title')}
           info={t('settings.providers.page.logo.info')}
           settingsItem="providers.logo"
         >
-          <ProviderLogoImageControl
+          {remote ? <MachineProviderLogoControl {...machineLogo} /> : <ProviderLogoImageControl
             preview={customProviderLogos[selectedProvider.id]
               ? <ProviderLogo providerId={selectedProvider.id} alt="" className="size-5" />
               : null}
             busy={logoBusyId === selectedProvider.id}
             onPick={(file) => void applyLogoPlan(selectedProvider.id, { kind: 'upload', file })}
             onRemove={() => void applyLogoPlan(selectedProvider.id, { kind: 'remove' })}
-          />
+          />}
         </SettingsSection>
       ) : null}
 
@@ -862,8 +777,9 @@ export const ProvidersPage: React.FC = () => {
                 const allIds = providerModels
                   .map((model) => (typeof model?.id === 'string' ? model.id : ''))
                   .filter((id) => id.length > 0);
-                hideAllModels(selectedProvider.id, allIds);
+                void visibility.set(selectedProvider.id, allIds, 'replace');
               }}
+              disabled={visibility.saving}
             >
               {t('settings.providers.page.actions.hideAll')}
             </Button>
@@ -871,7 +787,8 @@ export const ProvidersPage: React.FC = () => {
               variant="outline"
               size="xs"
               className="!font-normal"
-              onClick={() => showAllModels(selectedProvider.id)}
+              onClick={() => void visibility.set(selectedProvider.id, [], 'replace')}
+              disabled={visibility.saving}
             >
               {t('settings.providers.page.actions.showAll')}
             </Button>
@@ -879,6 +796,7 @@ export const ProvidersPage: React.FC = () => {
         ) : undefined}
         settingsItem="providers.models"
       >
+            {visibility.saveFailed ? <p role="alert" className="typography-meta text-muted-foreground">{t('settings.common.status.saveFailed')}</p> : null}
             <div className="relative mb-2">
               <Icon name="search" className="absolute inset-s-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
               <Input
@@ -897,7 +815,7 @@ export const ProvidersPage: React.FC = () => {
                   const modelId = typeof model?.id === 'string' ? model.id : '';
                   const modelName = typeof model?.name === 'string' ? model.name : modelId;
                   const metadata = modelId ? getModelMetadata(selectedProvider.id, modelId) as ModelMetadata | undefined : undefined;
-                  const isHidden = canHideModels && hiddenModels.some(
+                  const isHidden = canHideModels && visibility.hiddenModels.some(
                     (item) => item.providerID === selectedProvider.id && item.modelID === modelId
                   );
 
@@ -965,7 +883,8 @@ export const ProvidersPage: React.FC = () => {
                         {canHideModels ? (
                         <button
                           type="button"
-                          onClick={() => toggleHiddenModel(selectedProvider.id, modelId)}
+                          onClick={() => void visibility.set(selectedProvider.id, [modelId], isHidden ? 'show' : 'hide')}
+                          disabled={visibility.saving}
                           className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-[var(--interactive-hover)]/50"
                           title={isHidden ? t('settings.providers.page.models.actions.showModelInSelectors') : t('settings.providers.page.models.actions.hideModelFromSelectors')}
                           aria-label={isHidden ? t('settings.providers.page.models.actions.showModel') : t('settings.providers.page.models.actions.hideModel')}

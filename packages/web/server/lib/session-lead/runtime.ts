@@ -5,8 +5,13 @@ import { OPERATOR_CHILD_KIND } from '../session-lineage.js';
 import type { LeadBriefStore } from './brief-store.js';
 import type { SessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
 import type { TranslatedEvent } from '../event-stream/translate-v2.js';
+import { openDigest } from './metadata.js';
 import type { LeadDigest } from './metadata.js';
 import type { QuietCompaction } from '../event-stream/quiet-compaction.js';
+import { archivedWithOverlay } from '../session-index/index.js';
+import type { ArchiveOverlay } from '../session-index/index.js';
+import { noticeWhenSent } from '../opencode-trust/fetch-guard.js';
+import { createMessageId } from '../dispatch-results/message.js';
 
 export const SLEEP_COMPACTION_MIN_TOKENS = 200_000;
 const SLEEP_COMPACTION_WINDOW_SHARE = 0.75;
@@ -15,11 +20,18 @@ const CLAUDE_CACHE_LIFETIME_MS = 5 * 60 * 1000;
 const AFTER_CACHE_MS = 30 * 1000;
 const READ_TIMEOUT_MS = 10 * 1000;
 const PENDING_TTL_MS = 2 * 60 * 1000;
+const INVENTORY_RETRY_MS = 1000;
+const INVENTORY_MAX_RETRY_MS = 60_000;
 
 export interface LeadChild {
   id: string;
   title?: string | undefined;
   status?: { type: string } | undefined;
+}
+
+interface SleepAttempt {
+  stop: AbortController;
+  sent: boolean;
 }
 
 export interface LeadModel {
@@ -37,12 +49,16 @@ export interface SessionLeadRuntimeOptions {
   buildOpenCodeUrl: (route: string, directory: string) => string | URL;
   getOpenCodeAuthHeaders: () => Record<string, string>;
   readModel: (sessionId: string, directory: string) => Promise<LeadModel | null>;
+  readSettings?: (() => Promise<{ leadsAutoCompact?: unknown }>) | undefined;
   isSessionWarm?: ((sessionId: string, cacheLifetimeMs: number) => boolean) | undefined;
   listChildren: (sessionId: string) => Promise<LeadChild[]>;
-  listLeads: () => Promise<{ id: string; directory: string }[]>;
+  listLeads: (signal: AbortSignal) => Promise<{ id: string; directory: string }[]>;
+  readArchiveOverlay: () => Promise<ArchiveOverlay>;
+  runInArchiveQueue: <Result>(sessionId: string, work: () => Promise<Result>) => Promise<Result>;
   clearInherited: (sessionId: string, parentId: string, directory: string) => Promise<{ changed: boolean }>;
   quiet?: Pick<QuietCompaction, 'mark' | 'unmark'> | undefined;
   fetchImpl?: typeof fetch;
+  requestDeadline?: () => AbortSignal;
   now?: () => number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -52,7 +68,7 @@ export interface SessionLeadRuntimeOptions {
 const metadataLinkSchema = z.object({ openchamber: z.object({ kind: z.enum(['workflow-agent', OPERATOR_CHILD_KIND]), parentID: z.string() }) });
 
 const sessionEventSchema = z.object({
-  type: z.enum(['session.idle', 'session.deleted', 'session.status', 'session.created']),
+  type: z.enum(['session.idle', 'session.deleted', 'session.status', 'session.created', 'session.archived']),
   properties: z.object({
     sessionID: z.string().min(1),
     status: z.object({ type: z.string() }).optional(),
@@ -69,7 +85,8 @@ const tokensSchema = z.object({
 const timeSchema = z.object({ created: z.number().optional().catch(undefined), completed: z.number().optional().catch(undefined) });
 const contextSchema = z.array(z.object({ type: z.string(), tokens: tokensSchema.optional(), time: timeSchema.optional().catch(undefined) }).passthrough());
 const activeSchema = z.record(z.string(), z.unknown());
-const revertSchema = z.object({ revert: z.unknown().optional() });
+const compactionsSchema = z.array(z.object({ type: z.string(), id: z.string().optional(), status: z.string().optional() }).passthrough());
+const sessionStateSchema = z.object({ revert: z.unknown().optional(), time: z.object({ archived: z.number().nullish() }).optional() });
 
 const sleepLifetime = (model: LeadModel | null) => {
   if (model?.cacheLifetimeMs) return model.cacheLifetimeMs;
@@ -81,6 +98,8 @@ const sleepThreshold = (window: number | null) => (
   window === null ? SLEEP_COMPACTION_MIN_TOKENS : Math.min(SLEEP_COMPACTION_MIN_TOKENS, window * SLEEP_COMPACTION_WINDOW_SHARE)
 );
 
+const SLEEP_NEWS_LINES = 5;
+
 const formatList = (items: readonly string[]) => items.map((item) => `- ${item}`).join('\n');
 
 export const sleepSummaryText = ({ sessionId, digest, children }: { sessionId: string; digest: LeadDigest | undefined; children: LeadChild[] | null }) => {
@@ -90,11 +109,13 @@ export const sleepSummaryText = ({ sessionId, digest, children }: { sessionId: s
       + ' as the lead rules describe. Read it when something below is not enough to go on.',
   ];
   if (digest) {
-    if (digest.needsYou.length > 0) {
-      sections.push(`Waiting on the user, as the digest last said:\n${formatList(digest.needsYou.map(({ question, recommended }) => (recommended ? `${question} (you recommended: ${recommended})` : question)))}`);
+    if (digest.questions.length > 0) {
+      sections.push(`Question cards waiting on the user, as the digest last had them (lead.digest without arguments returns them in full):\n${formatList(digest.questions.map(({ id, title, recommended }) => `${id}: ${title}${recommended ? ` (you recommended: ${recommended})` : ''}`))}`);
     }
-    if (digest.now.length > 0) sections.push(`Where each strand stood:\n${formatList(digest.now)}`);
-    if (digest.news.length > 0) sections.push(`News you had for the user:\n${formatList(digest.news)}`);
+    if (digest.tracks.length > 0) {
+      sections.push(`Tracks in the digest:\n${formatList(digest.tracks.map(({ id, title, line, sessionId }) => `${id}: ${[title, line].filter(Boolean).join(': ')}${sessionId ? ` (${sessionId})` : ''}`))}`);
+    }
+    if (digest.news.length > 0) sections.push(`The last news you wrote for the user:\n${formatList(digest.news.slice(-SLEEP_NEWS_LINES).map(({ text }) => text))}`);
     if (digest.suggestions.length > 0) sections.push(`Work you offered the user next:\n${formatList(digest.suggestions)}`);
   } else {
     sections.push('The digest was never written.');
@@ -113,12 +134,16 @@ export const createSessionLeadRuntime = ({
   buildOpenCodeUrl,
   getOpenCodeAuthHeaders,
   readModel,
+  readSettings = async () => ({}),
   isSessionWarm,
   listChildren,
   listLeads,
+  readArchiveOverlay,
+  runInArchiveQueue,
   clearInherited,
   quiet,
   fetchImpl = fetch,
+  requestDeadline = () => AbortSignal.timeout(READ_TIMEOUT_MS),
   now = Date.now,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -126,8 +151,11 @@ export const createSessionLeadRuntime = ({
 }: SessionLeadRuntimeOptions) => {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const generations = new Map<string, number>();
-  const pending = new Map<string, { at: number; digest: LeadDigest | undefined }>();
+  const attempts = new Map<string, Set<SleepAttempt>>();
+  const pending = new Map<string, { at: number; digest: LeadDigest | undefined; inputID: string }>();
   const idles = new Map<string, number>();
+  let resumeController: AbortController | null = null;
+  let resumeRetry: ReturnType<typeof setTimeout> | null = null;
 
   const nextGeneration = (sessionId: string) => {
     const generation = (generations.get(sessionId) ?? 0) + 1;
@@ -143,8 +171,10 @@ export const createSessionLeadRuntime = ({
     nextGeneration(sessionId);
   };
 
-  const request = async (route: string, directory: string, init: RequestInit = {}) => {
-    const response = await fetchImpl(buildOpenCodeUrl(route, ''), {
+  const request = async (route: string, directory: string, init: RequestInit = {}, onSent?: () => void) => {
+    const signal = init.signal ?? requestDeadline();
+    const timedOut = new Promise<never>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    const options: RequestInit = {
       ...init,
       headers: {
         Accept: 'application/json',
@@ -152,8 +182,9 @@ export const createSessionLeadRuntime = ({
         'x-opencode-directory': encodeURIComponent(directory),
         ...getOpenCodeAuthHeaders(),
       },
-      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-    });
+      signal,
+    };
+    const response = await Promise.race([fetchImpl(buildOpenCodeUrl(route, ''), onSent ? noticeWhenSent(options, onSent) : options), timedOut]);
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       throw new Error(`OpenCode answered ${response.status} for ${route}`);
@@ -163,39 +194,80 @@ export const createSessionLeadRuntime = ({
 
   const lastTurn = async (sessionId: string, directory: string) => {
     const messages = contextSchema.parse(await request(`/api/session/${encodeURIComponent(sessionId)}/context`, directory));
-    const answers = messages.filter((message) => message.type === 'assistant');
-    const latest = answers.at(-1);
-    const measured = answers.findLast((message) => message.tokens)?.tokens;
+    const measured = messages.filter((message) => message.type === 'assistant').findLast((message) => message.tokens)?.tokens;
+    const endedAt = Math.max(...messages.map((message) => message.time?.completed ?? message.time?.created ?? -Infinity));
     return {
       tokens: measured ? measured.input + measured.output + measured.reasoning + measured.cache.read + measured.cache.write : 0,
-      endedAt: latest?.time?.completed ?? latest?.time?.created ?? null,
+      endedAt: Number.isFinite(endedAt) ? endedAt : null,
     };
   };
 
   const isBusy = async (sessionId: string) => Boolean(activeSchema.parse(await request('/api/session/active', ''))[sessionId]);
-  const hasStagedRevert = async (sessionId: string, directory: string) => (
-    revertSchema.parse(await request(`/api/session/${encodeURIComponent(sessionId)}`, directory)).revert != null
-  );
 
-  const sleep = async (sessionId: string, directory: string, cacheLifetimeMs: number, generation: number) => {
+  const schedule = (sessionId: string, directory: string, deadline: number) => {
+    cancel(sessionId);
+    const generation = generations.get(sessionId) ?? 0;
+    timers.set(sessionId, setTimer(() => {
+      timers.delete(sessionId);
+      if (!isCurrent(sessionId, generation)) return;
+      const attempt: SleepAttempt = { stop: new AbortController(), sent: false };
+      const running = attempts.get(sessionId) ?? new Set<SleepAttempt>();
+      attempts.set(sessionId, running.add(attempt));
+      return sleep(sessionId, directory, generation, attempt)
+        .catch((error) => warn('[session-lead] sleep compaction failed:', error instanceof Error ? error.message : String(error)))
+        .finally(() => {
+          running.delete(attempt);
+          if (running.size === 0) attempts.delete(sessionId);
+        });
+    }, Math.max(0, deadline - now())));
+  };
+
+  const sleep = async (sessionId: string, directory: string, generation: number, attempt: SleepAttempt) => {
+    const settings = await readSettings().catch((error: Error) => {
+      warn('[session-lead] could not read settings; skipping this sleep compaction:', error.message);
+      return null;
+    });
+    if (!settings || settings.leadsAutoCompact === false) return;
     const model = await readModel(sessionId, directory).catch(() => null);
-    if ((await lastTurn(sessionId, directory)).tokens < sleepThreshold(model?.window ?? null)) return;
-    if (!isCurrent(sessionId, generation) || isSessionWarm?.(sessionId, cacheLifetimeMs)) return;
+    const cacheLifetimeMs = sleepLifetime(model);
+    const turn = await lastTurn(sessionId, directory);
+    if (turn.tokens < sleepThreshold(model?.window ?? null)) return;
+    if (!isCurrent(sessionId, generation)) return;
+    const idleAt = Math.max(turn.endedAt ?? -Infinity, idles.get(sessionId) ?? -Infinity);
+    if (Number.isFinite(idleAt) && idleAt + cacheLifetimeMs + AFTER_CACHE_MS > now()) {
+      schedule(sessionId, directory, idleAt + cacheLifetimeMs + AFTER_CACHE_MS);
+      return;
+    }
+    if (isSessionWarm?.(sessionId, cacheLifetimeMs)) return;
     const lead = readLead(await readSessionMetadata(sessionId, { directory }));
     if (!lead) return;
     const hasBrief = await briefs.read(sessionId).then((brief) => brief !== null, (error: Error) => {
       warn('[session-lead] could not read the brief before sleeping; the model writes the summary:', error.message);
       return false;
     });
-    if (await hasStagedRevert(sessionId, directory) || await isBusy(sessionId)) return;
-    await quiet?.mark(sessionId);
-    if (!isCurrent(sessionId, generation)) {
-      quiet?.unmark(sessionId);
-      return;
-    }
-    if (hasBrief) pending.set(sessionId, { at: now(), digest: lead.digest });
+    if (await isBusy(sessionId)) return;
     try {
-      await request(`/api/session/${encodeURIComponent(sessionId)}/compact`, directory, { method: 'POST', body: JSON.stringify({}) });
+      const outcome = await runInArchiveQueue(sessionId, async () => {
+        await quiet?.mark(sessionId);
+        const session = sessionStateSchema.parse(await request(`/api/session/${encodeURIComponent(sessionId)}`, directory));
+        const busy = await isBusy(sessionId);
+        const archived = archivedWithOverlay(sessionId, session.time?.archived ?? null, await readArchiveOverlay());
+        if (session.revert != null || archived != null || busy || !isCurrent(sessionId, generation) || attempt.stop.signal.aborted) return 'skipped';
+        const inputID = createMessageId(now());
+        if (hasBrief) pending.set(sessionId, { at: now(), digest: openDigest(lead), inputID });
+        const deadline = requestDeadline();
+        try {
+          await request(`/api/session/${encodeURIComponent(sessionId)}/compact`, directory, { method: 'POST', body: JSON.stringify({ id: inputID }), signal: AbortSignal.any([deadline, attempt.stop.signal]) }, () => { attempt.sent = true; });
+          return 'acknowledged';
+        } catch (error) {
+          if (attempt.sent && deadline.aborted) return 'unacknowledged';
+          if (!attempt.sent && attempt.stop.signal.aborted) return 'stopped';
+          throw error;
+        }
+      });
+      if (outcome === 'stopped') pending.delete(sessionId);
+      if (outcome === 'skipped' || outcome === 'stopped') quiet?.unmark(sessionId);
+      if (outcome === 'unacknowledged') warn('[session-lead] OpenCode did not acknowledge a sleep compaction in time; it may still run');
     } catch (error) {
       pending.delete(sessionId);
       quiet?.unmark(sessionId);
@@ -203,28 +275,40 @@ export const createSessionLeadRuntime = ({
     }
   };
 
-  const arm = async (sessionId: string, directory: string, idleSince: () => Promise<number>) => {
+  const arm = async (sessionId: string, directory: string, idleSince: () => Promise<number>, isResumeCurrent = () => true) => {
     const seen = generations.get(sessionId) ?? 0;
     const lead = readLead(await readSessionMetadata(sessionId, { directory }).catch(() => undefined));
     if (!lead) return;
     const lifetime = sleepLifetime(await readModel(sessionId, directory).catch(() => null));
     const idleAt = await idleSince();
-    if (!isCurrent(sessionId, seen)) return;
-    cancel(sessionId);
-    const generation = generations.get(sessionId) ?? 0;
-    timers.set(sessionId, setTimer(() => {
-      timers.delete(sessionId);
-      if (!isCurrent(sessionId, generation)) return;
-      return sleep(sessionId, directory, lifetime, generation)
-        .catch((error) => warn('[session-lead] sleep compaction failed:', error instanceof Error ? error.message : String(error)));
-    }, Math.max(0, idleAt + lifetime + AFTER_CACHE_MS - now())));
+    if (!isCurrent(sessionId, seen) || !isResumeCurrent()) return;
+    schedule(sessionId, directory, idleAt + lifetime + AFTER_CACHE_MS);
   };
 
-  const resumeSleep = async () => {
-    const leads = await listLeads().catch((error: Error) => {
-      warn('[session-lead] could not list leads to resume sleep compaction:', error.message);
-      return [];
-    });
+  const pauseResume = () => {
+    resumeController?.abort();
+    resumeController = null;
+    if (resumeRetry !== null) clearTimer(resumeRetry);
+    resumeRetry = null;
+  };
+
+  const restoreTimers = async (signal: AbortSignal, retryDelay: number) => {
+    const current = () => !signal.aborted;
+    let leads;
+    try {
+      leads = await listLeads(signal);
+    } catch (error) {
+      if (!current()) return;
+      warn('[session-lead] could not list leads to resume sleep compaction:', error instanceof Error ? error.message : String(error));
+      resumeRetry = setTimer(() => {
+        if (!current()) return;
+        resumeRetry = null;
+        return restoreTimers(signal, Math.min(retryDelay * 2, INVENTORY_MAX_RETRY_MS));
+      }, retryDelay);
+      resumeRetry.unref?.();
+      return;
+    }
+    if (!current()) return;
     for (const { id, directory } of leads) {
       const idleSince = async () => {
         const turn = await lastTurn(id, directory).catch(() => null);
@@ -232,8 +316,14 @@ export const createSessionLeadRuntime = ({
         const latest = Math.max(turn.endedAt ?? -Infinity, idles.get(id) ?? -Infinity);
         return Number.isFinite(latest) ? latest : now();
       };
-      void arm(id, directory, idleSince);
+      void arm(id, directory, idleSince, current);
     }
+  };
+
+  const resumeSleep = () => {
+    pauseResume();
+    resumeController = new AbortController();
+    return restoreTimers(resumeController.signal, INVENTORY_RETRY_MS);
   };
 
   const processPayload = (payload: TranslatedEvent, directory: string) => {
@@ -257,22 +347,36 @@ export const createSessionLeadRuntime = ({
       if (status?.type === 'busy' || status?.type === 'retry') cancel(sessionID);
       return;
     }
+    if (event.data.type === 'session.archived') {
+      for (const attempt of attempts.get(sessionID) ?? []) if (!attempt.sent) attempt.stop.abort();
+      return;
+    }
     const idleAt = now();
     idles.set(sessionID, idleAt);
     void arm(sessionID, directory, () => Promise.resolve(idleAt));
   };
 
-  const sleepSummary = async (sessionId: string) => {
+  const runningCompactionId = async (sessionId: string, directory: string) => (
+    compactionsSchema.parse(await request(`/api/session/${encodeURIComponent(sessionId)}/context`, directory)).findLast((message) => message.type === 'compaction' && message.status === 'running')?.id
+  );
+
+  const sleepSummary = async (sessionId: string, directory: string) => {
     const entry = pending.get(sessionId);
+    if (!entry) return null;
+    if (now() - entry.at > PENDING_TTL_MS) {
+      pending.delete(sessionId);
+      return null;
+    }
+    if (await runningCompactionId(sessionId, directory).catch(() => null) !== entry.inputID) return null;
     pending.delete(sessionId);
-    if (!entry || now() - entry.at > PENDING_TTL_MS) return null;
     const children = await listChildren(sessionId).catch(() => null);
     return sleepSummaryText({ sessionId, digest: entry.digest, children });
   };
 
   const stop = () => {
+    pauseResume();
     for (const sessionId of [...timers.keys()]) cancel(sessionId);
   };
 
-  return { processPayload, resumeSleep, sleepSummary, isBusy, stop };
+  return { processPayload, resumeSleep, pauseResume, sleepSummary, isBusy, stop };
 };

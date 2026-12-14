@@ -11,8 +11,8 @@ import { normalizePath } from '@/lib/pathNormalization';
 import type { Session } from '@/lib/opencode/model';
 import { refuseSpaceModel } from '@/components/chat/composer/input/refuseSpaceModel';
 import { modelForSpaceOffer, spaceOfferAllows, useSpaceModelOffer } from '@/lib/spaces/space-model-offer';
-import { isSpaceDirectory } from '@/lib/spaces/space-route';
-import { useSpaceCatalogDirectory } from '@/lib/spaces/useSpaceCatalogDirectory';
+import { traitsOf } from '@/lib/locations/traits';
+import { useRemoteCatalogDirectory } from '@/lib/locations/useRemoteCatalogDirectory';
 import { selectProvidersForDirectory, useConfigStore } from '@/stores/useConfigStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -139,12 +139,12 @@ function RunOverviewContent({ runKey }: { runKey: string }): React.ReactNode {
   const members = React.useMemo<LaneSummaryInput[]>(() => (run?.memberIds ?? []).map((sessionId) => {
     const session = sessionById.get(sessionId);
     const directory = normalizePath(session?.directory);
-    return { sessionId, session, worktreePath: directory && !projectRoots.has(directory) && !isSpaceDirectory(directory) ? directory : null };
+    return { sessionId, session, worktreePath: directory && !projectRoots.has(directory) && !traitsOf(directory).isolated ? directory : null };
   }), [projectRoots, run?.memberIds, sessionById]);
   const runDirectory = members.find((member) => member.session?.directory)?.session?.directory ?? null;
   const spaceTarget = React.useMemo(() => ({ requestId: null, directory: runDirectory }), [runDirectory]);
   const offer = useSpaceModelOffer(spaceTarget);
-  const spaceCatalog = useSpaceCatalogDirectory(runDirectory);
+  const spaceCatalog = useRemoteCatalogDirectory(runDirectory);
   const spaceProviders = useConfigStore((state) => selectProvidersForDirectory(state, spaceCatalog));
   const summaries = useLaneSummaries(members, activeSessionIds);
   const variantPrompts = useVariantPrompts(run, sessionById);
@@ -244,11 +244,19 @@ function RunOverviewContent({ runKey }: { runKey: string }): React.ReactNode {
     try {
       const keptLabel = nameOf(sessionId);
       const result = await keepRunMember(run, sessionId, sessionById);
-      if (result.failures.length > 0) {
-        toast.error(result.failures.length === 1
-          ? t('multirun.overview.keep.partialSingle', { name: keptLabel, count: result.failures.length })
-          : t('multirun.overview.keep.partialPlural', { name: keptLabel, count: result.failures.length }));
-      } else {
+      const failed = result.failures.length;
+      if (failed > 0) {
+        toast.error(failed === 1
+          ? t('multirun.overview.keep.partialSingle', { name: keptLabel, count: failed })
+          : t('multirun.overview.keep.partialPlural', { name: keptLabel, count: failed }));
+      }
+      const [onlyInUse, ...moreInUse] = result.inUseIds;
+      if (onlyInUse && moreInUse.length === 0) {
+        toast.info(t('multirun.overview.keep.inUseSingle', { name: keptLabel, other: nameOf(onlyInUse) }));
+      } else if (onlyInUse) {
+        toast.info(t('multirun.overview.keep.inUsePlural', { name: keptLabel, count: result.inUseIds.length }));
+      }
+      if (failed === 0 && !onlyInUse) {
         toast.success(t('multirun.overview.keep.done', { name: keptLabel }));
       }
       openChat(sessionId);

@@ -14,6 +14,7 @@ import { useGoalCheckAvailable, useGoalObjectiveContent, useSessionGoal } from '
 import {
   formatGoalTokens,
   SESSION_GOAL_OBJECTIVE_CHAR_LIMIT,
+  type SessionGoalPayload,
 } from '@/lib/sessionGoalMetadata';
 import { sessionGoalStatusColor, sessionGoalStatusLabelKey } from '@/lib/sessionGoalPresentation';
 import { clearSessionGoal, setSessionGoal } from '@/lib/sessionGoalActions';
@@ -52,6 +53,29 @@ interface SessionGoalDialogBodyProps extends Omit<SessionGoalDialogProps, 'open'
 function SessionGoalDialogBody({ mobile, onOpenChange, sessionId, directory }: SessionGoalDialogBodyProps) {
   const { t } = useI18n();
   const { goal } = useSessionGoal(sessionId, directory);
+  const title = goal ? t('chat.goal.dialog.titleManage') : t('chat.goal.dialog.titleCreate');
+  const body = <SessionGoalForm key={goal?.id} goal={goal} onOpenChange={onOpenChange} sessionId={sessionId} directory={directory} />;
+
+  if (mobile) {
+    return (
+      <MobileOverlayPanel open title={title} onClose={() => onOpenChange(false)}>
+        {body}
+      </MobileOverlayPanel>
+    );
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{title}</DialogTitle>
+      </DialogHeader>
+      {body}
+    </>
+  );
+}
+
+function SessionGoalForm({ goal, onOpenChange, sessionId, directory }: Omit<SessionGoalDialogBodyProps, 'mobile'> & { goal: SessionGoalPayload | null }) {
+  const { t } = useI18n();
   const objectiveContent = useGoalObjectiveContent(sessionId, goal);
   const cannotCheck = !useGoalCheckAvailable(directory, true) && !goal;
 
@@ -93,15 +117,13 @@ function SessionGoalDialogBody({ mobile, onOpenChange, sessionId, directory }: S
     true,
   );
 
-  const title = goal ? t('chat.goal.dialog.titleManage') : t('chat.goal.dialog.titleCreate');
-
-  const body = (
+  return (
         <div className="space-y-3">
           {goal && (
             <div className="space-y-1 p-2 rounded-lg" style={{ backgroundColor: 'var(--surface-elevated)' }}>
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full flex-shrink-0" style={{ backgroundColor: sessionGoalStatusColor[goal.status] }} aria-hidden="true" />
-                <span className="typography-ui-label text-foreground">{t(sessionGoalStatusLabelKey[goal.status] as never)}</span>
+                <span className="typography-ui-label text-foreground">{t(sessionGoalStatusLabelKey[goal.status])}</span>
                 <span className="typography-meta text-muted-foreground tabular-nums">
                   {goal.tokenBudget
                     ? t('chat.goal.usage.tokensWithBudget', {
@@ -203,22 +225,5 @@ function SessionGoalDialogBody({ mobile, onOpenChange, sessionId, directory }: S
             </div>
           </div>
         </div>
-  );
-
-  if (mobile) {
-    return (
-      <MobileOverlayPanel open title={title} onClose={() => onOpenChange(false)}>
-        {body}
-      </MobileOverlayPanel>
-    );
-  }
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{title}</DialogTitle>
-      </DialogHeader>
-      {body}
-    </>
   );
 }

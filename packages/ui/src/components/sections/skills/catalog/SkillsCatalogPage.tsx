@@ -1,4 +1,5 @@
 import { rankByQuery } from '@/lib/search/fuzzySearch';
+import { SettingsProjectSelector } from '@/components/sections/shared/SettingsProjectSelector';
 import React from 'react';
 
 import { Button } from '@/components/ui/button';
@@ -17,14 +18,14 @@ import {
 } from '@/components/ui/dialog';
 import { Icon } from '@/components/icon/Icon';
 
-import { useSkillsCatalogStore } from '@/stores/useSkillsCatalogStore';
+import { CatalogStoreContext, useCatalogPageStore, useCatalogStore as useSkillsCatalogStore } from './settingsCatalogStore';
 import { useSkillsStore } from '@/stores/useSkillsStore';
-import { useSettingsDirectory } from '@/hooks/useSettingsDirectory';
+import { hasSettingsCheckout, useSettingsDirectory } from '@/hooks/useSettingsDirectory';
 import { toast } from '@/components/ui';
 import { useShallow } from 'zustand/react/shallow';
 import { cn } from '@/lib/utils';
 import type { SkillsCatalogItem, SkillsCatalogSource } from '@/lib/api/types';
-import { loadDesktopSettings, updateDesktopSettings } from '@/lib/persistence';
+import { readCatalogSettings, writeCatalogSettings } from './catalogSettings';
 import { getCurrentIntlLocale, useI18n } from '@/lib/i18n';
 
 import { AddCatalogDialog } from './AddCatalogDialog';
@@ -147,7 +148,11 @@ const SourceCard: React.FC<{
   );
 };
 
-export const SkillsCatalogPage: React.FC<SkillsCatalogPageProps> = ({ mode, onModeChange, showModeTabs = true }) => {
+export const SkillsCatalogPage: React.FC<SkillsCatalogPageProps> = (props) => {
+  const store = useCatalogPageStore();
+  return <CatalogStoreContext.Provider value={store}><CatalogContent {...props} /></CatalogStoreContext.Provider>;
+};
+const CatalogContent: React.FC<SkillsCatalogPageProps> = ({ mode, onModeChange, showModeTabs = true }) => {
   const { t } = useI18n();
   const {
     sources,
@@ -258,9 +263,9 @@ export const SkillsCatalogPage: React.FC<SkillsCatalogPageProps> = ({ mode, onMo
     ? filtered.find((item) => item.installable || item.installed?.isInstalled)?.sourceId
     : selectedSourceId);
   const selectedToInstall = selectedItems.filter((item) => !item.installed?.isInstalled);
-  const selectedToUninstall = selectedItems.filter((item) => item.installed?.isInstalled);
+  const selectedToUninstall = selectedItems.filter((item) => item.installed?.isInstalled && item.installed.scope && item.installed.source);
   const selectableItems = filtered.filter((item) => (
-    (item.installable || item.installed?.isInstalled)
+    (item.installed?.isInstalled ? item.installed.scope && item.installed.source : item.installable)
     && item.sourceId === selectedSourceForBatch
   ));
   const batchSourceLabel = sources.find((source) => source.id === selectedSourceForBatch)?.label;
@@ -306,9 +311,10 @@ export const SkillsCatalogPage: React.FC<SkillsCatalogPageProps> = ({ mode, onMo
     const remaining: SkillsCatalogItem[] = [];
     const refreshedSources = new Set<string>();
     for (const item of uninstallItems) {
-      const directory = item.installed?.scope === 'project' ? settingsDirectory : null;
-      const success = (item.installed?.scope !== 'project' || Boolean(directory))
-        && await deleteSkill(item.skillName, directory);
+      const directory = settingsDirectory;
+      const { scope, source, installationId } = item.installed ?? {};
+      const success = scope && source && (scope !== 'project' || hasSettingsCheckout(directory))
+        && await deleteSkill(item.skillName, directory, { scope, source, installationId });
       if (success) {
         refreshedSources.add(item.sourceId);
         setSelectedSkillKeys((current) => {
@@ -335,14 +341,14 @@ export const SkillsCatalogPage: React.FC<SkillsCatalogPageProps> = ({ mode, onMo
 
     setIsRemovingCatalog(true);
     try {
-      const settings = await loadDesktopSettings();
+      const settings = await readCatalogSettings(settingsDirectory);
       if (!settings) {
         toast.error(t('settings.skills.catalog.add.toast.saveFailed'));
         return;
       }
       const catalogs = settings.skillCatalogs ?? [];
       const updated = catalogs.filter((c) => c.id !== selectedSourceId);
-      const saved = await updateDesktopSettings({ skillCatalogs: updated });
+      const saved = await writeCatalogSettings(updated, settingsDirectory);
       if (!saved.ok) {
         toast.error(t('settings.skills.catalog.add.toast.saveFailed'));
         return;
@@ -375,6 +381,7 @@ export const SkillsCatalogPage: React.FC<SkillsCatalogPageProps> = ({ mode, onMo
         showSaveStatus={false}
         namedBySidebar
       >
+      <SettingsProjectSelector className="ms-auto mb-4 w-56 max-w-full" />
       {showModeTabs && (
             <div className="mb-4">
               <div className="h-7">
@@ -603,7 +610,7 @@ export const SkillsCatalogPage: React.FC<SkillsCatalogPageProps> = ({ mode, onMo
                             <Checkbox
                               checked={selectedSkillKeys.has(itemKey(item))}
                               onChange={(checked) => toggleSelectedSkill(item, checked)}
-                              disabled={(!installed && !item.installable) || Boolean(selectedItems.length > 0 && selectedSourceForBatch !== item.sourceId)}
+                              disabled={(installed ? !installedScope || !item.installed?.source : !item.installable) || Boolean(selectedItems.length > 0 && selectedSourceForBatch !== item.sourceId)}
                               ariaLabel={`${installed ? t('settings.skills.catalog.page.actions.delete') : t('settings.skills.catalog.shared.actions.install')} ${item.skillName}`}
                             />
                             <span className="typography-ui-label font-medium text-foreground truncate">{item.skillName}</span>
@@ -673,6 +680,7 @@ export const SkillsCatalogPage: React.FC<SkillsCatalogPageProps> = ({ mode, onMo
                               size="xs"
                               className="!font-normal h-7 w-7 px-0 text-[var(--status-success)] hover:text-[var(--status-error)]"
                               onClick={() => setUninstallItems([item])}
+                              disabled={!installedScope || !item.installed?.source}
                               title={t('settings.skills.sidebar.deleteDialog.title')}
                             >
                               <Icon name="check" className="h-4 w-4" />

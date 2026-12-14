@@ -9,14 +9,26 @@ The managed Chats root (`~/.config/openchamber/chats`) is also one context owner
 
 | Path | Owner | Contents |
 |---|---|---|
-| `<projectsDir>/<projectId>.json` | `packages/web/server/lib/projects` (`project-setup.js` for the client-owned keys behind `/api/projects/:projectId/config`; `project-config.js` for `version` / `scheduledTasks`), one write lock for both | worktree setup, draft starters, project actions, scheduled tasks |
-| `<projectsDir>/<projectId>/context.json` | **this module, exclusively** | notes, todos, plan manifest |
+| `<projectsDir>/<projectId>.json` | `packages/web/server/lib/projects` (`project-config.js`) | scheduled tasks; personal setup until its first write moves it (see that module) |
+| `<projectsDir>/<identity>/setup.json` | `packages/web/server/lib/projects` (`project-setup.js` keys behind `/api/projects/:projectId/config`) | worktree setup, draft starters, project actions |
+| `<projectsDir>/<identity>/context.json` | **this module, exclusively** | notes, todos, plan manifest |
 | `<repo>/.openchamber/notes-todos.json` | this module, while the personal `notesTodosInRepository` option is on (see *Notes and todos in the repository*) | notes and todos |
-| `<projectsDir>/<projectId>/plans/*.md` | **this module, exclusively** | plan bodies |
-| `<projectsDir>/<projectId>/memory.json` | `packages/web/server/lib/agent-memory` | what the agent chose to remember about the project |
+| `<projectsDir>/<identity>/plans/*.md` | **this module, exclusively** | plan bodies |
+| `<projectsDir>/<identity>/memory.json` | `packages/web/server/lib/agent-memory` | what the agent chose to remember about the project |
 | `<repo>/<plansDir>/*.md` | this module (read, edit, delete, move) when the team config names a `plansDir`; the folder is the team's, any tool may write there | shared plan bodies |
 
-`<projectId>` in these paths is the bounded stem `projectConfigFileStemOf`
+`<identity>` is the project's identity id (`storageIdOf`, from
+`../project-identity`): every checkout of one repository shares the folder,
+and the write queue is per folder, so two checkouts never interleave a write
+to one `context.json`. A queued write keeps the folder it resolved when it was
+queued (`withPinnedStorage`, scoped to that call through `AsyncLocalStorage`),
+so a remap during a reconcile cannot split it and a new request resolves the
+current folder. A project without a remote is its own identity. The
+legacy config file stays per checkout. `adoptProjectContext` joins one
+folder's notes, todos and plans into another's by id when a project's
+identity changes; the target keeps its entry and plan file on a clash.
+
+`<projectId>` and `<identity>` in these paths are the bounded stem `projectConfigFileStemOf`
 (`packages/web/server/lib/projects/project-id.js`) gives the id: the id itself
 up to 200 characters, `path_sha256_<digest>` beyond that, so a deeply nested
 checkout gets a folder the filesystem accepts. The folder, the config file,
@@ -150,9 +162,9 @@ never fails the list. `knowledge.save` answers a plan saved without the
 section with a `warning`, so the agent adds it in the same turn.
 
 Agents tick steps with their own file tools, which announce nothing, so the
-Plans tab re-reads the list while it is on screen. Listing therefore costs one
-`stat` per plan: a file is read and parsed again only when its modification
-time or size changed. Clients receive the counts, never the text.
+Plans tab re-reads the list while it is on screen. Listing therefore opens and
+checks each plan file once: it is read and parsed again only when its identity,
+modification time or size changed. Clients receive the counts, never the text.
 
 `planSessions` records the session a plan was last sent to with Implement or
 Improve (`PUT .../plans/:planId/session`), so its card leads there. It is a map
@@ -209,7 +221,14 @@ by default, or the `plansDir` the team config (`<repo>/.openchamber/project.json
 see `packages/web/server/lib/projects`) names instead of it (the custom folder
 replaces the default outright; moving files between the two is the user's job). `readContext` appends them after the personal ones,
 each marked `source: "shared"` (personal ones get `source: "personal"`), and
-reports the folder as `sharedPlansDir`. A shared plan is addressed as
+reports the folder as `sharedPlansDir`. When the folder cannot be resolved or
+listed (an unreadable or broken team config, an unreadable folder), the context
+still carries notes, todos and personal plans, leaves out every shared plan,
+and names the reason in `sharedPlansError`; the client keeps the shared plans it
+last had and shows the reason. Failing the whole read instead made a merge
+conflict in the team config take the notes and todos down with it, and made a
+personal plan saved meanwhile report failure after it was written. An
+operation on a shared plan still fails with that reason. A shared plan is addressed as
 `shared:<file>` when no manifest entry claims it; its title is parsed from the
 file on every list, and `readPlan` / `updatePlan` / `deletePlan` work on the
 file directly (an update writes the raw document verbatim, so a plan another
@@ -258,12 +277,46 @@ and I/O failures are `500`.
 
 ## Change notifications
 
+### Personal account imports
+
+`importPersonalEntry` checks the current item under the context lock and
+preserves its ID and timestamps. It defers while the checkout uses repository
+storage or while a todo needs a plan or predecessor that has not arrived.
+Imports use the personal document writer, with the same todo graph checks
+as local edits.
+
+`importPersonalPlan` checks the raw markdown and manifest entry under the
+context lock. It replaces the markdown atomically, commits the manifest,
+and restores the previous body if the manifest write fails and the file
+still contains the import. Importing past an occupied filename is refused.
+An ordinary text save advances the manifest edit time even when its text
+stays the same, so the conflict picker can choose the local version.
+Pinning and session linking do not advance that time.
+
+The store subscription receives a user hint for panel mutations. Imports and
+agent changes announce their commit with no hint.
+
 After `writeContext` atomically commits `context.json`, the runtime calls its optional `onChanged(projectId)` dependency. The server broadcasts `openchamber:project-context-changed` with `{ projectId }` on the existing OpenChamber control stream. It carries the path-derived owner id, not the bounded storage stem or any note content. Failed writes and missing-entry no-ops announce nothing. Updating or deleting a shared plan through the API announces the same way after the file write, since shared plans have no manifest entry.
 
 Clients re-read authoritative context for the visible owner. This is a commit notification, not a filesystem watcher; direct changes to shared plan files outside the API retain their existing read-on-open behavior.
 
 ## Invariants
 
+- **Plan files are opened, never followed.** Every read and write of a plan
+  file (`plan-file.ts`) opens it without following a symbolic link and without
+  blocking on a FIFO, then checks the open handle is a regular file; a link or
+  any other kind of file reads as missing, so a plan in a team repository
+  cannot read or overwrite a file outside it. Writes go through that handle
+  (truncate and write) instead of reopening the path. Platforms without
+  `O_NOFOLLOW` compare the handle's identity with an `lstat` taken before.
+- **Plan reads are bounded before buffering.** A plan file is read up to
+  `PLAN_FILE_MAX_BYTES` (four bytes per character of the body limit). Opening a
+  larger plan fails with HTTP 413 and `code: 'plan_file_too_large'`
+  (`PLAN_FILE_TOO_LARGE`), so clients can tell it from other read failures; the
+  list shows its title from that prefix and no progress.
+- **Sharing never lands on an existing name.** A free name is one `lstat` does
+  not find, so a dangling link counts as taken, and the cross-device fallback
+  copies with `COPYFILE_EXCL`.
 - **Plan file identity includes its folder.** Personal and shared plans may
   have the same base name because their files live in separate directories.
 - **Store tokens include a server-run prefix.** A token from an earlier run

@@ -12,7 +12,6 @@ import { hasErrorCode, hasErrorMessage, hasErrorName, hasStatusCode, isString } 
 import { isRecord } from '../shared/object-guards.js';
 
 import {
-  GUEST_CAPABILITIES,
   GUEST_GENERATE_OUTPUT_TOKENS_MAX,
   GUEST_GENERATE_PROMPT_MAX,
   GUEST_GENERATE_SYSTEM_MAX,
@@ -52,10 +51,12 @@ import { themedLogoSvg } from '../appearance/provider-logo-routes.js';
 import { guestUploadMaxBytes, readGuestUploadBody } from './upload.js';
 import { withGuestUpdate } from './updates.js';
 import { registerGuestUpdateRoutes } from './update-routes.js';
+import { registerGuestServiceTransferRoute, sendServiceRequestFailure } from './service-transfer-routes.js';
 import type { GuestUpdateErrorResponse } from './update-routes.js';
 import type { GuestGitAccounts } from './clone.js';
-import { extensionsPersistPath, readExtensionStore, setCapabilityGrants } from './persist.js';
-import { guestGrantScope, sameCredentialTarget } from './grant-scope.js';
+import { extensionsPersistPath, readExtensionStore } from './persist.js';
+import { sameCredentialTarget } from './grant-scope.js';
+import { capabilityGrantSchema, recordGuestCapabilityGrants } from './capability-approval.js';
 import { dropGuestTokens, forgetGuestAuth, getGuestAuth, guestAuthPersistPath, patchGuestAuth, readGuestAuthStore } from './auth-store.js';
 import {
   disconnectHostGuest,
@@ -98,10 +99,6 @@ const clientBodySchema = z.object({
 const tokenBodySchema = z.object({
   token: z.string().trim().min(1).max(800),
   username: z.string().trim().max(200).optional(),
-});
-
-const capabilityGrantSchema = z.object({
-  granted: z.array(z.enum(GUEST_CAPABILITIES)).max(GUEST_CAPABILITIES.length),
 });
 
 const requestBodySchema = z.object({
@@ -799,14 +796,12 @@ export const registerGuestRoutes = (app: Application, {
       });
       res.json(result);
     } catch (error) {
-      if (error instanceof GuestServiceError) {
-        const status = ['SERVICE_FAILED', 'REQUEST_FAILED', 'RESPONSE_TOO_LARGE'].includes(error.code) ? 502 : 400;
-        return res.status(status).json({ error: error.code, message: error.message });
-      }
+      if (error instanceof GuestServiceError) return sendServiceRequestFailure(res, error);
       console.error('Failed to proxy guest service request:', error);
       res.status(500).json({ error: 'Failed to proxy guest service request' });
     }
   });
+  registerGuestServiceTransferRoute(app, { persistPath, panelIdleStopMs: PANEL_SERVICE_IDLE_MS, loadGuest, surfaceViewerHeaders });
 
   app.post('/api/guests/:id/storage', json80, async (req, res) => {
     const parsed = guestStorageRequestSchema.safeParse(req.body);
@@ -949,19 +944,12 @@ export const registerGuestRoutes = (app: Application, {
       if (!parsed.success) {
         return res.status(400).json({ error: 'invalid-request' });
       }
-      const requested = requestedGuestCapabilities(guest);
       const granted = parsed.data.granted;
-      if (guest.enterpriseBlocked?.some((capability) => granted.includes(capability))) {
-        return res.status(403).json({ error: 'enterprise-mode', capabilities: guest.enterpriseBlocked });
+      const recorded = await recordGuestCapabilityGrants(persistPath, guest.id, granted, { urlSchemes: parsed.data.urlSchemes });
+      if (!recorded.ok) {
+        return res.status(recorded.status).json(recorded.body);
       }
-      const matchesRequest = granted.length === requested.length && requested.every((capability) => granted.includes(capability));
-      if (granted.length > 0 && !matchesRequest) {
-        return res.status(400).json({ error: 'invalid-request' });
-      }
-      const scope = guestGrantScope(guest);
-      const store = await readExtensionStore(persistPath);
-      const previousScope = store.capabilityScopes?.[guest.id];
-      await setCapabilityGrants(guest.id, persistPath, granted, granted.length > 0 ? scope : null);
+      const { scope, previousScope } = recorded;
       if (granted.length === 0) {
         await stopGuestService(guest.id);
         await deactivated({ guestId: guest.id, guestName: guest.name });

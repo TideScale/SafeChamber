@@ -10,6 +10,7 @@ turn projection and scroll-follow policy.
 
 ## Invariants
 
+- A dispatched session's transcript row shows the status its child reported, which describes where the work stands; if the child made no report, the row shows how the turn ended.
 - Quote highlights use the CSS Custom Highlight API without modifying rendered
   Markdown. Each column publishes and removes only its own marks; named browser
   highlights merge all owners because several columns can share a document.
@@ -48,12 +49,50 @@ turn projection and scroll-follow policy.
   React attaches that ref after the menu's layout effects. A menu hidden with
   its session and shown again does not take back its own draft, so hiding
   still closes the comment.
+- A desktop selection comment owns its recording for the lifetime of the
+  comment, not of its popover. When the message moves to the row that
+  replaces it, the recording, its processing and failed audio move with the
+  comment (`selectionCommentDictation.ts`): a transcript that arrives between
+  the rows waits for the restored editor and lands there once. Dismissal, a
+  hidden session, or a handoff nobody restores discards the audio, because the
+  comment has no durable target. The menu tells a moved message from a hidden
+  session by its message body: a replaced row's body has left the document, a
+  hidden session's has not. The body is read after React attaches its ref,
+  since the ref is not set yet in the menu's layout effects and is already
+  cleared in their cleanup. Recovery stays in the popover because
+  clicking outside dismisses it. An inserted transcript joins the current
+  comment before Attach.
+- Editing a quote mark's comment dictates into the open edit only. Closing the
+  edit, by Save, Escape or a press outside, discards its recording, the same
+  as typed text that was never saved; Save waits until the transcript lands.
+- A one-row comment field (a new selection comment, a quote mark's edit) gives
+  its text the popover's full width once the text wraps, with its buttons on a
+  row below (`useStackedCommentField`). It stays that way until the field is
+  cleared, because the wider field would fit the text on one line again and
+  flip the layout back and forth. Both boxes ease into a new height with the
+  shared size morph, and a desktop selection menu placed above its quote holds
+  its bottom edge to the quote with CSS `bottom`. Positioning its top from the
+  measured height painted one frame of the grown menu hanging down from the
+  old spot before it jumped up; `bottom` needs no measurement and keeps whole
+  pixels, which `translateY(-100%)` would not.
 - Attachment focus belongs to the column's composer before comment images are
   attached. Images from an abandoned comment never enter the composer.
 - Hidden user continuations are determined by display normalization, keeping
   neighbouring visible turns continuous. Linked-item display parts preserve
   their context identity and stay client-only; their backing data stays outside
   the ordinary file shape. Provider descriptor changes refresh chip labels.
+  File range deduplication compares against code comments when a message has
+  them. Hashing every attachment URL, even against an empty set, flattened
+  large inline image strings in V8 during session switches.
+- A note to a saved copy ("File saved on disk: [name](path)", from
+  `savedFileNoteText`) is dropped from display when the same message carries a
+  file of that name, so audio, video or an image saved as a copy shows once
+  and its citation opens nothing rather than the note. A path note that stands
+  in for its file stays. A note is a `text/plain` data URL; a file mentioned by
+  path is also `text/plain` until OpenCode reads it, but its URL is `file://`,
+  so it counts as the carried file. Only `text/plain` data URLs whose name
+  matches a carried file are decoded, so large inline attachments are never
+  read.
 - Message comparison includes assistant error identity, tool output, synthetic
   shell-action state, pending inbox state and compaction summaries, so
   error-only, delivery-only and streamed changes reach memoized rows.
@@ -72,12 +111,21 @@ turn projection and scroll-follow policy.
   bubble however long the inbox holds it: `pending` alone never changes it.
 - Image preview measurements belong to their URL. An effect-based reset can
   race the load event of a cached image and leave the viewer incorrectly sized.
+- The image viewer never upscales a picture past its natural size. The column
+  keeps a minimum width so the title, download and close controls stay usable
+  beside a small picture, while the picture itself keeps its natural size. A
+  click beside a small picture dismisses the viewer; a click in the gap
+  between the header and the picture does not, because that gap is the
+  header's padding.
 - A quote popover's shadow belongs to the outer box that hugs its card. Keeping
   it off the backdrop-filter element preserves the card's matching radius.
 - Image downloads read an owner-supplied loader or an inline data/object URL.
   The viewer does not fetch arbitrary remote or runtime asset URLs, and VS Code
   offers no download. Export geometry and runtime save contracts are documented
   in [message parts](parts/DOCUMENTATION.md#turn-footer-copy-and-image).
+- Inline prompt image tiles and their full-size previews give `StatusImage`
+  the image Blob. Each mounted image owns its object URL. The stable part
+  identity is used for navigation and gallery selection, never for fetching.
 
 ## Decisions
 
@@ -103,6 +151,10 @@ side on its own.
 
 A Mermaid source URL can name the UI origin, the active remote server or an external host. `runtimeFetch` owns that distinction so active-server reads retain authentication even when the UI has another origin; external URLs keep their destination without runtime credentials. Inline data/blob image reads use `fetchBypassingRuntimeBridge`.
 
+### Why the image viewer keeps its column wider than a small picture
+
+The Files preview never upscales, and a 64×64 image blown up to the viewport reads as blurry. Capping the picture alone would collapse the title, download and close row to the picture's width, so `imagePreviewLayout.ts` keeps the column at a 240 px minimum while the picture stays at its natural size and centres in it. Only the header and the picture take pointer events, so a click beside a small picture still reaches the backdrop and closes the viewer. The space between header and picture is the header's bottom padding, not a flex gap, so a click there lands on the header and keeps the viewer open, as it did before the column became click-through. Sizing the picture box to the column with `object-contain` would paint the same pixels but reserve a viewport-tall frame under the header for a 24 px badge.
+
 ### Why selection overlays use text rectangles and not whole Range boxes
 
 Comment focus removes the native selection, so the captured quote uses overlay
@@ -113,9 +165,9 @@ include block boxes whose translucent overlaps create dark bands.
 
 The chat or BTW scroller bounds the menu so it stays away from the desktop drag
 zone without covering the message's first lines. Placement prefers space above
-or below the quote, hides while it is scrolled out of view, and remeasures when
-editing changes the menu size. Whole-pixel coordinates keep text sharp on
-non-retina screens.
+or below the quote, hides while it is scrolled out of view, and tracks the
+menu size as the comment and its dictation controls change. Whole-pixel
+coordinates keep text sharp on non-retina screens.
 
 ### Why mobile comment focus is synchronous and not deferred
 
@@ -182,6 +234,17 @@ The VS Code webview retains its existing font policy and skips the CDN prefetch.
 The dialog first mounts when opened, then stays mounted for its closing
 animation. Unopened dialogs add no rendering work to streamed messages.
 
+### Why preview overlays hold the row through the close animation
+
+Closing a transcript preview clears `setImagePreviewOpen` immediately, as in
+the React message. The list overlay stays mounted through the existing exit
+motion so the same preview can finish closing and return focus to its opener
+when focus was inside. The hold anchors to the message element, which survives
+updates to individual attachment tiles and tool bodies. Disposing the message
+closes its overlay immediately. A reopened preview of the same kind starts
+closed for its first render so it can play the existing entrance motion
+without keeping the previous dialog mounted between opens.
+
 ### Why footer facts use measurement and not width breakpoints
 
 The model name's actual truncation determines whether lower-priority facts fit.
@@ -194,6 +257,8 @@ unchanged renders avoid the forced layout.
 Desktop and Capacitor window addresses do not open their sessions elsewhere, so
 they copy native deep links. Web copies its own address. VS Code supplies no
 message link because its private OpenCode sessions may be absent from desktop.
+The sidebar's Copy session link follows the same rule through the same builder
+(`lib/sessionLinkForm.ts`, `buildSessionTargetLink`), and VS Code hides it.
 
 ### Why dynamic diff previews use unified and not split layout
 

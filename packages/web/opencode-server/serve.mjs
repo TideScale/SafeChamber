@@ -1,6 +1,8 @@
 import tls from 'node:tls';
+import { applyConnectAttemptTimeout } from '../server/lib/network-defaults.js';
 import { applySystemCertificates } from '../server/lib/system-ca.js';
 import { parseArgs, usage } from './args.mjs';
+import { useHttp1ForFetch } from './http1-fetch.mjs';
 import { installChatMcpPoolCwd } from './mcp-pool-cwd.mjs';
 import { fixWindowsFolderWatches } from './windows-folder-watch.mjs';
 
@@ -62,11 +64,17 @@ const main = async () => {
   }
 
   applySystemCertificates();
+  applyConnectAttemptTimeout();
+  await useHttp1ForFetch();
   fixWindowsFolderWatches();
   installChatMcpPoolCwd();
   const { configureAssets } = await import('./assets.mjs');
   configureAssets(new URL('./assets/', import.meta.url));
-  const { run } = await import('./server.mjs');
+  const { run, databasePath } = await import('./server.mjs');
+  if (options.command === 'database-path') {
+    process.stdout.write(`${databasePath()}\n`);
+    return;
+  }
   run({ ...options, version: OPENCODE_VERSION });
 };
 

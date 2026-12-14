@@ -22,6 +22,8 @@ const patternSchema = z.string().min(1).max(2_048).refine(compiles);
 
 const flag = z.boolean().catch(false);
 
+export const TRACKER_URL_PATTERNS_MAX = 512;
+
 const descriptorSchema = z.object({
   id: trackerProviderIdSchema,
   name: z.string().min(1).max(64),
@@ -34,9 +36,11 @@ const descriptorSchema = z.object({
     children: flag,
     labels: flag,
     priority: flag,
-    filters: z.object({ people: flag, priority: flag }).catch({ people: false, priority: false }),
+    fields: flag,
+    filters: z.object({ people: flag, priority: flag, saved: flag }).catch({ people: false, priority: false, saved: false }),
     projectMapping: flag,
     sessionComments: flag,
+    comments: flag,
     hostAccess: flag,
   }),
   stateFilters: z.array(z.string().min(1).max(32)).max(32),
@@ -44,9 +48,10 @@ const descriptorSchema = z.object({
     host: z.string().min(1).max(256),
     path: patternSchema,
     query: z.object({ name: z.string().min(1).max(64) }).optional().catch(undefined),
+    origin: z.string().min(1).max(2_048).optional().catch(undefined),
   }).nullable().catch(null))
-    .max(8)
-    .transform((patterns) => patterns.filter((pattern): pattern is { host: string; path: string; query?: { name: string } } => pattern !== null)),
+    .max(TRACKER_URL_PATTERNS_MAX)
+    .transform((patterns) => patterns.filter((pattern): pattern is { host: string; path: string; query?: { name: string }; origin?: string } => pattern !== null)),
   identifierPattern: patternSchema,
 }) satisfies z.ZodType<TrackerDescriptor>;
 
@@ -76,9 +81,11 @@ export const unknownTrackerDescriptor = (id: string): TrackerDescriptor => {
       children: false,
       labels: false,
       priority: false,
-      filters: { people: false, priority: false },
+      fields: false,
+      filters: { people: false, priority: false, saved: false },
       projectMapping: false,
       sessionComments: false,
+      comments: false,
       hostAccess: false,
     },
     stateFilters: ['open', 'all'],

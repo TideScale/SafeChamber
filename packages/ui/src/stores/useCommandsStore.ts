@@ -1,3 +1,4 @@
+import { captureSettingsTarget } from '@/lib/settings/machine-target';
 import { create } from "zustand";
 import type { StoreApi, UseBoundStore } from "zustand";
 import { devtools, persist } from "zustand/middleware";
@@ -94,8 +95,8 @@ export const isCommandBuiltIn = (command: Command): boolean => {
 
 const HIDDEN_OPENCODE_COMMAND_NAMES = new Set(['goal']);
 
-export const isCommandOfferedInComposer = (command: Command): boolean => {
-  return !(command.fromOpenCode && !command.scope && HIDDEN_OPENCODE_COMMAND_NAMES.has(command.name));
+export const isCommandOfferedInComposer = (command: Command, goalModeEnabled = true): boolean => {
+  return !(goalModeEnabled && command.fromOpenCode && !command.scope && HIDDEN_OPENCODE_COMMAND_NAMES.has(command.name));
 };
 
 const CONFIG_EVENT_SOURCE = "useCommandsStore";
@@ -566,6 +567,7 @@ export const useCommandsStore = create<CommandsStore>()(
         },
 
         deleteCommand: async (name: string, requestedDirectory?: string | null) => {
+          const targetActive = captureSettingsTarget('opencode');
           const generation = commandsGeneration;
           try {
             const directory = resolveDirectory(requestedDirectory);
@@ -588,7 +590,7 @@ export const useCommandsStore = create<CommandsStore>()(
             invalidateCommandsLoadCache(directory);
 
             if (payload?.requiresManualRestart) {
-              removeCommandLocal(set, get, name, directory);
+              if (targetActive()) removeCommandLocal(set, get, name, directory);
               return true;
             }
 
@@ -607,7 +609,7 @@ export const useCommandsStore = create<CommandsStore>()(
               emitConfigChange("commands", { source: CONFIG_EVENT_SOURCE });
             }
 
-            if (get().selectedCommandName === name) {
+            if (targetActive() && get().selectedCommandName === name) {
               set({ selectedCommandName: null });
             }
 

@@ -4,11 +4,19 @@
 
 Keeps the sessions the user is working in in one block at the top of the
 sidebar until they mark them done. Sending a message puts a session in work;
-the user alone closes it. While a session is in work, Jev says after a turn
-whether the work looks done; Jev never decides what goes in. Independently of work, the
+the user alone closes it. While a session is in work and the done hint is on,
+Jev says after a turn whether the work looks done; Jev never decides what goes
+in. Independently of work, the
 same call says whether the turn handed over changes worth a look (the
 composer then offers an AI review or a walkthrough). The same turn-end Jev call tells session assist whether the
 Small Model is worth waking.
+
+Opt-in notification events also consume the same check. They ask for the
+measured looks-done signs or the existing `waits_reader` sign even with
+composer assistance off. They can classify a managed Chat without placing it
+In work. Only the hint settings can write hint metadata.
+If a notification is the only reason to classify, Jev receives the reply
+without fenced code, and no prompt, attachment or conversation history.
 
 ## Files
 
@@ -21,7 +29,7 @@ Small Model is worth waking.
 - `membership.ts` — which sessions can be in work and which ones the block
   shows.
 - `runtime.ts` — `createSessionWorkRuntime`: `processPayload` (a sent message,
-  a turn start), `evaluateTurnEnd` (called by session assist), `stop`.
+  a turn start, archive, or deletion), `evaluateTurnEnd` (called by session assist), `stop`.
 
 ## State
 
@@ -117,7 +125,10 @@ used for warning text.
   the user stayed quiet for 10 minutes after the turn; any new turn or message
   in that time cancels it, and when it lands it replaces the review offer.
   The wait lives in this process only: a server restart drops the pending
-  hint, and that turn gets none.
+  hint, and that turn gets none. The done hint setting
+  (`sessionDoneHintEnabled`) leaves the end-of-work question unasked and the
+  hint unwritten; a hint still pending when the setting turns off is dropped
+  before it writes.
 - A hint is current while its time `>= session.time.idle` (the assist's
   freshness rule). This runtime also deletes a hint it wrote when the next
   turn starts; the rule covers hints written by another process. It remembers
@@ -136,7 +147,7 @@ used for warning text.
   nothing closes them but the user.
 - Only top-level, unarchived project sessions that are not review sessions,
   `/btw` side questions or scheduled task runs (`openchamber.kind` `review` /
-  `btw` / `scheduled`) open or are asked about. A run's marker is set when
+  `btw` / `scheduled`) open or are asked about for a hint. A run's marker is set when
   the scheduled-tasks runtime creates the session; a user fork drops it
   (`fork-inheritance.js`, `sessionForkInheritance.ts`), so the fork counts. Managed Chats (under the
   `chatRoots` the server passes in) are plain conversations and never in work.
@@ -170,9 +181,11 @@ the session opened or was already open, the user closed it after the message,
 it can never be in work, OpenCode no longer has it, or In work is off. A failed
 metadata read, session read or write is tried again after 2s, 10s and 60s,
 then given up with a warning. A session archived when the message arrived
-waits for OpenCode's `session.unarchived` and is tried again then; sending to
-an archived session restores it right after the send, so this is the usual
-order there. A restore that lands while a try already read the session as
+waits for OpenCode's `session.unarchived` and is tried again then; a prompt,
+command or skill the user sends to an archived session makes OpenChamber
+restore it right after the send, so this is the usual order there. A shell
+command does not restore it (OpenCode stopped unarchiving on input in 2.4.4),
+so its open waits until the user restores the session. A restore that lands while a try already read the session as
 archived triggers the next try at once; a session OpenCode no longer has
 (`SessionNotFoundError`) is not retried. One open is pending per session, the
 newest message's, and a retry never moves the turn counter: the message id is

@@ -20,13 +20,14 @@ import { Icon } from "@/components/icon/Icon";
 import { cn } from '@/lib/utils';
 import { TranscriptForms } from '../TranscriptForms';
 import { getRuntimeKey } from '@/lib/runtime-switch';
+import { isDesktopShell } from '@/lib/desktop';
 import { isMobileSurfaceRuntime } from '@/lib/runtimeSurface';
 import { useMessageSelectionClicks } from '../messageSelection/useMessageSelectionClicks';
 import { useI18n } from '@/lib/i18n';
 import { CHAT_SCROLL_STYLE } from './chatScrollStyle';
 import { shouldIgnoreChatNavigationTarget } from './chatKeyboardNavigation';
-import { usePromptRail } from './usePromptRail';
 import { useTimelineReveal } from './useTimelineReveal';
+import { RetainedDesktopTranscript } from './RetainedDesktopTranscript';
 import type { RetryOverlay } from '../timeline/types';
 
 type SessionMessageRecord = { info: Message; parts: Part[] };
@@ -62,8 +63,9 @@ type ChatViewportProps = {
     isProgrammaticFollowActive: boolean;
     showLoadOlderButton: boolean;
     onLoadOlder: () => void;
-    turnIds: string[];
-    activeTurnId: string | null;
+    promptTurnIds: string[];
+    promptPreviewsByTurnId: Map<string, Part[]>;
+    railActiveTurnId: string | null;
     onSelectTurn: (turnId: string) => void;
     showPromptNavigator: boolean;
     canLoadEarlierPrompts: boolean;
@@ -71,6 +73,7 @@ type ChatViewportProps = {
     onLoadEarlierPrompts: () => void;
 };
 
+const TAIL_RESERVE_HEIGHT: React.CSSProperties = { height: 'var(--chat-tail-reserve)' };
 const retainedTimelines = () => (isMobileSurfaceRuntime() ? 1 : 4);
 
 export const ChatViewport = React.memo(({
@@ -104,8 +107,9 @@ export const ChatViewport = React.memo(({
     isProgrammaticFollowActive,
     showLoadOlderButton,
     onLoadOlder,
-    turnIds,
-    activeTurnId,
+    promptTurnIds,
+    promptPreviewsByTurnId,
+    railActiveTurnId,
     onSelectTurn,
     showPromptNavigator,
     canLoadEarlierPrompts,
@@ -122,7 +126,8 @@ export const ChatViewport = React.memo(({
         registerList(list, currentSessionKey);
     }, [currentSessionKey, registerList]);
     const showingTranscript = placeholder === undefined;
-    const { promptPreviewsByTurnId, promptTurnIds, railActiveTurnId } = usePromptRail({ renderedMessages, turnIds, activeTurnId });
+    const desktop = isDesktopShell();
+    const transcriptVisible = showingTranscript && !(desktop && isDesktopExpandedInput);
     const focusScrollContainer = React.useCallback((event: React.MouseEvent<HTMLElement>) => {
         if (event.defaultPrevented || shouldIgnoreChatNavigationTarget(event.target)) {
             return;
@@ -158,17 +163,7 @@ export const ChatViewport = React.memo(({
             <SessionErrorNotice sessionId={currentSessionId} directory={directory} />
             {formsInChat && currentSessionId ? <TranscriptForms sessionId={currentSessionId} directory={directory} /> : null}
 
-            <div
-                ref={registerComposerInsetReader}
-                className="relative flex-shrink-0"
-                style={{
-                    height: floatingComposer
-                        ? `calc(${sessionIsWorking
-                            ? `max(var(--chat-composer-tail-inset, ${FLOATING_COMPOSER_DEFAULT_TAIL_INSET_PX}px), var(--chat-composer-inset, 0px) + ${FLOATING_COMPOSER_GAP_PX}px)`
-                            : `var(--chat-composer-tail-inset, ${FLOATING_COMPOSER_DEFAULT_TAIL_INSET_PX}px)`} + var(--chat-floating-panel-reserve, 0px))`
-                        : (isMobile ? '40px' : '10vh'),
-                }}
-            >
+            <div className="relative flex-shrink-0" data-tail-reserve="" style={TAIL_RESERVE_HEIGHT}>
                 {floatingComposer && currentSessionId ? (
                     <div className="oc-recap-hint pointer-events-none absolute inset-x-0 top-0 transition-opacity duration-300 ease-out">
                         <div className="chat-message-column">
@@ -178,14 +173,30 @@ export const ChatViewport = React.memo(({
                 ) : null}
             </div>
         </>
-    ), [currentSessionId, directory, floatingComposer, formsInChat, isMobile, sessionIsWorking]);
+    ), [currentSessionId, directory, floatingComposer, formsInChat, isMobile]);
 
     const endFadeStyle: React.CSSProperties & Record<'--chat-status-row-clearance', string> = {
         '--chat-status-row-clearance': `${statusRowClearance}px`,
     };
 
     const timelineRootRef = React.useRef<HTMLDivElement | null>(null);
-    useTimelineReveal({ timelineRootRef, scrollRef, revealGate, showingTranscript, endPinningReleased });
+    const attachTimelineRoot = React.useCallback((node: HTMLDivElement | null) => {
+        timelineRootRef.current = node;
+        const release = registerComposerInsetReader(node);
+        return () => {
+            timelineRootRef.current = null;
+            release?.();
+        };
+    }, []);
+    const timelineRootStyle = React.useMemo((): React.CSSProperties & Record<'--chat-tail-reserve', string> => ({
+        '--chat-tail-reserve': floatingComposer
+            ? `calc(${sessionIsWorking
+                ? `max(var(--chat-composer-tail-inset, ${FLOATING_COMPOSER_DEFAULT_TAIL_INSET_PX}px), var(--chat-composer-inset, 0px) + ${FLOATING_COMPOSER_GAP_PX}px)`
+                : `var(--chat-composer-tail-inset, ${FLOATING_COMPOSER_DEFAULT_TAIL_INSET_PX}px)`} + var(--chat-floating-panel-reserve, 0px))`
+            : (isMobile ? '40px' : '10vh'),
+        display: showingTranscript ? undefined : 'none',
+    }), [floatingComposer, isMobile, sessionIsWorking, showingTranscript]);
+    useTimelineReveal({ timelineRootRef, scrollRef, revealGate, showingTranscript: transcriptVisible, endPinningReleased });
 
     const scrollContainerProps = React.useMemo(() => ({
         className: 'absolute inset-0 overflow-y-auto overflow-x-hidden z-0 chat-scroll overlay-scrollbar-target',
@@ -207,8 +218,8 @@ export const ChatViewport = React.memo(({
                         ? 'absolute inset-0 opacity-0 pointer-events-none'
                         : 'flex-1',
                 )}
-                ref={timelineRootRef}
-                style={showingTranscript ? undefined : { display: 'none' }}
+                ref={attachTimelineRoot}
+                style={timelineRootStyle}
                 aria-hidden={isDesktopExpandedInput}
                 data-message-selecting={messageSelection.selecting ? '' : undefined}
                 onClickCapture={messageSelection.onClickCapture}
@@ -216,8 +227,9 @@ export const ChatViewport = React.memo(({
                 <div className="absolute inset-0">
                     <KeepAlive
                         key={getRuntimeKey()}
-                        cacheKey={showingTranscript ? currentSessionId : null}
+                        cacheKey={transcriptVisible ? currentSessionId : null}
                         capacity={retainedTimelines()}
+                        retention={desktop ? RetainedDesktopTranscript : undefined}
                         onBeforeHide={captureOutgoingPosition}
                     >
                         <ChatTranscriptContext.Provider value={tableExpansion}>
@@ -236,7 +248,6 @@ export const ChatViewport = React.memo(({
                                     endPinningReleased={endPinningReleased}
                                     directory={directory}
                                     registerList={registerSessionList}
-                                    composerOverlayHeight={0}
                                     onIsAtEndChange={onIsAtEndChange}
                                     onListMetricsChange={onListMetricsChange}
                                     onTimelineDataChange={onTimelineDataChange}
@@ -249,7 +260,6 @@ export const ChatViewport = React.memo(({
                     </KeepAlive>
                     <div aria-hidden="true" className="chat-scroll-fade chat-scroll-fade--top" />
                     <div
-                        ref={registerComposerInsetReader}
                         aria-hidden="true"
                         className="chat-scroll-fade chat-scroll-fade--end"
                         style={endFadeStyle}
@@ -306,8 +316,9 @@ export const ChatViewport = React.memo(({
         && prev.isProgrammaticFollowActive === next.isProgrammaticFollowActive
         && prev.showLoadOlderButton === next.showLoadOlderButton
         && prev.onLoadOlder === next.onLoadOlder
-        && prev.turnIds === next.turnIds
-        && prev.activeTurnId === next.activeTurnId
+        && prev.promptTurnIds === next.promptTurnIds
+        && prev.promptPreviewsByTurnId === next.promptPreviewsByTurnId
+        && prev.railActiveTurnId === next.railActiveTurnId
         && prev.onSelectTurn === next.onSelectTurn
         && prev.showPromptNavigator === next.showPromptNavigator
         && prev.canLoadEarlierPrompts === next.canLoadEarlierPrompts

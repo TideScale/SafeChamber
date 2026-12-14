@@ -5,6 +5,7 @@ import type { I18nKey, I18nParams } from '@/lib/i18n/store';
 import { acmeTrackerDescriptor, linearLikeTrackerDescriptor } from '@/lib/trackers/descriptor.fixture';
 import { acmeDescriptor, githubLikeDescriptor, gitlabLikeDescriptor } from '@/lib/source-control/providers/descriptor.fixture';
 import { buildSettingsSearchResults, SETTINGS_ANCHOR_PAGES } from './search';
+import type { SettingsRuntimeContext } from './metadata';
 import { useConfigStore } from '@/stores/useConfigStore';
 import { dict as ukDict } from '@/lib/i18n/messages/uk';
 
@@ -24,10 +25,50 @@ const runtimeCtx = {
   isLinux: false,
   routingAvailable: false,
   enterpriseMode: false,
-  jevBlockedByEnterprise: false,
+  jevBlockedByEnterprise: false, accountsAvailable: false,
 };
 
 describe('settings search', () => {
+  test('finds the Machines list only where the policy allows other machines, the desktop included', () => {
+    for (const context of [
+      runtimeCtx,
+      { ...runtimeCtx, isMobile: true },
+      { ...runtimeCtx, isDesktop: true, remoteMachines: true },
+      { ...runtimeCtx, remoteMachines: false },
+      { ...runtimeCtx, isDesktop: true, remoteMachines: false },
+      { ...runtimeCtx, isVSCode: true, remoteMachines: true },
+    ]) {
+      const hubAvailable = !context.isVSCode && (!('remoteMachines' in context) || context.remoteMachines);
+      const listAvailable = hubAvailable;
+      for (const [query, id, available] of [
+        ['machines', 'machines.list', listAvailable],
+        ['ssh', 'machines.list', listAvailable],
+        ['instance', 'machines.list', listAvailable],
+        ['add machine', 'machines.add', listAvailable],
+        ['agent slots', 'machines.local-slots', hubAvailable],
+      ] as const) {
+        const results = buildSettingsSearchResults({ query, runtimeCtx: context, t, getPageTitle: (page) => page });
+        expect(results.some((result) => result.id === id && result.page === 'remote-instances')).toBe(available);
+      }
+    }
+  });
+
+  test('finds no Machines entry while the policy is still unknown, so nothing a policy would allow flickers away and nothing claims a policy', () => {
+    const found = buildSettingsSearchResults({ query: 'machines', runtimeCtx: { ...runtimeCtx, policyKnown: false, remoteMachines: false }, t, getPageTitle: (page) => page })
+      .filter((result) => result.page === 'remote-instances').map((result) => result.id);
+    expect(found).toEqual([]);
+  });
+
+  test('finds phone pairing only while the policy leaves devices a way in, and the Machines page only while it has something to show', () => {
+    const found = (query: string, context: Partial<SettingsRuntimeContext>) => buildSettingsSearchResults({ query, runtimeCtx: { ...runtimeCtx, ...context }, t, getPageTitle: (page) => page })
+      .filter((result) => result.page === 'remote-instances').map((result) => result.id);
+    expect(found('pairing', { remoteMachines: false })).toContain('remote-instances.client-auth');
+    expect(found('pairing', { remoteMachines: false, devicesBlocked: true })).toEqual([]);
+    expect(found('machines', { remoteMachines: false, devicesBlocked: true })).toEqual([]);
+    expect(found('machines', { isDesktop: true, remoteMachines: false, devicesBlocked: true })).toEqual([]);
+    expect(found('pairing', { remoteMachines: true, devicesBlocked: true })).not.toContain('remote-instances.client-auth');
+  });
+
   test('finds the Chats defaults outside VS Code once the Chats root is known', async () => {
     const homeInfo = spyOn(opencodeClient, 'getFilesystemHomeInfo').mockResolvedValue({ home: '/home/me', chatsRoot: '/home/me/.config/openchamber/chats' });
     try {
@@ -41,6 +82,16 @@ describe('settings search', () => {
     } finally {
       homeInfo.mockRestore();
     }
+  });
+
+  test('finds the custom endpoint API format by its localized label wherever the editable endpoint shows', () => {
+    const label = ukDict['settings.classification.custom.format.label'];
+    const found = (ctx: typeof runtimeCtx) => buildSettingsSearchResults({ query: label, runtimeCtx: ctx, t: (key) => ukDict[key], getPageTitle: (page) => page })
+      .some((result) => result.id === 'providers.classification.format' && result.page === 'providers');
+    expect(found({ ...runtimeCtx, routingAvailable: true })).toBe(true);
+    expect(found(runtimeCtx)).toBe(false);
+    expect(found({ ...runtimeCtx, routingAvailable: true, enterpriseMode: true })).toBe(false);
+    expect(found({ ...runtimeCtx, routingAvailable: true, isVSCode: true })).toBe(false);
   });
 
   test('uses the subscribed voice settings snapshot when one is supplied', () => {
@@ -120,6 +171,20 @@ describe('settings search', () => {
       });
 
       expect(results.some((result) => result.id === 'chat.enter-to-send')).toBe(!isMobile);
+    }
+  });
+
+  test('finds the Overview shortcut only when the server enables Overview', () => {
+    for (const overviewFeatureAvailable of [false, true]) {
+      const results = buildSettingsSearchResults({
+        query: 'overview',
+        runtimeCtx: { ...runtimeCtx, overviewFeatureAvailable },
+        t,
+        getPageTitle: (page) => page,
+      });
+
+      expect(results.some((result) => result.id === 'shortcuts.action.open_overview'))
+        .toBe(overviewFeatureAvailable);
     }
   });
 

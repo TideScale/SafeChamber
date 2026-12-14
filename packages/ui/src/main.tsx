@@ -6,7 +6,7 @@ import './index.css'
 import App from './App.tsx'
 import { SessionAuthGate } from './components/auth/SessionAuthGate'
 import { ServerUnavailableScreen } from './components/connection/ServerUnavailableScreen'
-import { startServerAvailabilityWatch } from './lib/serverAvailability'
+import { startConnectionRecoveryWatch } from './components/connection/watchConnectionRecovery'
 import { ThemeSystemProvider } from './contexts/ThemeSystemContext'
 import { ThemeProvider } from './components/providers/ThemeProvider'
 import './lib/debug'
@@ -21,6 +21,7 @@ import type { RuntimeAPIs } from './lib/api/types'
 import { installRuntimeEndpointReset } from './apps/runtimeEndpointReset'
 import { forgetLayoutForSafeStart, isDesktopSafeStart } from './lib/desktopSafeStart'
 import { prefetchOpenCodeCompatibility } from './components/update/openCodeCompatibilityCheck'
+import { installPenDragRelay } from './lib/penDragRelay'
 
 declare global {
   interface Window {
@@ -35,6 +36,7 @@ const runtimeAPIs = (typeof window !== 'undefined' && window.__OPENCHAMBER_RUNTI
 initializeLocale();
 if (isDesktopSafeStart()) forgetLayoutForSafeStart();
 installRuntimeEndpointReset();
+installPenDragRelay();
 prefetchOpenCodeCompatibility();
 
 // Initialize settings asynchronously — the app renders with defaults first
@@ -68,7 +70,7 @@ if (!rootElement) {
 // text instead of empty message boxes until the chunk arrives.
 preloadMarkdownRenderer();
 
-startServerAvailabilityWatch();
+startConnectionRecoveryWatch();
 
 createRoot(rootElement).render(
   <StrictMode>

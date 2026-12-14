@@ -4,12 +4,16 @@ import { gatekeeperStandardLibraryRule } from "./rules/gatekeeper-standard-libra
 import { noAppImportsInOpencodeRule } from "./rules/no-app-imports-in-opencode.ts";
 import { noCommentsRule } from "./rules/no-comments.ts";
 import { noCrossRuntimeImportsRule } from "./rules/no-cross-runtime-imports.ts";
+import { noDirectSimpleGitRule } from "./rules/no-direct-simple-git.ts";
 import { noEffectsInComponentsRule } from "./rules/no-effects-in-components.ts";
+import { noFocusWithinRevealRule } from "./rules/no-focus-within-reveal.ts";
 import { noModuleMocksInTestsRule } from "./rules/no-module-mocks-in-tests.ts";
+import { noOpendirRule } from "./rules/no-opendir.ts";
 import { noPhysicalSidesRule } from "./rules/no-physical-sides.ts";
 import { noRawFetchRule } from "./rules/no-raw-fetch.ts";
 import { noRealWaitsInTestsRule } from "./rules/no-real-waits-in-tests.ts";
 import { noSessionListScanInSelectorsRule } from "./rules/no-session-list-scan-in-selectors.ts";
+import { noSpaceDirectoryChecksRule } from "./rules/no-space-directory-checks.ts";
 import { noSourceTextInTestsRule } from "./rules/no-source-text-in-tests.ts";
 import { noTimersRule } from "./rules/no-timers.ts";
 import { noValueofTypeEscapeRule } from "./rules/no-valueof-type-escape.ts";
@@ -30,12 +34,16 @@ const openchamberPlugin = eslintCompatPlugin({
     "no-app-imports-in-opencode": noAppImportsInOpencodeRule,
     "no-comments": noCommentsRule,
     "no-cross-runtime-imports": noCrossRuntimeImportsRule,
+    "no-direct-simple-git": noDirectSimpleGitRule,
     "no-effects-in-components": noEffectsInComponentsRule,
+    "no-focus-within-reveal": noFocusWithinRevealRule,
     "no-module-mocks-in-tests": noModuleMocksInTestsRule,
+    "no-opendir": noOpendirRule,
     "no-physical-sides": noPhysicalSidesRule,
     "no-raw-fetch": noRawFetchRule,
     "no-real-waits-in-tests": noRealWaitsInTestsRule,
     "no-session-list-scan-in-selectors": noSessionListScanInSelectorsRule,
+    "no-space-directory-checks": noSpaceDirectoryChecksRule,
     "no-source-text-in-tests": noSourceTextInTestsRule,
     "no-timers": noTimersRule,
     "no-valueof-type-escape": noValueofTypeEscapeRule,

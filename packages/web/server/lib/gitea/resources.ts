@@ -4,11 +4,12 @@ import { mapLimited } from '../shared/map-limited.js';
 import { changeRequestNetworkTarget } from '../source-control/repository-network.js';
 import { notApplied } from '../source-control/mutation-classification.js';
 import {
-  asDraftTitle, asReadyTitle, branchRepoId, liveChangeRequestSummary, liveIssueSummary, mapGiteaChangedFile, mapGiteaCI, mapGiteaComment, mapGiteaIssue, mapGiteaPull, mapGiteaRepo, mapGiteaReviewBody, mapGiteaReviewComment, mapGiteaUser, splitUnifiedDiff, SUBMITTED_REVIEW_STATES,
+  asDraftTitle, asReadyTitle, branchRepoId, liveChangeRequestSummary, liveIssueSummary, mapGiteaChangedFile, mapGiteaCI, mapGiteaComment, mapGiteaIssue, mapGiteaPull, mapGiteaRepo, mapGiteaReviewBody, mapGiteaReviewComment, mapGiteaUser, splitUnifiedDiff, SUBMITTED_REVIEW_STATES, type GiteaProject,
 } from './mappers.js';
 import { resolveGiteaReposFromDirectory } from './repo.js';
 import { giteaBranchFlags, giteaItemWrites } from './item-writes.js';
 import { createPeopleReader } from './people.js';
+import { createReferenceCandidates } from './reference-candidates.js';
 import { canDismissReviews, giteaReviewMethods, readReviewContext } from './review-summaries.js';
 import { readTimelineCommits, readTimelineReferences, withIssueReferences, withReferences } from './references.js';
 import type { JsonObject, JsonValue } from '../shared/json-values.js';
@@ -16,7 +17,6 @@ import type { ProviderMutationContext, ProviderReadContext } from '../source-con
 import type { reviewCommentPosition } from '../source-control/review-position.js';
 import type { SourceControlMutationTarget } from '@openchamber/sdk';
 import type { GiteaBody, GiteaQuery, createGiteaClient } from './client.js';
-import type { GiteaProject } from './mappers.js';
 
 export interface GiteaResourceOptions {
   origin: string;
@@ -89,14 +89,13 @@ const carriesLabels = (item: Input, wanted: string[] | null | undefined) => !wan
     return (array(labels) ? labels : []).some((label) => hasFields(label) && label.name === name);
   });
 
-const labelFilter = (labels: ListOptions['labels'], label: string) => {
-  if (!Array.isArray(labels) || labels.length === 0) return null;
-  if (labels.some((name) => !isString(name) || name.includes(','))) {
-    throw Object.assign(new Error(`A ${label} label name cannot contain a comma`), {
-      code: 'INVALID_SOURCE_CONTROL_READ_CONTEXT', status: 400,
-    });
+const labelFilter = (labels: ListOptions['labels']) => {
+  if (!Array.isArray(labels) || labels.length === 0) return { upstream: null, wanted: null };
+  if (labels.some((name) => !isString(name))) {
+    throw Object.assign(new Error('A label name must be a string'), { code: 'INVALID_SOURCE_CONTROL_READ_CONTEXT', status: 400 });
   }
-  return labels.join(',');
+  const sendable = labels.filter((name) => !name.includes(','));
+  return { upstream: sendable.length > 0 ? sendable.join(',') : null, wanted: labels };
 };
 const REVIEW_EVENTS = Object.freeze({ approve: 'APPROVED', 'request-changes': 'REQUEST_CHANGES', comment: 'COMMENT' });
 
@@ -137,7 +136,7 @@ export function createGiteaResourceService({
       if (!repos.some((known) => known.project.id === item.project.id)) repos.push(item);
     }
     const [first, ...rest] = repos;
-    if (!first) throw malformed(`No ${providerLabel} repository found for the repository remotes`);
+    if (!first) throw Object.assign(malformed(`No ${providerLabel} repository found for the repository remotes`), { code: 'GITEA_NO_REPOSITORY' });
     return [first, ...rest];
   };
 
@@ -358,7 +357,7 @@ export function createGiteaResourceService({
     return comments;
   };
 
-  return { ...giteaItemWrites({ client, targetRepo, repoPath, providerLabel, requireIssue, projectOfTarget, malformed, repoUsers, requirePull, requireExpected, readTargetPull }), ...createPeopleReader({ network, repoUsers, mapUser: mapGiteaUser, identity }),
+  return { ...giteaItemWrites({ client, targetRepo, repoPath, providerLabel, requireIssue, projectOfTarget, malformed, repoUsers, requirePull, requireExpected, readTargetPull }), ...createPeopleReader({ network, repoUsers, mapUser: mapGiteaUser, identity }), ...createReferenceCandidates({ client, network, readCurrentLogin, repoPath, malformed: () => malformed(`${providerLabel} returned an invalid pull request`) }),
     async changeRequestStatus(directory: string, branch: string, remote?: Remote) {
       const sources = await resolveDirectoryRepos(directory, remote);
       const targets = await withParents(sources, { requireComplete: true });
@@ -394,14 +393,13 @@ export function createGiteaResourceService({
     },
 
     async listChangeRequests(directory: string, options: ListOptions = {}) {
-      const labels = labelFilter(options.labels, providerLabel);
-      const wanted = labels === null ? null : options.labels;
+      const { upstream: labels, wanted } = labelFilter(options.labels);
       const page = options.page ?? 1;
       const { targets } = await network(directory, null, options.remote);
       const target = last(targets);
       const people = options.people ?? 'any';
       const state = options.state ?? 'open';
-      if (!labels && !options.query && people === 'any' && state !== 'merged') {
+      if (!wanted && !options.query && people === 'any' && state !== 'merged') {
         const result = await client.page(`${repoPath(target.project)}/pulls`, { state: LIST_STATES[state] ?? 'open', sort: 'recentupdate' }, { page, limit: LIST_PAGE });
         return { items: result.items.map((raw) => requirePull(raw, target.project)), page, hasMore: result.hasMore };
       }
@@ -492,8 +490,7 @@ export function createGiteaResourceService({
     },
 
     async listIssues(directory: string, options: ListOptions = {}) {
-      const labels = labelFilter(options.labels, providerLabel);
-      const wanted = labels === null ? null : options.labels;
+      const { upstream: labels, wanted } = labelFilter(options.labels);
       const page = options.page ?? 1;
       const { primary } = await network(directory, null, options.remote);
       const query: GiteaQuery = { type: 'issues', state: LIST_STATES[String(options.state)] ?? 'open', q: options.query };

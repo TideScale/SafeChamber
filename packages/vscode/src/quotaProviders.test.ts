@@ -56,6 +56,7 @@ const baseCredentialList = (): CredentialEntry[] => [
 configureOpenCodeCredentials({ list: async () => baseCredentialList() });
 
 import { activateQuotaGiftReset, fetchClinePassQuota, fetchHyperQuota, fetchKiloQuota, fetchKimiQuota, fetchOllamaCloudQuota, fetchQuotaForProvider, fetchXaiQuota, fetchZenmuxQuota, listConfiguredQuotaProviders } from './quotaProviders';
+import { fetchQuotaLimitResets } from './usageLimitResets';
 
 type MockResponseInit = { ok?: boolean; status?: number };
 
@@ -1390,6 +1391,37 @@ describe('Codex quota provider (VS Code parity)', () => {
     });
   }
 
+  test('reports banked limit resets dated by the first to end, and keeps the count when the list fails', async () => {
+    const usage = { rate_limit: { primary_window: { used_percent: 10, limit_window_seconds: 18000 } }, rate_limit_reset_credits: { available_count: 2 } };
+    const asked: string[] = [];
+    stubFetchReturning(async (url) => {
+      asked.push(url);
+      if (url.endsWith('/wham/usage')) return Response.json(usage);
+      return Response.json({ credits: [
+        { status: 'available', expires_at: '2999-07-17T00:00:00Z' },
+        { status: 'available', expires_at: '2999-06-01T00:00:00Z' },
+        { status: 'redeemed', expires_at: '2999-01-01T00:00:00Z' },
+      ] });
+    });
+
+    const plain = await fetchQuotaForProvider('codex');
+
+    assert.equal(plain.usage?.windows['5h']?.usedPercent, 10);
+    assert.deepEqual(asked, ['https://chatgpt.com/backend-api/wham/usage']);
+    asked.length = 0;
+
+    const dated = await fetchQuotaLimitResets('codex');
+
+    assert.deepEqual(dated.limitResets, [{ kind: 'general', count: 2, expiresAt: Date.parse('2999-06-01T00:00:00Z'), spendable: true }]);
+    assert.deepEqual(asked, ['https://chatgpt.com/backend-api/wham/usage', 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits']);
+
+    stubFetchReturning(async (url) => url.endsWith('/wham/usage') ? Response.json(usage) : Response.json({}, { status: 500 }));
+
+    const undated = await fetchQuotaLimitResets('codex');
+
+    assert.deepEqual(undated.limitResets, [{ kind: 'general', count: 2, expiresAt: null, spendable: true }]);
+  });
+
   test('tells an access-enforcement 401 apart from an expired session', async () => {
     globalThis.fetch = async () => Response.json(
       { error: { type: 'rejected_by_access_enforcement', code: 'no_matching_rule' } },
@@ -1402,6 +1434,55 @@ describe('Codex quota provider (VS Code parity)', () => {
     globalThis.fetch = async () => new Response('unauthorized', { status: 401 });
     const expired = await fetchQuotaForProvider('codex');
     assert.equal(expired.error, 'Session expired \u2014 please re-authenticate with OpenAI');
+  });
+
+  test('names the stored login it read, unless the response belongs to another workspace', async () => {
+    const login: CredentialEntry = {
+      ...oauth('openai'),
+      label: 'Work',
+      value: { type: 'oauth', methodID: 'chatgpt-browser', access: 'test-token', refresh: 'test-refresh', expires: 0, metadata: { accountID: 'acct_work' } },
+    };
+    configureOpenCodeCredentials({ list: async () => [login] });
+    try {
+      globalThis.fetch = async () => Response.json({ account_id: 'acct_work', rate_limit: { primary_window: { used_percent: 12, limit_window_seconds: 18000 } } });
+      const own = await fetchQuotaForProvider('codex');
+      assert.equal(own.accountLabel, 'Work');
+      assert.equal(own.accountSource, undefined);
+
+      globalThis.fetch = async () => Response.json({ account_id: 'acct_other', rate_limit: { primary_window: { used_percent: 34, limit_window_seconds: 18000 } } });
+      const other = await fetchQuotaForProvider('codex');
+      assert.equal(other.usage?.windows['5h'].usedPercent, 34);
+      assert.equal(other.accountLabel, undefined);
+    } finally {
+      configureOpenCodeCredentials({ list: async () => baseCredentialList() });
+    }
+  });
+
+  // Usage is read-only: renewing here would race OpenCode's own refresh for the rotating refresh token.
+  test('reports an expired stored login without trying to renew it', async () => {
+    const expiredLogin: CredentialEntry = {
+      id: 'cred_openai',
+      integrationID: 'openai',
+      label: 'default',
+      active: true,
+      value: { type: 'oauth', methodID: 'chatgpt', access: 'test-token', refresh: 'test-refresh', expires: Date.now() - 60_000 },
+    };
+    configureOpenCodeCredentials({ list: async () => [expiredLogin] });
+    const requested: string[] = [];
+    globalThis.fetch = async (url) => {
+      requested.push(String(url));
+      return new Response('unauthorized', { status: 401 });
+    };
+
+    try {
+      const result = await fetchQuotaForProvider('codex');
+
+      assert.equal(result.ok, false);
+      assert.equal(result.error, 'OpenAI access token expired. Send a Codex message to renew it, or sign in again.');
+      assert.deepEqual(requested, ['https://chatgpt.com/backend-api/wham/usage']);
+    } finally {
+      configureOpenCodeCredentials({ list: async () => baseCredentialList() });
+    }
   });
 
   describe('through the Codex CLI sign-in', () => {
@@ -1435,6 +1516,7 @@ describe('Codex quota provider (VS Code parity)', () => {
       assert.equal(result.ok, true);
       assert.equal(result.usage?.windows['5h'].usedPercent, 42);
       assert.equal(result.accountLabel, 'cli@example.com');
+      assert.equal(result.accountSource, 'codex-cli');
       assert.deepEqual(authorizations, ['Bearer test-token', 'Bearer cli-token']);
     });
 
@@ -1445,6 +1527,26 @@ describe('Codex quota provider (VS Code parity)', () => {
 
       assert.equal(result.ok, false);
       assert.equal(result.error, 'OpenAI shows usage for Sign in with ChatGPT only at chatgpt.com/settings/usage. The legacy Codex sign-ins show it here.');
+      assert.deepEqual(authorizations, ['Bearer test-token']);
+    });
+
+    test('reads limit resets with the CLI sign-in only after an access-enforcement refusal', async () => {
+      signInCli();
+      const viaCli = stubUsageEndpoint();
+
+      await fetchQuotaLimitResets('codex');
+      assert.deepEqual(viaCli, ['Bearer test-token', 'Bearer cli-token']);
+
+      const authorizations: string[] = [];
+      stubFetchReturning(async (_url, init) => {
+        const authorization = new Headers(init?.headers).get('authorization') ?? '';
+        authorizations.push(authorization);
+        return authorization === 'Bearer cli-token'
+          ? Response.json(CLI_USAGE)
+          : Response.json({ error: { type: 'invalid_token' } }, { status: 401 });
+      });
+
+      await assert.rejects(fetchQuotaLimitResets('codex'), /API error: 401/);
       assert.deepEqual(authorizations, ['Bearer test-token']);
     });
   });
@@ -1519,6 +1621,74 @@ describe('Codex quota provider (VS Code parity)', () => {
       assert.deepEqual(Object.keys(result.usage!.windows), [key]);
     });
   }
+
+  // An `openai` API key cannot be used for the Codex usage endpoint, but its
+  // entry in the store exists and used to hide the OAuth sign-in beside it.
+  describe('with an openai API key and a Codex OAuth sign-in in the same store', () => {
+    const oauthOn = (integrationID: string, access: string): CredentialEntry => ({
+      id: `cred_${integrationID}`,
+      integrationID,
+      label: 'default',
+      active: true,
+      value: { type: 'oauth', methodID: 'chatgpt', access, refresh: `${integrationID}-refresh`, expires: Date.now() + 3_600_000 },
+    });
+    const apiKeyOnly = () => configureOpenCodeCredentials({ list: async () => [key('openai')] });
+
+    afterEach(() => configureOpenCodeCredentials({ list: async () => baseCredentialList() }));
+
+    test('lists Codex as configured instead of hiding it behind the API key', async () => {
+      configureOpenCodeCredentials({ list: async () => [key('openai'), oauthOn('codex', 'codex-oauth-token')] });
+
+      const configured = await listConfiguredQuotaProviders();
+
+      assert.equal(configured.includes('codex'), true);
+    });
+
+    test('sends the OAuth token, not the API key, to the usage endpoint', async () => {
+      configureOpenCodeCredentials({ list: async () => [key('openai'), oauthOn('codex', 'codex-oauth-token')] });
+      const authorizations: string[] = [];
+      stubFetchReturning(async (_url, init) => {
+        authorizations.push(new Headers(init?.headers).get('authorization') ?? '');
+        return Response.json({ rate_limit: null });
+      });
+
+      const result = await fetchQuotaForProvider('codex');
+
+      assert.equal(result.ok, true);
+      assert.deepEqual(authorizations, ['Bearer codex-oauth-token']);
+    });
+
+    test('reads the chatgpt alias when codex is absent', async () => {
+      configureOpenCodeCredentials({ list: async () => [key('openai'), oauthOn('chatgpt', 'chatgpt-oauth-token')] });
+      const authorizations: string[] = [];
+      stubFetchReturning(async (_url, init) => {
+        authorizations.push(new Headers(init?.headers).get('authorization') ?? '');
+        return Response.json({ rate_limit: null });
+      });
+
+      const result = await fetchQuotaForProvider('codex');
+
+      assert.equal(result.ok, true);
+      assert.deepEqual(authorizations, ['Bearer chatgpt-oauth-token']);
+    });
+
+    test('still reports an API-key-only store as not configured, without a request', async () => {
+      apiKeyOnly();
+      let requests = 0;
+      stubFetchReturning(async () => {
+        requests += 1;
+        return Response.json({ rate_limit: null });
+      });
+
+      const configured = await listConfiguredQuotaProviders();
+      const result = await fetchQuotaForProvider('codex');
+
+      assert.equal(configured.includes('codex'), false);
+      assert.equal(result.configured, false);
+      assert.equal(result.error, 'Not configured');
+      assert.equal(requests, 0);
+    });
+  });
 });
 
 describe('GitHub Copilot quota provider (VS Code parity)', () => {
@@ -1797,6 +1967,39 @@ describe('Claude quota provider (VS Code parity)', () => {
     assert.equal(result.usage?.windows['7d']?.usedPercent, 34);
     assert.equal(result.usage?.models?.Sonnet?.windows['7d']?.usedPercent, 56);
     assert.equal(result.usage?.windows.extra_usage?.valueLabel, '$25.00 / $100.00');
+    assert.equal(result.accountLabel, 'default');
+  });
+
+  test('reads usage without the Claude Code identity, and asks for limit resets as Claude Code only on the reset list read', async () => {
+    const asked: Array<{ url: string; userAgent: string | null }> = [];
+    stubFetchReturning(async (url, init) => {
+      asked.push({ url, userAgent: new Headers(init?.headers).get('user-agent') });
+      return mockResponse({
+        limits: [{ kind: 'weekly_scoped', percent: 3, resets_at: '2999-01-01T00:00:00Z', scope: { model: { display_name: 'Fable' } } }],
+        cedar_ember: {
+          grants: [
+            { resets_left: 1, ends_at: '2999-02-01T00:00:00Z', clears: ['seven_day', 'seven_day_overage_included'], paused: false },
+            { resets_left: 2, ends_at: '2999-03-01T00:00:00Z', clears: ['seven_day_overage_included'], paused: false },
+            { resets_left: 0, ends_at: '2999-03-01T00:00:00Z', clears: ['seven_day_overage_included'], paused: false },
+          ],
+        },
+      });
+    });
+
+    const usage = await fetchQuotaForProvider('claude');
+
+    assert.equal(usage.ok, true);
+    assert.deepEqual(asked, [{ url: 'https://api.anthropic.com/api/oauth/usage', userAgent: null }]);
+    asked.length = 0;
+
+    const result = await fetchQuotaLimitResets('claude');
+
+    assert.equal(asked[0]?.url, 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1');
+    assert.match(asked[0]?.userAgent ?? '', /^claude-cli\/\d+\.\d+\.\d+ \(external, cli\)$/);
+    assert.deepEqual(result.limitResets, [
+      { kind: 'weekly', count: 1, expiresAt: Date.parse('2999-02-01T00:00:00Z') },
+      { kind: 'model', model: 'Fable', count: 2, expiresAt: Date.parse('2999-03-01T00:00:00Z') },
+    ]);
   });
 
   test('reports an expired token without asking Anthropic', async () => {
@@ -2697,6 +2900,50 @@ describe('DeepInfra quota provider (VS Code parity)', () => {
     assert.equal(result.ok, true);
     assert.equal(result.providerId, 'deepinfra');
     assert.equal(result.usage!.windows.credits_balance!.valueLabel, '$50.75');
+  });
+
+  test('takes the usage since the last invoice off the credit balance', async () => {
+    stubFetchReturning(() => Promise.resolve(mockResponse({ checklist: { stripe_balance: -50.75, recent: 29.44 } })));
+
+    const result = await fetchQuotaForProvider('deepinfra');
+
+    assert.equal(result.ok, true);
+    assert.equal(result.usage!.windows.credits_balance!.valueLabel, '$21.31');
+  });
+
+  test('counts a blank usage since the last invoice as 0', async () => {
+    stubFetchReturning(() => Promise.resolve(mockResponse({ checklist: { stripe_balance: -50.75, recent: '' } })));
+
+    const result = await fetchQuotaForProvider('deepinfra');
+
+    assert.equal(result.ok, true);
+    assert.equal(result.usage!.windows.credits_balance!.valueLabel, '$50.75');
+  });
+
+  test('shows money owed once the usage since the last invoice exceeds the credit', async () => {
+    stubFetchReturning(() => Promise.resolve(mockResponse({ checklist: { stripe_balance: -10, recent: 12.5 } })));
+
+    const result = await fetchQuotaForProvider('deepinfra');
+
+    assert.equal(result.ok, true);
+    assert.equal(result.usage!.windows.credits_balance!.valueLabel, '-$2.50');
+  });
+
+  test('treats an unreadable usage since the last invoice as missing data, not as 0', async () => {
+    stubFetchReturning(() => Promise.resolve(mockResponse({ checklist: { stripe_balance: -50.75, recent: 'n/a' } })));
+
+    const result = await fetchQuotaForProvider('deepinfra');
+
+    assert.equal(result.ok, false);
+    assert.equal(result.error, 'No quota data in response');
+  });
+
+  test('shows $0.00 without a minus when usage passes the credit by less than a cent', async () => {
+    stubFetchReturning(() => Promise.resolve(mockResponse({ checklist: { stripe_balance: -10, recent: 10.004 } })));
+
+    const result = await fetchQuotaForProvider('deepinfra');
+
+    assert.equal(result.usage!.windows.credits_balance!.valueLabel, '$0.00');
   });
 
   test('shows a positive stripe_balance as money owed', async () => {

@@ -31,8 +31,63 @@ Server-owned scheduled task runtime and routes for OpenChamber-only automation.
   newly due tasks, keeping recovery separate from new runs.
 - Named-model validation accepts either the catalog's display `id` or upstream
   `modelID` within the selected provider, matching session-route selection.
+- A task's `execution.check` runs before anything of the run exists: before the
+  chat folder, the worktree and the session for a new-session task, and before
+  the prompt is queued for an existing-session task. A skipped run leaves
+  `lastStatus: 'skipped'` with the reason in `lastError` and no session.
+
+## The check before a run
+
+`run-check.ts` runs `execution.check` with the shell and environment of the
+app's other user commands (`../fs/routes.ts`): `$SHELL -c` (`cmd.exe /c` on
+Windows), the login shell's `PATH` and the Environment settings of the folder,
+for at most 60 seconds and 64 KB of output. A new-session task runs it in the
+project folder (the Chats root for a chat task), an existing-session task in
+the target session's folder. The exit code decides:
+
+| Outcome | Run |
+|---|---|
+| Exit 0 with output | Goes ahead. The output, cut at 8,000 characters, is appended to the prompt after snippets are expanded, in a fence longer than any backtick run in it |
+| Exit 0 with no output, or exit 1 | Skipped: no session, `lastStatus: 'skipped'`, the reason (with the command's last lines for exit 1) in `lastError`. Run now answers 200 with `skipped` |
+| Any other exit, a timeout, a command that does not start | Failed: `lastStatus: 'error'` (`'failed'` for an existing-session task) with the reason |
+
+A manual run checks too, so Run now shows what the next scheduled run would
+do. The output goes after snippet expansion because a check's output is data:
+an issue title with `#name` in it must reach the model as written. A
+slash-command task uses the check only to decide: OpenCode substitutes command
+arguments before it runs the template's shell interpolation, so output placed
+there could run as a command, and text after `/review` in an existing session
+stops the queue from recognising the command at all.
+
+The check of a project-scope loop runs only while this machine's approval
+matches the file's current fingerprint (`isLoopCheckApproved`, read from disk
+at the run), Run now included: Run now ignores `enabled`, and a pulled file
+must not get a shell command run before anyone approved it. A non-string
+`check` (a YAML `true`, a number from the agent tool) is refused, so a
+malformed condition never turns into an unconditional run. On Windows the line
+goes to `%ComSpec% /d /s /c "<command>"` verbatim, the way Node launches a
+shell, so quoted paths reach `cmd.exe` unescaped. The Environment settings are
+read with `refresh`, like the exec route, so a project's Environment command
+runs on a cold server too.
 
 ## Decisions
+
+### Why exit 1 skips and every other failure is an error
+
+`grep`, `jq -e` and `test` say "nothing found" with exit 1, so a one-liner
+check reads naturally. Treating every non-zero exit as a skip would turn a
+misspelled command, a CLI missing from `PATH` or an expired login (exit 127, 2,
+4) into a task that quietly skips forever; those show up on the task as a
+failed run instead.
+
+### Why a shell command and not a Code Mode script
+
+A Code Mode script runs in OpenCode on behalf of a session, which lends it
+the agent and the tool permissions. A new-session task has no session before
+the check, and the point of the check is not to create one. A shell command
+needs nothing from OpenCode, reaches any CLI the user has (`gh`, `sentry-cli`,
+`curl`), and runs with the same trust as the task's own sessions with
+`permissionAutoAccept`.
 
 ### Why a refresh keeps a run that is about to start
 
@@ -41,6 +96,18 @@ less than five seconds away, and every read of the task list syncs the project
 and replaces its timers. A sync in that gap keeps the run that was armed and not
 claimed yet (`unstartedRunAt`); computing only the next future run moved a
 recurring task to its next time and dropped a one-time task for good.
+
+### Why a task timer wakes every minute
+
+A Node timer counts time on a clock that stops while the machine sleeps, so a
+single timer armed for 10:00 the evening before fires late by the whole night.
+A task timer waits at most a minute, then measures the rest against the wall
+clock again, so a task armed before a sleep runs at its time once the machine
+is awake. Listening for a resume event was the alternative; Node has none.
+Each armed task wakes once a minute until its time, then runs as before. A time
+that passed while the machine was asleep runs once at the first check after
+waking, as the late single timer also ran it, only later. Nothing runs for a
+time missed while the server was down.
 
 ### Why a one-time task waits for an unreachable folder
 
@@ -53,8 +120,52 @@ so it runs once across restarts, two servers and a folder that comes and goes. A
 manual run takes the waiting occurrence. Moving, pausing, deleting or making the
 task recurring drops it, and the field is never taken from a client's save, so an
 old copy cannot bring it back. A folder that drops after the claim but before a
-session exists also returns to waiting. Any other failure uses the task up, and
-recurring tasks run at their next time.
+session exists also returns to waiting. Any other failure uses a new-session
+task up (an existing-session task tries again, see below), and recurring tasks
+run at their next time.
+
+### Why a one-time task into a session stays on until its prompt is sent
+
+A one-time task with `targetSessionId` used to turn off after its first
+admission attempt, failed or not. A task due while OpenCode was still starting
+after a server restart then ended as failed and paused with nothing in the
+session, and the person found out only by opening Scheduled tasks. Now it turns
+off when the queue reports the prompt `sent`, `failed` or `cancelled`
+(`once-delivery.ts`, `settle`), which is when its one occurrence is over.
+
+Until the prompt is in the queue, a failed admission (the target does not
+answer, is archived or missing, the check errors, the queue is full) keeps the
+task on and tries again. `once-delivery.ts` counts each attempt in
+`state.sendRetry` (`due`, `attempts`) when it claims the occurrence. A failure
+releases the claim and sets `lastStatus: 'queued'`, the reason followed by
+"Trying again." in `lastError`, and the time of the next attempt in
+`nextRunAt`, which is what the task's card shows. Attempts come 5, 10, 20, 40
+and then 60 seconds apart; the tenth failure, about six minutes after the due
+time, records `failed` with the reason and turns the task off. A missing
+target is retried like any other failure: the wait is short, and one rule for
+every cause is simpler than deciding which refusals are final.
+
+The wait survives a restart and a project sync, which re-arm it from
+`nextRunAt`. Each attempt claims the occurrence again through the same
+conditional write, so two servers do not both queue it. The claim is a lease:
+while an attempt runs, `nextRunAt` holds a time two minutes ahead, longer than
+an admission can take with its 60-second check. A server that finds the claim
+still held at that time, because the attempt's server stopped mid-attempt,
+counts the attempt as failed and goes on; without the lease that task stayed
+on, claimed and never tried again. A sync during a running attempt arms the
+same lease time, so reading the task list does not start a second attempt.
+Run now takes the waiting occurrence. Pausing, deleting or retargeting the task ends the wait
+through `cancelWaitingPrompt`; a retargeted task also turns off, since its time
+has passed. A new time makes the stored wait stale and the next sync drops it.
+`sendRetry` is never taken from a client's save.
+
+Once the prompt is in the queue the scheduler does not admit it again, because
+a send that failed may still have reached the session and a second admission
+could send the prompt twice. The queue retries that one item up to its own
+limit (`../message-queue/DOCUMENTATION.md`, *Scheduled items*) and then reports
+`failed`. A prompt that Run now queued before the due time does not turn the
+task off: only a claimed occurrence (`lastScheduledFor` equal to the due time)
+does. A check that finds nothing to do still uses the task up at once.
 
 ### Why target discovery caches directory membership and not each session
 
@@ -250,16 +361,18 @@ on an already queued prompt records `skipped` and returns 409 with
 and retarget cancel waiting prompts, but cannot recall a send already in flight.
 Saving an already-paused task with the same target keeps a prompt admitted by
 Run now. Cancellation on disable applies only to an enabled-to-disabled change.
-Scheduled once tasks are disabled after an admission attempt, including a
-failed attempt. An admitted prompt stays queued. Run now can still admit a
-paused task.
+A scheduled once task stays enabled until the queue reports its prompt sent,
+failed or cancelled, and tries a failed admission again a limited number of
+times (*Why a one-time task into a session stays on until its prompt is
+sent*). Run now can still admit a paused task.
 
 An overlapping admission attempt records `skipped` before the active admission
 records `queued`. A later duplicate enqueue records `skipped` while the earlier
 prompt remains waiting. The card shows the last attempt's status in that case.
 
 Reuse status ends at queue send: `queued` becomes `sent`, `failed` or
-`cancelled`. The existing task state fields hold the result. There is no
+`cancelled`. While the queue retries a send it reports `queued` again with the
+reason, which the card shows. The existing task state fields hold the result. There is no
 per-run history or assistant-completion tracking. `execution.useDefaults`
 leaves the target model and agent unchanged. A pinned selection switches the
 requested model and agent before sending. Tasks without a target keep the
@@ -267,10 +380,10 @@ new-session execution path below.
 
 Reuse preserves the target's goal and permission auto-accept policy. Task
 creation options for these policies are hidden in Existing mode and ignored
-by the reuse runtime. Transient queue send failures use the ordinary retry
-policy. Only definitive before-send target or task 404 or 409 refusals are
-terminal, including removed or retargeted tasks and moved targets. Model or
-prompt send errors use the ordinary retry path.
+by the reuse runtime. Transient queue send failures use the queue's retry
+backoff up to its limit for scheduled items. Definitive before-send target or
+task 404 or 409 refusals are terminal at once, including removed or retargeted
+tasks and moved targets.
 
 ## Slash-command prompts
 
@@ -283,6 +396,26 @@ after the command token and at most one following line break are removed.
 
 Slicing preserves instructions and formatting in later paragraphs. Splitting
 and rejoining tokens would discard line breaks and collapse argument spacing.
+
+### How a parsed command is dispatched
+
+The runtime sends a parsed slash command through `session.command` directly.
+It does not read `/api/command` first: on a cold project that catalog is an
+intentionally non-blocking snapshot, so it can be empty while plugins are
+still loading, and an empty snapshot is not evidence that the command is
+missing. `session.command` waits for the project's plugins to finish
+activating on the server, then runs the command. The command route has awaited
+`Plugin.awaitActivation` since OpenCode 2.2.4, the oldest version this app
+supports; catalog reads are the routes that answer before plugins load.
+
+If the command is still missing after activation, the run keeps the old
+behavior: it writes a synthetic note to the session saying the command did not
+run, then sends the expanded task prompt (snippets and the check context
+included) as plain text. This path covers new-session tasks; tasks that reuse
+an existing session go through the message queue's own slash-command handling.
+The dispatch has no separate timeout. The run's existing watchdog bounds it,
+and aborting the HTTP request would not stop a plugin command that has already
+started executing.
 
 ## New-session selection
 
@@ -505,16 +638,6 @@ inherited fields and primitive property reads, without asserting a validated
 goal interface. Native errors use the control owner's unchecked field reader,
 which preserves inherited error properties and nullish fallback behavior.
 
-### Why command templates are narrowed at lookup
-
-The pinned client's command type omits `template`. Lookup reads an existing
-property, including an inherited property, and checks for a primitive string.
-A missing or non-string template retains the original prompt-objective fallback.
-The client still receives command arguments through its `name` and `text`
-fields. Goal introductions use `resume: false`, and goals persist through the
-OpenChamber metadata store. `createSessionGoal` already declares its raw
-input fields, including the budget and persistence callback, as unchecked.
-
 ### Why the runtime has local dependency declarations
 
 `dependencies.d.ts` declares only the Luxon methods used here because the
@@ -570,6 +693,7 @@ Field mapping (model: `packages/ui/src/lib/scheduledTasksApi.ts`):
 | `model` | split on the first `/` into `execution.providerID` / `execution.modelID` (required) |
 | `agent` | `execution.agent` (optional) |
 | `timezone` | `schedule.timezone` (optional, IANA; defaults to the server zone) |
+| `check` | `execution.check` (optional shell command, max 4,000 characters; see *The check before a run*). It is part of the approval fingerprint, so a pulled change to it needs a new local approval, and removing it from the file removes it from the task |
 | body | `execution.prompt` (required) |
 
 A stored `model` is checked against the model catalog when it is written. The
@@ -598,6 +722,13 @@ Runtime state (`lastRunAt`, `nextRunAt`, `lastStatus`, `lastError`, `lastSession
 it continues to live in the project config state store.
 
 ## Loop reconciliation rules
+
+Account sync imports personal loop markdown through `importFile`. The
+import checks the file revision under the same lock used by panel edits,
+then atomically replaces the file. The receiving machine puts a local hold
+on the file before publishing imported bytes; discovery leaves it disabled
+and checks cannot run until someone enables it here. The hold and
+repository loop approvals stay on the machine.
 
 `projectConfigRuntime.reconcileLoopTasks(projectID, loops)` runs inside the
 project write lock on every `syncProject` when the project path is known:

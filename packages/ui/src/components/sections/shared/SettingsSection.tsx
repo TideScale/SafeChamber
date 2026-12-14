@@ -3,12 +3,12 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Radio } from '@/components/ui/radio';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { dropdownTriggerVariants } from '@/components/ui/dropdown-trigger';
 import { useI18n } from '@/lib/i18n';
 import { isNewSetting } from '@/lib/settings/newSettings';
 import { isSettingsAnchorAvailable, type SettingsSearchAvailabilityContext } from '@/lib/settings/search';
 import { cn } from '@/lib/utils';
 import { SettingsInfoHint } from './SettingsInfoHint';
+import { settingsChipClassName } from './settingsChip.styles';
 
 const SETTINGS_TRIGGER_WIDTH_CLASS = 'w-fit max-w-[28ch]';
 
@@ -20,12 +20,6 @@ export const SETTINGS_NUMBER_INPUT_CLASS = 'typography-ui-label w-[calc(5.75rem+
 
 export const SETTINGS_ICON_BUTTON_CLASS =
   'h-8 w-8 px-0 text-muted-foreground hover:text-foreground';
-
-// oxlint-disable-next-line react/only-export-components
-export const SETTINGS_CUSTOM_TRIGGER_CLASS = cn(
-  dropdownTriggerVariants(),
-  SETTINGS_TRIGGER_WIDTH_CLASS,
-);
 
 export const SETTINGS_CONTROL_CLUSTER_CLASS = 'w-full max-w-[24rem]';
 
@@ -61,6 +55,11 @@ export const SettingsBadge: React.FC<{ children: React.ReactNode }> = ({ childre
 
 const SettingsAvailabilityContext = React.createContext<SettingsSearchAvailabilityContext | null>(null);
 export const SettingsAvailabilityProvider = SettingsAvailabilityContext.Provider;
+
+export const SettingsAnchorGate: React.FC<{ id: string; children: React.ReactNode }> = ({ id, children }) => {
+  const ctx = React.useContext(SettingsAvailabilityContext);
+  return ctx && isSettingsAnchorAvailable(id, ctx) ? children : null;
+};
 
 export const SettingsNewBadge: React.FC<{ items: readonly (string | undefined)[] }> = ({ items }) => {
   const { t } = useI18n();
@@ -109,7 +108,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
             {title != null ? (
-              <div className={cn('flex items-center gap-2', headerAction != null && 'min-h-7')}>
+              <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere *:max-w-full', headerAction != null && 'min-h-7')}>
                 {typeof title === 'string' || typeof title === 'number' ? (
                   <h2 className={SETTINGS_SECTION_TITLE_CLASS}>{title}</h2>
                 ) : (
@@ -281,7 +280,7 @@ export const SettingsFieldRow: React.FC<SettingsFieldRowProps> = ({
     >
       <div className="min-w-0 @xl:w-56 @xl:shrink-0">
         <div className="flex min-w-0 items-center gap-1.5">
-          <div className={cn('min-w-0 truncate', SETTINGS_FIELD_LABEL_CLASS)}>{label}</div>
+          <div className={cn('min-w-0 oc-truncate', SETTINGS_FIELD_LABEL_CLASS)}>{label}</div>
           <SettingsNewBadge items={[settingsItem]} />
           {labelAccessory}
           {info != null ? <SettingsInfoHint>{info}</SettingsInfoHint> : null}
@@ -372,6 +371,7 @@ export const SettingsCheckboxRow: React.FC<SettingsCheckboxRowProps> = ({
       aria-disabled={disabled || undefined}
       onClick={toggle}
       onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
         if (event.key === ' ' || event.key === 'Enter') {
           event.preventDefault();
           toggle();
@@ -502,6 +502,7 @@ interface SettingsChipGroupProps<T extends string> {
   onChange: (value: T) => void;
   className?: string;
   'aria-label'?: string;
+  children?: React.ReactNode;
 }
 
 const ChipTooltip: React.FC<{
@@ -560,6 +561,7 @@ export function SettingsChipGroup<T extends string>({
   onChange,
   className,
   'aria-label': ariaLabel,
+  children,
 }: SettingsChipGroupProps<T>) {
   return (
     <div
@@ -580,13 +582,7 @@ export function SettingsChipGroup<T extends string>({
             size="sm"
             disabled={option.disabled}
             aria-pressed={selected}
-            className={cn(
-              'rounded-md !font-normal',
-              selected
-                ? option.selectedClassName
-                  ?? 'oc-raised bg-[var(--surface-background)] text-foreground hover:bg-[var(--surface-background)] dark:bg-[var(--surface-elevated)] dark:hover:bg-[var(--surface-elevated)]'
-                : 'text-muted-foreground hover:bg-transparent hover:text-foreground',
-            )}
+            className={settingsChipClassName(selected, option.selectedClassName)}
             onClick={() => onChange(option.value)}
           >
             {option.label}
@@ -599,6 +595,7 @@ export function SettingsChipGroup<T extends string>({
           </ChipTooltip>
         );
       })}
+      {children}
     </div>
   );
 }

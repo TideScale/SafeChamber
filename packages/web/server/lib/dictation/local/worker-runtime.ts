@@ -49,17 +49,16 @@ function sendOk(requestId: string, result?: WorkerResult) {
   sendToParent(message);
 }
 
-function getEngine(modelsDir: string, modelId: string, language: string | undefined) {
+function getEngine(modelDir: string, modelId: string, language: string | undefined) {
   const spec = getLocalSttModelSpec(modelId);
-  const modelKey = `${modelsDir}:${modelId}`;
-  const key = `${modelKey}:${resolveModelLanguage(modelId, spec.type, language)}`;
+  const key = `${modelId}:${modelDir}:${resolveModelLanguage(modelId, spec.type, language)}`;
   const existing = engines.get(key);
   if (existing) {
     return existing;
   }
   const inUse = new Set(Array.from(sessions.values(), (session) => session.engine));
   for (const [otherKey, engine] of engines) {
-    if (otherKey.startsWith(`${modelKey}:`) && !inUse.has(engine)) {
+    if (otherKey.startsWith(`${modelId}:`) && !inUse.has(engine)) {
       engine.free();
       engines.delete(otherKey);
     }
@@ -67,7 +66,7 @@ function getEngine(modelsDir: string, modelId: string, language: string | undefi
   const created = new SherpaOfflineRecognizerEngine({
     modelId,
     type: spec.type,
-    modelDir: getLocalSttModelDir(modelsDir, modelId),
+    modelDir,
     files: spec.files,
     language,
     numThreads: ENGINE_THREADS,
@@ -117,7 +116,7 @@ function parseRequest<Message>(message: Message): WorkerRequest {
 function ttsConfigOf(modelsDir: string, modelId: string): SherpaTtsConfig<string> {
   const spec = getLocalSttModelSpec(modelId);
   const modelDir = getLocalSttModelDir(modelsDir, modelId);
-  const { model, tokens, espeakData, voices } = spec.files;
+  const { model, tokens, voices } = spec.files;
   if (model === undefined || tokens === undefined) {
     throw new Error(`Local TTS model ${modelId} names no model or tokens file`);
   }
@@ -125,10 +124,10 @@ function ttsConfigOf(modelsDir: string, modelId: string): SherpaTtsConfig<string
     return { type: 'vits', modelDir, files: { ...spec.files, model, tokens }, numThreads: ENGINE_THREADS };
   }
   if (spec.type === 'kokoro') {
-    if (espeakData === undefined || voices === undefined) {
-      throw new Error(`Local TTS model ${modelId} names no espeak data or voices file`);
+    if (voices === undefined) {
+      throw new Error(`Local TTS model ${modelId} names no voices file`);
     }
-    return { type: 'kokoro', modelDir, files: { ...spec.files, model, tokens, espeakData, voices }, lexicon: spec.lexicon, numThreads: ENGINE_THREADS };
+    return { type: 'kokoro', modelDir, files: { ...spec.files, model, tokens, voices }, lexicon: spec.lexicon, numThreads: ENGINE_THREADS };
   }
   throw new Error(`Unsupported local TTS model type: ${spec.type}`);
 }
@@ -161,7 +160,7 @@ async function handleRequest<Raw>(raw: Raw) {
     }
     case 'session.create': {
       cleanupSession(message.sessionId);
-      const engine = getEngine(message.modelsDir, message.modelId, message.language);
+      const engine = getEngine(message.modelDir, message.modelId, message.language);
       const session = new SherpaSegmentTranscriptionSession({ engine });
       session.on('committed', (payload: CommittedPayload) => {
         sendToParent({ type: 'session.committed', sessionId: message.sessionId, payload });

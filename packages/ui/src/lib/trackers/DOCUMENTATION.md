@@ -75,12 +75,23 @@ on the source-control side (`lib/source-control/`).
   extension is back. VS Code mounts no sync and serves no trackers.
 - An extension's tracker is a tracker like any other to every surface: nothing
   reads `isExtensionTrackerId` to change behavior except the Integrations page,
-  which draws the card under Extension accounts (`components/sections/`), and
-  the card itself, which asks the server for the connect form.
-- Persisted identity strings do not change: tracked-items key
-  `${provider}|${IDENTIFIER}`, Tracker tab key `${provider}:${IDENTIFIER}`,
-  linked id `${provider}:${identifier}`, composer and picker key
-  `${provider}:${IDENTIFIER}`, Linear branches `issue-${IDENTIFIER}-<slug>`.
+  which draws the card under Extension accounts (`components/sections/`), the
+  card itself, which asks the server for the connect form, and the two places
+  that keep an extension item on its site because only extension trackers have
+  several: the board status control leaves an extension item without a site
+  read-only (built-in items carry none and stay editable), and a linked item
+  saved before sites were kept reads from its link's origin (`linkedWorkItem`).
+  A pinned board item whose detail fails is searched by its link, not its bare
+  key, so the server reads it on its own site and a disconnected site shows its
+  own error instead of another site's item with the same key.
+- Persisted identity strings do not change for an item without a site:
+  tracked-items key `${provider}|${IDENTIFIER}`, Tracker tab key
+  `${provider}:${IDENTIFIER}`, linked id `${provider}:${identifier}`, composer
+  and picker key `${provider}:${IDENTIFIER}`, Linear branches
+  `issue-${IDENTIFIER}-<slug>`. An extension item carries the site the server
+  read it from (never a pasted link's alias origin), and its keys add it: the
+  linked id is the session linker's `${provider}:${IDENTIFIER}@${instance}`
+  with `instance` stored beside it, so the same key on two sites is two links.
   Data written before trackers (`kind: 'linear'` links, `linear-issue` context
   parts and display types, the board's `linear` tab and `linearTeamId`, tracked
   records without `kind`, live states `{ name, type }` without `category`)
@@ -96,11 +107,21 @@ on the source-control side (`lib/source-control/`).
   the rest open), the status menu's order (triage, backlog, todo, in progress,
   done, canceled, unknown last), and settled (done or canceled: not followed).
 - Capabilities gate what a surface offers: `stateUpdate` the status menu,
-  `children` parent and children, `labels`, `priority`, `filters` the list
-  filters, `projectMapping` the container picker and start-in project,
+  `children` parent and children, `labels`, `priority`, `fields` the provider's
+  own label/value rows on the item, `filters` the list filters (`filters.saved`
+  also the saved-filter group), `projectMapping` the container picker and
+  start-in project,
   `multipleAccounts` the account switch, `sessionComments` the session status
-  post. A session started before the tracker list is held waits for it
-  (bounded, dropped on a runtime switch) before that gate is read.
+  `multipleAccounts` the account switch, `sessionComments` the session status
+  post, `comments` the reply box on an item (`commentCreate` posts it, then
+  the owner re-reads the item). A container's optional `kind` (`project` when
+  absent, `board`, `sprint`) and `parent` nest the picker's rows
+  (`containerTree.ts`), while project mapping and
+  `resolveTrackerMappedProjectPath` keep project containers only: an item
+  whose container is a board or sprint starts in the default path, even when
+  it shares a mapped project's key. A session started before the tracker list
+  is held waits for it (bounded, dropped on a runtime switch) before that gate
+  is read.
 - Where a tracker is offered depends on sign-in (`sources.ts`):
   `useTrackerSources()` is the served trackers with a connected account, and
   it alone feeds the board's tabs, the composer's attach rows and New
@@ -123,14 +144,21 @@ on the source-control side (`lib/source-control/`).
   is, and browser sign-in only where `authMethods` has `oauth`.
 - Item `id` is the provider's stable id for get and update calls; `identifier`
   is the case-insensitive human key used for other identities. Related items
-  omit labels because the provider is not asked for them. Progress counts only
-  the first few children; `more` marks additional children. The children list
+  omit labels because the provider is not asked for them, and fields because
+  they are drawn on the item alone. Progress counts only the first few
+  children; `more` marks additional children. The children list
   preserves provider order and contains only the first page, with
   `childrenMore` marking additional pages.
 - Extension connect information belongs to the Settings card. Its `instance`
   is null until a user-selected server is connected, and token and OAuth-client
   inputs supply an instance only before the tracker has a server. Token inputs
   carry a username for Basic auth. Built-in trackers omit connect information.
+  A tracker with several saved sites still shows that one-site form: the
+  server closes over the active account's site, or the one saved client, or
+  the typed origin. `providers()` names each site's accounts separately, and a
+  URL match carries its `instance` so a link opens on the server it belongs to.
+  A session comment keeps the instance its session started on, even after the
+  active account switches sites.
 - Every API call names its tracker, and unsupported capability actions reject.
   `providers()` rejects on failure so an unavailable server cannot erase the
   registry as an authoritative empty list. Session comments remain off until
@@ -200,3 +228,16 @@ generic `{provider}` keys.
 The packaged desktop UI uses `openchamber-ui://`, which a browser opening a
 tracker comment cannot load. Session posts supply the local server's HTTP
 origin, and the server posts only when that origin is reachable publicly.
+
+### Why a container's parent is a bounded ref and not a recursive container
+
+A container says where it sits with `parent: { id, key, name }`: one level, with
+no parent of its own and no project path. A recursive container would let a
+provider describe a tree deeper than the board ever nests, and would make the
+mapping and start-in filters depend on walking it. The flat ref is enough for
+the scope menu, and `containerTree.ts` still handles the missing parents,
+cycles and duplicates a provider may send.
+
+### Why Add account asks for the site again
+
+A tracker with `multipleAccounts` may keep its accounts on different servers: two Jira sites, each with its own token. The form therefore offers the site field every time it adds an account, prefilled with the active account's server, and sends the typed origin with the token or the browser sign-in. The account list shows the site when the accounts differ, and the board picker does the same, because the same person and the same workspace name can appear on both sites. A tracker without `multipleAccounts` still shows one site and the server refuses another.

@@ -11,10 +11,10 @@ Met de spraakmodus dicteert u berichten en laat u antwoorden voorlezen. Schakel 
 
 Kies hoe tekst wordt uitgesproken:
 
-- **browser** gebruikt de stemmen die beschikbaar zijn in uw browser. Installeer op Linux-desktop `speech-dispatcher`, de clientbibliotheek `libspeechd` en een spraakengine zoals `espeak-ng`. Schakel de speech-dispatcher-service in als uw distributie die niet automatisch start en herstart OpenChamber.
+- **Browser** gebruikt de stemmen die beschikbaar zijn in uw browser. Installeer op Linux-desktop `speech-dispatcher`, de clientbibliotheek `libspeechd` en een spraakengine zoals `espeak-ng`. Schakel de speech-dispatcher-service in als uw distributie die niet automatisch start en herstart OpenChamber.
 - **OpenAI:** stemmen van OpenAI; plak uw API-sleutel en kies een stem
-- **OpenAI-compatibel:** een dienst die het OpenAI-formaat ondersteunt; geef de URL en eventueel een API-sleutel op. Als de dienst zijn stemmen vermeldt, is **Stem** een keuzelijst die eindigt met **Aangepast…** voor elke andere stemnaam; anders typt u de naam
-- **macOS say:** de ingebouwde opdracht `say`, op Macs waarop die beschikbaar is
+- **Aangepast:** een dienst die het OpenAI-formaat ondersteunt; geef de URL en eventueel een API-sleutel op. Als de dienst zijn stemmen vermeldt, is **Stem** een keuzelijst die eindigt met **Aangepast…** voor elke andere stemnaam; anders typt u de naam
+- **Say:** de ingebouwde opdracht `say`, op Macs waarop die beschikbaar is
 
 Na het inschakelen verschijnt bij berichten een afspeelknop om ze te laten voorlezen.
 
@@ -27,7 +27,8 @@ Kies hoe spraak naar tekst wordt omgezet:
 
 Lokale modellen:
 
-- **Parakeet v3** is de standaard. Het kent 25 Europese talen, waaronder Engels en Oekraïens, en is het snelst. Als u al met Parakeet v2 dicteerde voordat v3 de standaard werd, blijft u op v2 tot u een ander model kiest.
+- **Parakeet Ultra** is de standaard zolang u geen model hebt gekozen. Het is Moondreams versie van Parakeet v3, met dezelfde 25 Europese talen en dezelfde snelheid, en minder fouten. Als Parakeet v2 is geïnstalleerd, blijft u op v2 tot u een ander model kiest. Anders, als Parakeet v3 is geïnstalleerd, dicteert u met v3 verder terwijl Ultra wordt gedownload, en daarna gaat u over op Ultra.
+- **Parakeet v3** kent dezelfde 25 talen. Kies het om op v3 te blijven.
 - **Parakeet v2** kent alleen Engels.
 - **Whisper large-v3 turbo** kent 99 talen. Het is ongeveer negen keer trager dan Parakeet, dus lange dictaten verschijnen pas na een paar seconden.
 - **Qwen3-ASR 0.6B** kent 30 talen, waaronder Chinees, Japans, Koreaans en Arabisch. Oekraïens zit er niet bij.

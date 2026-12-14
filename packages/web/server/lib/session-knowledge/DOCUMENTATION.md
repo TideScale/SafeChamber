@@ -21,6 +21,11 @@ creates the session. `setPin` writes a merge patch of that one list, so the
 session's other metadata is left alone, and the next send writes the changed pin
 set into the instruction entries.
 
+An explicit pin from a hub project sends a copy of that one note or plan to the
+machine session. The copy belongs to session metadata, not the machine project:
+it remains available when the hub is offline. Unpinning removes it; pinning again
+captures the latest saved text.
+
 Directories beneath the managed `~/.config/openchamber/chats` root resolve to that root before project context and project memory are read. Every ordinary chat therefore shares one Chats knowledge owner instead of creating an unreachable context store for each dated session directory.
 
 ## Why the JSON parser sits on each route
@@ -114,11 +119,15 @@ wrote one closing line had its whole answer folded into Activity.
 A source that will not load never blanks the rest: an unreadable memory store
 still writes the pinned notes. A memory scope that failed to load is left out
 rather than indexed as empty, which would teach the agent to store again what it
-already has. A pinned plan whose markdown cannot be read stays in the block
-marked `(plan content unavailable)` rather than disappearing, so one broken
-attachment does not shrink the context silently. The summary route answers with
-empty counts when its read fails, so the panel shows nothing rather than an
-error.
+already has. When the session's pins or the project's notes and plans cannot be
+read, the pinned entry is left out, so the session keeps the one it holds: an
+empty block would remove the user's pinned context over a read that failed. A
+session with nothing pinned clears the entry without reading the project, so an
+unpin still takes effect while the project cannot be read. A pinned plan whose
+markdown cannot be read stays in the block marked `(plan content unavailable)`
+rather than disappearing, so one broken attachment does not shrink the context
+silently. The summary route answers with empty counts when its read fails, so
+the panel shows nothing rather than an error.
 
 Each of the pinned and memory entries is cut at 8,000 characters, and says so.
 The memory index is fitted to that budget before it is cut: whole titles, newest
@@ -156,6 +165,52 @@ removed. A check that could not answer (OpenCode unreachable, activation past
 the wait, a timeout, or a missing RPC while the plugin is still listed, which
 is a config reload between its teardown and its new setup) leaves those
 entries as the session holds them; the other entries are written as usual.
+
+Having the plugin is the first half. The second is the agent that answers:
+OpenCode does not offer an agent a tool its rules deny for every resource, so
+each line of guidance is written only when that agent may use the tool it is
+about (`readAgentRules`, judged by `isActionDenied` in
+`../opencode/permission-rules.ts`, which follows OpenCode's own check). The
+rules are the agent's, then the session's, and the last match wins. An agent
+that denies `openchamber_render` hears nothing of pages, UI blocks or the Run
+button; one that denies `openchamber` gets no linking, naming, dispatch, lead
+or checkout text; `openchamber_memory` takes the memory entry with it. Before
+this, an agent with a tool denied was still told to call it (#8440).
+
+The agent is the one the session runs on, and OpenCode's default (the first it
+lists) for a session without one. The entries follow the session's agent at the
+moment it changes. The queue, scheduled tasks, dispatched sessions and reviews
+switch the agent before they sync. The app syncs first and switches after, and a
+form answer switches without a send, so the server syncs on the switch itself:
+`POST /api/session/:id/agent` passes through this module on its way to
+OpenCode and syncs for the agent in its body first. Model routing switches a
+session to a category's agent after the app's sync, and syncs again then
+(`afterAgentSwitch` in `../routing/`). Rules that cannot be read (OpenCode
+unreachable, the location's plugins not active yet, an agent OpenCode does not
+list) count as a check that could not answer: the tool entries stay as the
+session holds them.
+
+Two agents with the same tools get the same text, so a switch between them
+writes nothing new and OpenCode announces nothing. A switch to an agent with
+other tools changes `openchamber.guidance`, and OpenCode announces the new
+value once, at that agent's first step.
+
+### Why sync on the agent switch and not have the sender name its agent
+
+The app could pass the picked agent with its pre-send sync. Every sender that
+switches an agent would then have to remember to, and two already did not fit:
+a form answer has no sync, and routing picks the agent on the server after the
+app's. The switch request is the one place every such path goes through, and
+it costs a sync only when the agent really changes.
+
+### Why the answering agent's rules and not the tool description
+
+Moving each rule into its tool's description would keep it away from an agent
+without the tool for free, since a denied tool's description is never sent. It
+was tried first and went unread: a description is read only by an agent that
+already means to call the tool (*When to draw a page*, *When to link*). So the
+text stays in the session's instructions and the session is told only about the
+tools its agent has.
 
 ### Why ask the location and not read the plugin list or the config
 
@@ -294,6 +349,20 @@ without a model named every agent runs on the session's own model, often the
 most expensive one, and dozens of those cost many times a cheap model. A lead gets none of `DISPATCH_GUIDANCE`, `WAKE_REPLY_GUIDANCE` and
 `WORKFLOW_GUIDANCE`: its own rules cover the same ground the other way round
 (`../session-lead/DOCUMENTATION.md`).
+
+## Other machines
+
+How to send work to another machine (`machines.list`, `target: { kind: 'node' }`
+and `{ kind: 'auto' }`, setting up a missing project) is guidance, not tool
+description: `MACHINES_GUIDANCE` for a session with the control tool,
+`WORKFLOW_MACHINES_GUIDANCE` for one with the workflow tool. Both appear only
+while at least one machine lets this computer's agents use it
+(`isMachineWorkAvailable`, the hub's `hasMachinesForAgents`); an unreadable
+answer counts as none. The tool descriptions are static plugin text and say
+nothing about other machines, so an agent on a computer whose machines all have
+agents off (`../nodes/DOCUMENTATION.md`) is never told they exist. A switch
+flipped in Settings reaches the agent with the next sync, which runs before
+every message goes out; nothing pushes it into an idle session.
 
 ## When to run a project action
 

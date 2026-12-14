@@ -3,6 +3,7 @@
     <string name="tile_new_session">Nueva sesión</string>
     <string name="tile_new_session_description">Iniciar una nueva sesión de OpenChamber</string>
     <string name="shortcut_new_session">Nueva sesión</string>
+    <string name="shortcut_waiting">Esperándome</string>
     <string name="shortcut_dictate">Dictado</string>
     <string name="sealed_push_channel_name">Actualizaciones del agente</string>
     <string name="widget_usage_label">Uso</string>
@@ -12,4 +13,8 @@
     <string name="widget_open_to_sync">Abre OpenChamber para sincronizar</string>
     <string name="widget_refresh">Actualizar</string>
     <string name="widget_new_session">Nueva sesión</string>
+    <string name="enrolment_push_title">¿Añadir este dispositivo nuevo?</string>
+    <string name="enrolment_push_body">¿Añadir %1$s a tu cuenta?</string>
+    <string name="page_push_title">Nueva página</string>
+    <string name="page_push_body">%1$s te ha enviado una página</string>
 </resources>

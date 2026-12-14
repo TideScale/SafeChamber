@@ -55,6 +55,38 @@ const selectProject = (path: string) => {
 const { useCommandsStore, invalidateCommandsLoadCache, resolveCommandDirectory, selectCommandsForComposer, selectCommandsForDirectory, isCommandOfferedInComposer } = await import('./useCommandsStore');
 
 describe('useCommandsStore', () => {
+  test('forgetting an unpaired machine does not move its command draft to this computer', async () => {
+    const { selectSettingsTarget, settingsTarget } = await import('../lib/settings/machine-target');
+    const { useNodesStore } = await import('../lib/locations/nodes-store');
+    const previous = useNodesStore.getState();
+    const machine = 'abcd12345678';
+    try {
+      previous.resetForRuntimeSwitch();
+      selectSettingsTarget('opencode', machine, null);
+      useCommandsStore.getState().setCommandDraft({ name: 'remote-command', scope: 'user' });
+      expect(settingsTarget('opencode')).toMatchObject({ pending: true, available: false, machine });
+      useNodesStore.getState().applyMarks([]);
+      expect(settingsTarget('opencode')).toMatchObject({ machine: null, available: true });
+      expect(useCommandsStore.getState().commandDraft).toBeNull();
+    } finally {
+      selectSettingsTarget('opencode', null, null);
+      useNodesStore.setState(previous);
+    }
+  });
+
+  test('a completed delete keeps the same-name selection on another settings target', async () => {
+    const { selectSettingsTarget } = await import('../lib/settings/machine-target');
+    const response = deferred<Response>();
+    runtimeFetchImpl = () => response.promise;
+    selectSettingsTarget('opencode', null, '/workspace/project');
+    const deleting = useCommandsStore.getState().deleteCommand('same', '/workspace/project');
+    selectSettingsTarget('opencode', null, '/workspace/other');
+    useCommandsStore.setState({ selectedCommandName: 'same' });
+    response.resolve(Response.json({ requiresManualRestart: true }));
+    expect(await deleting).toBe(true);
+    expect(useCommandsStore.getState().selectedCommandName).toBe('same');
+    selectSettingsTarget('opencode', null, null);
+  });
   beforeEach(() => {
     selectProject('/workspace/project');
     invalidateCommandsLoadCache(activeProjectPath);
@@ -401,5 +433,10 @@ describe('isCommandOfferedInComposer', () => {
     // A failed metadata read leaves the command unclassified: keep it.
     expect(isCommandOfferedInComposer({ name: 'goal' })).toBe(true);
     expect(isCommandOfferedInComposer({ name: 'review' })).toBe(true);
+  });
+
+  test('offers OpenCode\'s own /goal when Goal Mode is off', () => {
+    expect(isCommandOfferedInComposer({ name: 'goal', fromOpenCode: true }, true)).toBe(false);
+    expect(isCommandOfferedInComposer({ name: 'goal', fromOpenCode: true }, false)).toBe(true);
   });
 });

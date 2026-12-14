@@ -7,7 +7,6 @@ import { isVSCodeRuntime } from '@/lib/desktop';
 import { useDeviceInfo } from '@/lib/device';
 import { useI18n } from '@/lib/i18n';
 import type { ToolPart } from '@/lib/opencode/model';
-import { useUIStore } from '@/stores/useUIStore';
 import { loadMessageImageBlob } from '../../markdown/markdownImageAssets';
 import { MarkdownContent } from '../../MarkdownRenderer';
 import type { ToolPopupContent } from '../types';
@@ -24,17 +23,12 @@ export function GeneratedImages({ part, paths, onShowPopup }: {
 }) {
     const directory = useEffectiveDirectory() ?? '';
     const { isMobile } = useDeviceInfo();
-    const setImagePreviewOpen = useUIStore((state) => state.setImagePreviewOpen);
     const [popup, setPopup] = React.useState<ToolPopupContent>({ open: false, title: '', content: '' });
     const ownPopup = !onShowPopup;
-    const showPopup = React.useCallback((content: ToolPopupContent) => {
-        setPopup(content);
-        setImagePreviewOpen(true);
-    }, [setImagePreviewOpen]);
+    const showPopup = setPopup;
     const handlePopupChange = React.useCallback((open: boolean) => {
         setPopup((previous) => ({ ...previous, open }));
-        setImagePreviewOpen(open);
-    }, [setImagePreviewOpen]);
+    }, []);
     return (
         <div className="my-2" data-generated-images="">
             {paths.map((path) => (
@@ -75,7 +69,7 @@ function GeneratedImage({ part, path, directory, onShowPopup }: {
     return (
         <div className="group/generated-image">
             {isVSCodeRuntime() ? null : (
-                <div className="flex h-6 items-center justify-end opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/generated-image:opacity-100 pointer-coarse:opacity-100">
+                <div className="flex h-6 items-center justify-end opacity-0 transition-opacity duration-150 has-[:focus-visible]:opacity-100 group-hover/generated-image:opacity-100 pointer-coarse:opacity-100">
                     <ToolbarTooltipButton label={t('chat.image.download')} icon="download" onClick={() => { void handleDownload(); }} />
                 </div>
             )}

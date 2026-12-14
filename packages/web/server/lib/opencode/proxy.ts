@@ -1,7 +1,10 @@
+import { createUpstreamReadSignal } from './upstream-read-signal.js';
+export { createUpstreamReadSignal, type UpstreamReadOptions } from './upstream-read-signal.js';
 import http from 'node:http';
 import https from 'node:https';
 
 import express from 'express';
+import { applySettingsSdkScope } from './settings-sdk-scope.js';
 import { createProxyMiddleware } from 'http-proxy-middleware';
 import { canonicalizeMoveBodyDirectory, createDirectoryQueryCanonicalizer, readCanonicalCreateBody, type SessionDirectoryCanonicalizer } from './directory-canonicalization.js';
 
@@ -12,12 +15,13 @@ import {
   shouldForwardProxyResponseHeader,
 } from '../../proxy-headers.js';
 import { DEFAULT_UPSTREAM_STALL_TIMEOUT_MS } from '../event-stream/upstream-reader.js';
-import { recordStartupPerformance } from '../diagnostics/startup-performance.js';
 import { getWorktreeBootstrapStatus, waitForWorktreeRemoval } from '../git/service.js';
 import { PART_SHELLS_HEADER, parsePartShellsHeader, shellMessagePage } from './message-shells.js';
-import { markHeldPrompt, markRefusedPrompt } from './prompt-delivery.js';
+import { markRefusedPrompt } from './prompt-delivery.js';
+import { createReadinessHold } from './readiness-hold.js';
 import { diagnosticApiRoute, diagnosticErrorMessage } from '../diagnostics/vocabulary.js';
 import { withUnreadBaseline } from '../openchamber-sessions/unread-baseline.js';
+import { planSessionPage, rootsOnlyWhenAsked, sessionListRecords } from './session-list-records.js';
 import { OPENCODE_TRUST_ROUTE, isGlobalRead, readMoveDestination, sessionMoveOf } from '../opencode-trust/index.js';
 import { createSessionDirectoryResolver } from '../opencode-trust/session-directory.js';
 import type { Application, Request, Response, NextFunction, RequestHandler } from '../shared/http-contracts.js';
@@ -26,9 +30,11 @@ import type { OpenCodeTrust, OpenCodeTrustAnswer } from '../opencode-trust/index
 import type { createHiddenSessionRegistry } from './hidden-sessions.js';
 import type { createMcpOAuthSignIn } from './mcp-oauth.js';
 import type { createGlobalMessageStreamHub } from '../event-stream/global-hub.js';
-import type { SessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
+import { readStoredSessionState, withoutRetiredMetadataKeys, withStoredSessionState } from './stored-session-state.js';
+import type { StoredSessionState } from './stored-session-state.js';
 import type { UnreadBaselineOverlay } from '../openchamber-sessions/unread-baseline.js';
-import type { mergeSessionLists } from '../spaces/space-sessions.js';
+import type { MergedSessionList } from '../upstreams/session-index.js';
+import { isOwnOriginRequest, withoutOwnOriginQuery } from '../upstreams/own-origin.js';
 import type { Socket } from 'node:net';
 
 export interface OpenCodeProxyDependencies {
@@ -50,13 +56,15 @@ export interface OpenCodeProxyDependencies {
   waitForWorktreeRemovalToSettle?: typeof waitForWorktreeRemoval;
   WORKTREE_REMOVAL_HOLD_MS?: number;
   getArchivedSessions?: (() => Promise<Record<string, number | null>>) | null;
-  getStoredSessionMetadata?: (() => Promise<Record<string, SessionMetadata>>) | null;
+  getStoredSessionState?: (() => Promise<StoredSessionState | null>) | null;
   getUnreadBaseline?: (() => Promise<number | null>) | null;
-  mergeSpaceSessionList?: (<Payload>(payload: Payload) => Promise<ReturnType<typeof mergeSessionLists<Payload>>>) | null;
+  mergeSpaceSessionList?: (<Payload>(payload: Payload, limit?: number, machineId?: string) => Promise<Payload | unknown[] | MergedSessionList>) | null;
+  machineAwareHostLimit?: (limit: number) => number;
   spaceEventHub?: Pick<ReturnType<typeof createGlobalMessageStreamHub>, 'subscribeEvent'> | null;
   hiddenSessions?: ReturnType<typeof createHiddenSessionRegistry> | null;
   openCodeTrust?: OpenCodeTrust | null;
   mcpOAuthSignIn?: ReturnType<typeof createMcpOAuthSignIn> | null;
+  registerAccountActivation?: ((app: Application) => void) | null;
 }
 
 interface ErrorFields {
@@ -97,28 +105,6 @@ const isObject = (value: unknown): value is Record<string, unknown> => Boolean(v
 const isFunction = (value: unknown): value is (...args: never[]) => void => typeof value === 'function';
 const hasResponseFields = (value: unknown): value is { status?: unknown } => value != null;
 const isProxyResponse = (value: Response | Socket): value is Response => Boolean(value && hasResponseFields(value) && isFunction(value.status));
-
-export interface UpstreamReadOptions {
-  res?: Pick<Response, 'writableEnded' | 'destroyed' | 'once' | 'off'> | null;
-  timeoutMs: number;
-}
-
-export const createUpstreamReadSignal = ({ res = null, timeoutMs }: UpstreamReadOptions) => {
-  const timeout = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : null;
-  const client = new AbortController();
-  const abort = () => {
-    if (res?.writableEnded) return;
-    client.abort();
-  };
-  if (res?.destroyed) {
-    abort();
-  } else {
-    res?.once?.('close', abort);
-  }
-  const signal = timeout ? AbortSignal.any([timeout, client.signal]) : client.signal;
-  signal.addEventListener('abort', () => res?.off?.('close', abort), { once: true });
-  return signal;
-};
 
 const DEFAULT_SSE_HEARTBEAT_INTERVAL_MS = 20_000;
 
@@ -331,18 +317,6 @@ const SESSION_LIST_ALLOWED_FIELDS = [
   'fork',
 ] as const;
 
-const RETIRED_SESSION_METADATA_KEYS = ['knowledge_context_delivered'];
-
-const withoutRetiredMetadataKeys = <Metadata>(metadata: Metadata) => {
-  const openchamber = hasMetadataFields(metadata) ? metadata.openchamber : undefined;
-  if (!isObject(openchamber) || !RETIRED_SESSION_METADATA_KEYS.some((key) => key in openchamber)) return metadata;
-  const kept = { ...openchamber };
-  for (const key of RETIRED_SESSION_METADATA_KEYS) delete kept[key];
-  return { ...metadata, openchamber: kept };
-};
-
-const hasMetadataFields = (value: unknown): value is { openchamber?: unknown } => value != null;
-
 export const sanitizeSessionListItem = <Session>(session: Session) => {
   if (!isObject(session) || Array.isArray(session)) {
     return session;
@@ -384,12 +358,6 @@ const sanitizeSessionListPayload = <Payload>(payload: Payload) => {
   return payload;
 };
 
-const sessionListRecords = <Payload>(payload: Payload): unknown[] | null => {
-  if (Array.isArray(payload)) return payload;
-  if (isObject(payload) && Array.isArray(payload.data)) return payload.data;
-  return null;
-};
-
 export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDependencies) => {
   const {
     fs,
@@ -410,13 +378,15 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     waitForWorktreeRemovalToSettle = waitForWorktreeRemoval,
     WORKTREE_REMOVAL_HOLD_MS = 60 * 1000,
     getArchivedSessions = null,
-    getStoredSessionMetadata = null,
+    getStoredSessionState = null,
     getUnreadBaseline = null,
     mergeSpaceSessionList = null,
+    machineAwareHostLimit = (limit) => limit,
     spaceEventHub = null,
     hiddenSessions = null,
     openCodeTrust = null,
     mcpOAuthSignIn = null,
+    registerAccountActivation = null,
   } = deps;
 
   const readArchivedSessions = async () => {
@@ -426,17 +396,6 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
       return isObject(archived) ? archived : null;
     } catch (error) {
       console.warn('[proxy] archive state unavailable:', optionalErrorFields(error)?.message ?? error);
-      return null;
-    }
-  };
-
-  const readStoredSessionMetadata = async () => {
-    if (!getStoredSessionMetadata) return null;
-    try {
-      const stored = await getStoredSessionMetadata();
-      return isObject(stored) && Object.keys(stored).length > 0 ? stored : null;
-    } catch (error) {
-      console.warn('[proxy] session metadata unavailable:', optionalErrorFields(error)?.message ?? error);
       return null;
     }
   };
@@ -452,18 +411,11 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     }
   };
 
-  const withStoredMetadata = <Session>(session: Session, stored: Record<string, SessionMetadata>) => {
-    if (!isObject(session) || !isString(session.id)) return session;
-    const ours = stored[session.id];
-    if (!isObject(ours) || Array.isArray(ours)) return session;
-    return { ...session, metadata: withoutRetiredMetadataKeys(ours) };
-  };
-
   type OwnedState = Awaited<ReturnType<typeof readOwnedState>>;
   const overlaySession = <Session>(session: Session, { archived, stored, unreadSince }: OwnedState) => {
     let result: Session | UnreadBaselineOverlay = session;
     if (archived) result = applyOwnedArchiveState(result, archived);
-    if (stored) result = withStoredMetadata(result, stored);
+    if (stored) result = withStoredSessionState(result, stored);
     if (unreadSince !== null) result = withUnreadBaseline(result, unreadSince);
     return result;
   };
@@ -471,7 +423,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
   const readOwnedState = async () => {
     const [archived, stored, unreadSince] = await Promise.all([
       readArchivedSessions(),
-      readStoredSessionMetadata(),
+      readStoredSessionState(getStoredSessionState),
       readUnreadBaseline(),
     ]);
     return { archived, stored, unreadSince };
@@ -690,7 +642,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
       const requestUrl = req.originalUrl.length > 0
         ? req.originalUrl
         : req.url;
-      const upstreamPath = requestUrl;
+      const upstreamPath = withoutOwnOriginQuery(requestUrl);
       const headers = normalizeForwardedDirectoryHeaders(
         collectForwardProxyHeaders(req.headers, getOpenCodeAuthHeaders())
       );
@@ -780,12 +732,12 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
         }
         return true;
       };
-      if (spaceEventHub && isGlobalStream) {
+      if (spaceEventHub && isGlobalStream && !isOwnOriginRequest(req)) {
         unsubscribeSpaceEvents = spaceEventHub.subscribeEvent((event) => {
-          if (event.spaceId === null) return;
+          if (event.spaceId === null && event.nodeId === null) return;
           pendingSpaceBlocks.push(`data: ${JSON.stringify(event.payload)}\n\n`);
           void flushSpaceBlocks();
-        }, { spaces: true });
+        }, { remotes: true });
       }
 
       scheduleHeartbeat();
@@ -883,17 +835,16 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
   };
 
   const getRequestUpstreamPath = async (req: Request) => {
-    const requestUrl = req.originalUrl.length > 0
-      ? req.originalUrl
-      : req.url;
-    return canonicalizeDirectoryQuery(requestUrl);
+    const requestUrl = req.originalUrl.length > 0 ? req.originalUrl : req.url;
+    return canonicalizeDirectoryQuery(withoutOwnOriginQuery(requestUrl));
   };
 
   const forwardSanitizedSessionListRequest: RequestHandler = async (req, res, next) => {
     try {
       const signal = createUpstreamReadSignal({ res, timeoutMs: SESSION_UPSTREAM_TIMEOUT_MS });
       const upstreamPath = await getRequestUpstreamPath(req);
-      const result = await fetchSessionListPayload(upstreamPath, { req, signal });
+      const page = planSessionPage(req, upstreamPath, !!mergeSpaceSessionList, machineAwareHostLimit);
+      const result = await fetchSessionListPayload(page.path, { req, signal });
 
       res.status(result.upstream.status);
       applyForwardProxyResponseHeaders(result.upstream.headers, res);
@@ -911,12 +862,9 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
       }
 
       res.setHeader('content-type', result.contentType);
-      const visible = hiddenSessions ? hiddenSessions.filterSessionList(result.payload) : result.payload;
+      const visible = rootsOnlyWhenAsked(req.get('x-openchamber-roots-only'), hiddenSessions ? hiddenSessions.filterSessionList(result.payload) : result.payload);
       const hostList = await overlayOwnedStateOnList(sanitizeSessionListPayload(visible));
-      const listQuery = new URL(upstreamPath, 'http://localhost').searchParams;
-      const scopedToDirectory = Boolean(listQuery.get('directory') || req.get('x-opencode-directory'));
-      const wantsSpaces = mergeSpaceSessionList && !listQuery.get('cursor') && !scopedToDirectory;
-      res.json(wantsSpaces ? await mergeSpaceSessionList(hostList) : hostList);
+      res.json(page.merge && mergeSpaceSessionList ? await mergeSpaceSessionList(hostList, page.limit, page.machineId) : hostList);
     } catch (error) {
       const status = sessionRouteErrorStatus(error);
       if (status === null) {
@@ -931,82 +879,14 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     }
   };
 
+  app.use(applySettingsSdkScope);
   app.use('/api', (_req, _res, next) => {
     ensureOpenCodeApiPrefix();
     next();
   });
 
-  const READINESS_HOLD_POLL_MS = 75;
-  const READINESS_HOLD_MAX_MS = 6000;
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-  const isStillWaiting = (runtimeState: ReturnType<OpenCodeProxyDependencies['getRuntime']>) => {
-    const waitElapsed = runtimeState.openCodeNotReadySince === 0 ? 0 : Date.now() - runtimeState.openCodeNotReadySince;
-    return (
-      (!runtimeState.isOpenCodeReady && (runtimeState.openCodeNotReadySince === 0 || waitElapsed < OPEN_CODE_READY_GRACE_MS)) ||
-      runtimeState.isRestartingOpenCode ||
-      !runtimeState.openCodePort
-    );
-  };
-  const classifyReadinessRoute = (requestPath: string) => {
-    if (/^\/session\/[^/]+\/message(?:\/|$)/.test(requestPath)) return 'session-messages';
-    if (requestPath === '/session' || requestPath.startsWith('/session/')) return 'session';
-    if (requestPath === '/event') return 'events';
-    return 'other';
-  };
-
-  app.use('/api', async (req, res, next) => {
-    if (
-      req.path.startsWith('/themes/custom') ||
-      req.path.startsWith('/push') ||
-      req.path.startsWith('/config/agents') ||
-      req.path.startsWith('/config/opencode-resolution') ||
-      req.path.startsWith('/config/settings') ||
-      req.path.startsWith('/config/skills') ||
-      req.path === '/config/reload' ||
-      req.path === '/health'
-    ) {
-      return next();
-    }
-
-    if (!isStillWaiting(getRuntime())) {
-      return next();
-    }
-
-    const holdStartedAt = performance.now();
-    const routeClass = classifyReadinessRoute(req.path);
-    const deadline = Date.now() + Math.min(OPEN_CODE_READY_GRACE_MS, READINESS_HOLD_MAX_MS);
-    while (Date.now() < deadline) {
-      if (res.writableEnded || req.aborted) {
-        recordStartupPerformance('proxy.readiness-hold', {
-          durationMs: performance.now() - holdStartedAt,
-          outcome: 'aborted',
-          routeClass,
-        });
-        return;
-      }
-      await sleep(READINESS_HOLD_POLL_MS);
-      if (!isStillWaiting(getRuntime())) {
-        recordStartupPerformance('proxy.readiness-hold', {
-          durationMs: performance.now() - holdStartedAt,
-          outcome: 'ready',
-          routeClass,
-        });
-        return next();
-      }
-    }
-
-    recordStartupPerformance('proxy.readiness-hold', {
-      durationMs: performance.now() - holdStartedAt,
-      outcome: 'timeout',
-      routeClass,
-    });
-    if (!res.headersSent) {
-      markHeldPrompt(req, res).status(503).json({
-        error: 'OpenCode is restarting',
-        restarting: true,
-      });
-    }
-  });
+  app.use('/api', createReadinessHold({ getRuntime, readyGraceMs: OPEN_CODE_READY_GRACE_MS }));
 
   app.use('/api', async (req, _res, next) => {
     const named = directoriesAsOpenCodeReadsThem(req, new URL(req.url, 'http://localhost'));
@@ -1135,10 +1015,18 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
     }
   });
 
+  const sessionReadFailed = <Failure,>(req: Request, res: Response, next: NextFunction, operation: string, error: Failure) => {
+    const status = sessionRouteErrorStatus(error);
+    if (status === null) return;
+    console.error(`[proxy] OpenCode proxy error: ${formatProxyFailure(req, operation, error, status === 504)}`);
+    if (res.headersSent) next(error);
+    else res.status(status).json({ error: status === 504 ? 'OpenCode upstream timed out' : 'OpenCode service unavailable' });
+  };
+
   app.get('/api/session/:sessionID', async function forwardSessionGetRequest(req, res, next) {
     if (
       !getArchivedSessions
-      && !getStoredSessionMetadata
+      && !getStoredSessionState
       && !getUnreadBaseline
     ) return next();
     try {
@@ -1168,14 +1056,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
       const overlaid = overlaySession(session, owned);
       res.json(isObject(record) && isObject(record.data) ? { ...record, data: overlaid } : overlaid);
     } catch (error) {
-      const status = sessionRouteErrorStatus(error);
-      if (status === null) return;
-      console.error(`[proxy] OpenCode proxy error: ${formatProxyFailure(req, 'forwardSessionGetRequest', error, status === 504)}`);
-      if (!res.headersSent) {
-        res.status(status).json({ error: status === 504 ? 'OpenCode upstream timed out' : 'OpenCode service unavailable' });
-        return;
-      }
-      next(error);
+      sessionReadFailed(req, res, next, 'forwardSessionGetRequest', error);
     }
   });
 
@@ -1193,16 +1074,9 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
         res.end(result.bodyText);
         return;
       }
-      res.json(shellMessagePage(result.payload, keepWhole));
+      res.json(shellMessagePage(result.payload, keepWhole, req.query));
     } catch (error) {
-      const status = sessionRouteErrorStatus(error);
-      if (status === null) return;
-      console.error(`[proxy] OpenCode proxy error: ${formatProxyFailure(req, 'forwardMessageListRequest', error, status === 504)}`);
-      if (!res.headersSent) {
-        res.status(status).json({ error: status === 504 ? 'OpenCode upstream timed out' : 'OpenCode service unavailable' });
-        return;
-      }
-      next(error);
+      sessionReadFailed(req, res, next, 'forwardMessageListRequest', error);
     }
   });
 
@@ -1278,6 +1152,7 @@ export const registerOpenCodeProxy = (app: Application, deps: OpenCodeProxyDepen
 
   app.use('/api', applyProxyResponseDeadline);
   mcpOAuthSignIn?.registerStartRoutes(app, { readBody });
+  registerAccountActivation?.(app);
   app.use('/api', (req, _res, next) => {
     for (const name of PROXY_REQUEST_HEADERS_TO_STRIP) delete req.headers[name];
     const { Authorization } = getOpenCodeAuthHeaders();

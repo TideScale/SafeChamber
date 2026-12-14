@@ -4,14 +4,17 @@ import { hasRelayProvenance } from '../relay/provenance.js';
 
 export const DESKTOP_LOCAL_CLIENT_ID = 'desktop-local';
 
+const DESKTOP_LOCAL_TOKEN_PATTERN = /^oc_client_desktop_[A-Za-z0-9_-]{43}$/;
+
 let trustedToken: Buffer | null = null;
 let issuedAt: string | null = null;
 
-export const issueDesktopLocalClientToken = (): string => {
-  const token = `oc_client_desktop_${crypto.randomBytes(32).toString('base64url')}`;
+export const createDesktopLocalClientToken = (): string => `oc_client_desktop_${crypto.randomBytes(32).toString('base64url')}`;
+
+export const trustDesktopLocalClientToken = (token: string): void => {
+  if (!DESKTOP_LOCAL_TOKEN_PATTERN.test(token)) throw new Error('Not a desktop window token');
   trustedToken = Buffer.from(token);
   issuedAt = new Date().toISOString();
-  return token;
 };
 
 export const desktopLocalClient = (): RemoteClient => ({
@@ -31,7 +34,18 @@ export const desktopLocalClient = (): RemoteClient => ({
   usesRelay: false,
   localOnly: false,
   lastTransport: 'direct',
+  accountId: null,
+  accountDeviceId: null,
+  proofDeviceId: null,
 });
+
+export const trustedDesktopLocalClient = () => trustedToken ? desktopLocalClient() : null;
+
+export const revokeDesktopLocalClient = () => {
+  const client = trustedDesktopLocalClient();
+  trustedToken = null;
+  return client ? { ...client, revokedAt: new Date().toISOString() } : null;
+};
 
 const isLoopbackPeer = (address: string | null | undefined) => {
   const peer = (address ?? '').trim().toLowerCase();

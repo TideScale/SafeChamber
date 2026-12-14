@@ -1,4 +1,5 @@
 import { isProviderId, isProviderUserId, isProviderUsername } from './provider-id.js';
+import { isPrivateNetworkHost } from './private-network-host.js';
 import type { SourceControlRepositoryBinding, SourceControlRepositoryContext } from './binding-types.js';
 
 type StoredRemote = SourceControlRepositoryBinding['remotes'][number] extends infer Remote
@@ -51,10 +52,10 @@ const normalizedPresentationInstance = (value: { instance: string }) => {
   }
   try {
     const parsed = new URL(value.instance);
-    const loopback = isPresentationLoopbackHost(parsed.hostname);
+    const plainHttpHost = isPresentationLoopbackHost(parsed.hostname) || isPrivateNetworkHost(parsed.hostname);
     return parsed.origin === value.instance && !parsed.username && !parsed.password
       && ['', '/'].includes(parsed.pathname) && !parsed.search && !parsed.hash
-      && (parsed.protocol === 'https:' || parsed.protocol === 'http:' && loopback);
+      && (parsed.protocol === 'https:' || parsed.protocol === 'http:' && plainHttpHost);
   } catch { return false; }
 };
 const keys = (value: unknown, required: string[], optional: string[] = []): value is object => plain(value)
@@ -71,7 +72,7 @@ const safeEndpointPath = (pathname: string) => {
 const safeDisplayUrl = (value: unknown): value is string => {
   if (!text(value) || value.trim() !== value || value.length > 4096 || /[\0\r\n]/.test(value)) return false;
   if (!value.includes('://')) {
-    const match = value.match(/^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?:([^\s:\\]+)$/);
+    const match = value.match(/^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:([^\s:\\]+)$/);
     return Boolean(match && match[1] !== undefined && !/[?#]/.test(value) && !match[1].startsWith('-')
       && safeEndpointPath(`/${match[1]}`));
   }

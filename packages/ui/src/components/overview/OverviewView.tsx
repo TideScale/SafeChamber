@@ -1,4 +1,6 @@
 import React from 'react';
+import { useOpenReceivedPage } from '@/components/chat/sharePages/received/openReceivedPage';
+import { useReceivedPagesStore } from '@/components/chat/sharePages/received/receivedPagesStore';
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import { SessionActivityDuration } from '@/components/session/SessionActivityDuration';
@@ -12,6 +14,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useMinuteTickerNow } from '@/hooks/useDurationTicker';
 import { getCurrentIntlLocale, useI18n, type I18nKey } from '@/lib/i18n';
 import type { Session } from '@/lib/opencode/model';
 import {
@@ -25,6 +28,7 @@ import {
   type OverviewWorktreeLosses,
 } from '@/lib/overview/overviewModel';
 import { normalizePath } from '@/lib/pathNormalization';
+import { captureRuntimeInstance } from '@/lib/runtime-switch';
 import { getCurrentSessionAssist } from '@/lib/sessionAssistMetadata';
 import { isSessionInWork } from '@/lib/sessionWorkMetadata';
 import { cn } from '@/lib/utils';
@@ -37,6 +41,8 @@ import { useSessionUIStore } from '@/sync/session-ui-store';
 import { settleRunningOperatorChildren } from '@/sync/operator-children-done';
 import { markOverviewSessionsDone, removeOverviewWorktree, type OverviewRemoveOutcome, type OverviewWorktreeTarget } from './overviewActions';
 import { useOverviewData, useOverviewReviewRequests, type OverviewData, type OverviewWorktree } from './useOverviewData';
+import { revealPanelQuestion } from '@/lib/workflows/panel';
+import { openQuestionOf, openTriggeredRun, useTriggeredRunsAskingYou } from '@/lib/workflows/triggered';
 
 type Layout = 'page' | 'mobile';
 
@@ -44,8 +50,8 @@ type Layout = 'page' | 'mobile';
 type Mark = { icon: IconName; color: string; tint?: boolean };
 
 const WAITING_MARK = {
-  permission: { icon: 'shield', color: 'var(--status-error)', tint: true },
-  question: { icon: 'question', color: 'var(--status-info)', tint: true },
+  permission: { icon: 'shield', color: 'var(--status-warning)', tint: true },
+  question: { icon: 'question', color: 'var(--status-warning)', tint: true },
   error: { icon: 'error-warning', color: 'var(--status-error)' },
   conflict: { icon: 'git-pull-request', color: 'var(--pr-blocked)' },
   checks: { icon: 'git-pull-request', color: 'var(--pr-blocked)' },
@@ -112,6 +118,12 @@ const RowMark: React.FC<{ mark: Mark; label: string }> = ({ mark, label }) => (
     </span>
   </RowMarkTooltip>
 );
+
+function ReceivedPageWaitTime({ receivedAt }: { receivedAt: number }) {
+  const { t } = useI18n();
+  const now = useMinuteTickerNow(true);
+  return now - receivedAt < 60_000 ? t('common.relative.justNow') : formatSessionCompactDateLabel(receivedAt);
+}
 
 const OverviewRow: React.FC<{
   layout: Layout;
@@ -294,8 +306,11 @@ const groupByProject = (data: OverviewData, sections: OverviewSessionSections): 
 
 export function OverviewPage({ layout, onLeave }: { layout: Layout; onLeave: () => void }): React.ReactNode {
   const { t } = useI18n();
+  const waitingPages = useReceivedPagesStore((state) => state.waitingForAnswer);
+  const openReceivedPage = useOpenReceivedPage();
   const data = useOverviewData();
   const reviews = useOverviewReviewRequests();
+  const askingRuns = useTriggeredRunsAskingYou();
   const blockingBySession = useGlobalBlockingRequestsStore((state) => state.bySession);
   const openTrackerItem = useOpenTrackerItem();
   const setCurrentSession = useSessionUIStore((state) => state.setCurrentSession);
@@ -334,9 +349,16 @@ export function OverviewPage({ layout, onLeave }: { layout: Layout; onLeave: () 
   const manyProjects = new Set(listedSessions.map((session) => data.projectOf(session).label)).size > 1;
   const endOf = (session: Session, time: React.ReactNode = formatSessionCompactDateLabel(session.time.updated), project = manyProjects) => {
     const entry = data.projectOf(session);
+    const machine = data.machineOf(session);
     return (
       <>
         {project ? <ProjectLabel label={entry.label} color={entry.color} /> : null}
+        {machine ? (
+          <span className="inline-flex max-w-32 items-center gap-1">
+            <Icon name="server" className="size-3 shrink-0" aria-hidden="true" />
+            <span dir="auto" className="truncate">{machine}</span>
+          </span>
+        ) : null}
         <span>{time}</span>
       </>
     );
@@ -346,6 +368,7 @@ export function OverviewPage({ layout, onLeave }: { layout: Layout; onLeave: () 
     const directory = normalizePath(resolveGlobalSessionDirectory(session));
     setCurrentSession(session.id, directory ?? undefined);
     onLeave();
+    revealPanelQuestion(session.id, directory ?? null);
   };
 
   const markDone = (sessions: Session[]) => run(sessions.map((session) => session.id), async () => {
@@ -356,6 +379,7 @@ export function OverviewPage({ layout, onLeave }: { layout: Layout; onLeave: () 
 
   const removeOne = async (target: OverviewWorktreeTarget, agreed: OverviewWorktreeLosses, skipTeardown = false) => {
     const name = worktreeName(target);
+    const isStartRuntime = captureRuntimeInstance();
     const outcome = await removeOverviewWorktree({ target, agreed, skipTeardown });
     if (outcome.kind === 'removed') {
       toast.success(t('overview.toast.removed', { name }));
@@ -364,7 +388,7 @@ export function OverviewPage({ layout, onLeave }: { layout: Layout; onLeave: () 
         description: outcome.error.message,
         ...deleteWithoutTeardownToast(outcome.error, t('sessions.sidebar.sessionDialogs.worktree.deleteWithoutTeardown'), () => {
           void removeWorktree(target, agreed, true);
-        }),
+        }, isStartRuntime),
       });
     } else {
       toast.info(t(LEFT_AS_IS_KEY[outcome.kind], { name }));
@@ -458,15 +482,44 @@ export function OverviewPage({ layout, onLeave }: { layout: Layout; onLeave: () 
     data.refreshGit();
   };
 
-  if (!data.ready) {
+  const waitingPageRows = waitingPages.map((page) => {
+    const title = page.title || t('chat.sharedPage.untitled');
+    return (
+      <OverviewRow
+        key={page.receivedId}
+        layout={layout}
+        mark={<RowMark mark={{ icon: 'pages', color: 'var(--status-warning)', tint: true }} label={t('chat.sharedPage.status.waiting')} />}
+        strong
+        title={title}
+        sub={t('chat.sharedPage.account.from', { label: page.sender.label })}
+        end={page.createdAt > 0 ? <ReceivedPageWaitTime receivedAt={page.createdAt} /> : null}
+        onOpen={() => { onLeave(); openReceivedPage(page.receivedId, title); }}
+      />
+    );
+  });
+  const contentClass = cn('mx-auto flex w-full flex-col', mobile ? 'gap-5 px-2 pt-4' : 'max-w-[52rem] gap-6 px-8 py-8');
+  const sessionsPendingLabel = data.failed ? t('sessions.sidebar.group.empty.loadFailed') : t('sessions.sidebar.group.empty.loadingSessions');
+  if (!data.ready && waitingPageRows.length === 0) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground typography-ui-label">
-        {t('sessions.sidebar.group.empty.loadingSessions')}
+        {sessionsPendingLabel}
       </div>
     );
   }
+  if (!data.ready) {
+    return (
+      <ScrollableOverlay outerClassName="h-full" disableHorizontal>
+        <div className={contentClass}>
+          <Section label={t('overview.section.waiting')} count={String(waitingPageRows.length)} divider={false}>
+            {waitingPageRows}
+          </Section>
+          <p className="px-2 typography-ui-label text-muted-foreground">{sessionsPendingLabel}</p>
+        </div>
+      </ScrollableOverlay>
+    );
+  }
 
-  const waitingCount = sections.waiting.length;
+  const waitingCount = sections.waiting.length + askingRuns.length + waitingPages.length;
   const workingCount = sections.working.length + sections.stalled.length;
   const groups = groupByProject(data, sections);
   const groupOpen = (group: ProjectGroup) => groups.length === 1 || openProjects.has(group.label);
@@ -524,6 +577,20 @@ export function OverviewPage({ layout, onLeave }: { layout: Layout; onLeave: () 
           />
         );
       })}
+      {askingRuns.map((run) => (
+        <OverviewRow
+          key={run.id}
+          layout={layout}
+          mark={<RowMark mark={WAITING_MARK.question} label={t('workflows.needsYou.question')} />}
+          strong
+          title={run.name}
+          note={t('workflows.needsYou.question')}
+          sub={openQuestionOf(run)?.question ?? null}
+          actions={<Button size="xs" variant="ghost" onClick={() => { openTriggeredRun(run); onLeave(); }}>{t('overview.action.answer')}</Button>}
+          onOpen={() => { openTriggeredRun(run); onLeave(); }}
+        />
+      ))}
+      {waitingPageRows}
       {reviews.items.length > 0 ? (
         <>
           <OverviewRow
@@ -673,7 +740,7 @@ export function OverviewPage({ layout, onLeave }: { layout: Layout; onLeave: () 
 
   return (
     <ScrollableOverlay outerClassName="h-full" style={mobile ? { paddingBottom: 'calc(1rem + var(--oc-safe-area-bottom, 0px))' } : undefined} disableHorizontal>
-      <div className={cn('mx-auto flex w-full flex-col', mobile ? 'gap-5 px-2 pt-4' : 'max-w-[52rem] gap-6 px-8 py-8')}>
+      <div className={contentClass}>
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-2">
           {counts.length === 0 ? (
             <span className="typography-ui-label text-foreground">{t('overview.count.calm')}</span>

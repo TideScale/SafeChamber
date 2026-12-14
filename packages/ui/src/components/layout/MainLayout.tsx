@@ -1,4 +1,5 @@
 import React from 'react';
+import { ThemeBackdrop } from './ThemeBackdrop';
 import { Header } from './Header';
 import { Sidebar } from './Sidebar';
 import { SidebarTopBar } from './SidebarTopBar';
@@ -22,12 +23,14 @@ import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { SessionSidebar } from '@/components/session/SessionSidebar';
 import { SessionDialogs } from '@/components/session/SessionDialogs';
+import { LeadAppearanceHost } from '@/components/session/LeadAppearance';
 import { SpaceActionsSheet, SpaceDeleteDialog } from '@/components/session/spaces/SpaceActions';
 import { DiffWorkerProvider } from '@/contexts/DiffWorkerProvider';
 import { ProjectActionsProvider } from './ProjectActionsProvider';
 import { RunAutoFusion } from '@/lib/multirun/autoFusion';
 
 import { useUIStore } from '@/stores/useUIStore';
+import { railDockOf } from '@/lib/workspace/zones';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useSpacesStore } from '@/lib/spaces/spaces-store';
 import { useUpdatePolling } from '@/hooks/useUpdatePolling';
@@ -49,6 +52,7 @@ const loadSettingsWindow = () => import('@/components/views/SettingsWindow').the
 const MotionTuningPanel = import.meta.env.DEV ? React.lazy(() => import('@/components/dev/MotionTuningPanel')) : null;
 
 const loadCommandPalette = () => import('../ui/CommandPalette').then((m) => m.CommandPalette);
+const loadFileContentSearchPalette = () => import('../ui/FileContentSearchPalette').then((m) => m.FileContentSearchPalette);
 const loadHelpDialog = () => import('../ui/HelpDialog').then((m) => m.HelpDialog);
 const loadProjectActionsDialog = () => import('./ProjectActionsDialog').then((m) => m.ProjectActionsDialog);
 const loadOpenCodeStatusDialog = () => import('../ui/OpenCodeStatusDialog').then((m) => m.OpenCodeStatusDialog);
@@ -78,7 +82,8 @@ const OnDemand: React.FC<{
 
 const LeftSidebar = React.memo<{ isMobile: boolean }>(({ isMobile }) => {
     const isSidebarOpen = useUIStore((state) => state.isSidebarOpen);
-    const peek = useSidebarPeek({ enabled: !isSidebarOpen && !isMobile, layoutAnimationMs: useLayoutAnimationMs() });
+    const sidebarEdgePeekEnabled = useUIStore((state) => state.sidebarEdgePeekEnabled);
+    const peek = useSidebarPeek({ enabled: sidebarEdgePeekEnabled && !isSidebarOpen && !isMobile, layoutAnimationMs: useLayoutAnimationMs() });
     const [listControlsSlot, setListControlsSlot] = React.useState<HTMLDivElement | null>(null);
     return (
         <Sidebar
@@ -113,6 +118,7 @@ export const MainLayout: React.FC = () => {
     const worktreesPageProjectId = useUIStore((state) => state.worktreesPageProjectId);
     const isSpacesPageOpen = useUIStore((state) => state.isolatedSpacesEnabled && state.spacesPageProjectId !== null);
     const isCommandPaletteOpen = useUIStore((state) => state.isCommandPaletteOpen);
+    const isFileContentSearchOpen = useUIStore((state) => state.isFileContentSearchOpen);
     const isHelpDialogOpen = useUIStore((state) => state.isHelpDialogOpen);
     const isProjectActionsDialogOpen = useUIStore((state) => state.isProjectActionsDialogOpen);
     const isOpenCodeStatusDialogOpen = useUIStore((state) => state.isOpenCodeStatusDialogOpen);
@@ -129,6 +135,7 @@ export const MainLayout: React.FC = () => {
     React.useEffect(() => followZonePlacementOfOtherWindows(), []);
     useContextWindowOwner();
     const contextPanelDetached = useContextWindowStore((state) => state.detached);
+    const railAtBottom = useUIStore((state) => railDockOf(state.contextSurfaceZones) === 'bottom');
     const isSurfacePageOpen = isScheduledTasksPageOpen || isArchivePageOpen || isIntegrationsCatalogOpen || isUsageStatsPageOpen || isSourceBoardOpen || isOverviewOpen || Boolean(worktreesPageProjectId) || isSpacesPageOpen || isRunOverviewOpen || Boolean(guestPage);
     const mainRef = React.useRef<HTMLElement | null>(null);
     const pinChatWidth = usePinWidthThroughLayoutAnimation();
@@ -173,11 +180,13 @@ export const MainLayout: React.FC = () => {
                 className="main-content-safe-area relative flex h-[100dvh] bg-background"
             >
                 <OnDemand needed={isCommandPaletteOpen} load={loadCommandPalette} onFailure={() => useUIStore.getState().setCommandPaletteOpen(false)} />
+                <OnDemand needed={isFileContentSearchOpen} load={loadFileContentSearchPalette} onFailure={() => useUIStore.getState().setFileContentSearchOpen(false)} />
                 <OnDemand needed={isHelpDialogOpen} load={loadHelpDialog} onFailure={() => useUIStore.getState().setHelpDialogOpen(false)} />
                 <OnDemand needed={isProjectActionsDialogOpen} load={loadProjectActionsDialog} onFailure={() => useUIStore.getState().setProjectActionsDialogOpen(false)} />
                 <OnDemand needed={isOpenCodeStatusDialogOpen} load={loadOpenCodeStatusDialog} onFailure={() => useUIStore.getState().setOpenCodeStatusDialogOpen(false)} />
                 <RunAutoFusion />
                 <SessionDialogs />
+                <LeadAppearanceHost />
                 {isolatedSpacesEnabled ? (
                     <>
                         <OnDemand needed={isSpaceAccessDialogOpen} load={loadSpaceAccessDialog} onFailure={() => useSpacesStore.getState().closeAccessDialog()} />
@@ -191,15 +200,16 @@ export const MainLayout: React.FC = () => {
                 <TitlebarLeftControls />
                 <div className="flex flex-1 overflow-hidden" data-page-scroll-lock="true">
                     <LeftSidebar isMobile={isMobile} />
-                    <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden bg-background" data-page-scroll-lock="true">
+                    <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden" data-page-scroll-lock="true">
+                        <ThemeBackdrop />
                         <Header />
-                        <div className="relative flex flex-1 min-h-0 overflow-hidden bg-background" data-page-scroll-lock="true">
-                            <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden bg-background" data-page-scroll-lock="true">
+                        <div className={cn('relative flex flex-1 min-h-0 overflow-hidden', railAtBottom && 'flex-col')} data-page-scroll-lock="true">
+                            <div className="relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden" data-page-scroll-lock="true">
                                 <div className="relative flex flex-1 min-h-0 overflow-hidden" data-page-scroll-lock="true" data-workspace-row="true">
                                     {contextPanelDetached ? null : <ContextPanel zone="left" />}
                                     <div className="relative flex flex-1 min-h-0 min-w-0 overflow-hidden" data-page-scroll-lock="true" data-chat-area="true">
                                         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-workspace-chat="true">
-                                        <main ref={mainRef} className="min-h-0 flex-1 overflow-hidden bg-background relative" data-page-scroll-lock="true">
+                                        <main ref={mainRef} className="min-h-0 flex-1 overflow-hidden relative" data-page-scroll-lock="true">
                                             <div ref={pinChatWidth} className={cn('absolute inset-0', isSurfacePageOpen && 'invisible')}>
                                                 <ErrorBoundary><ChatView active={!isSettingsDialogOpen && !isSurfacePageOpen} /></ErrorBoundary>
                                             </div>
@@ -235,7 +245,7 @@ export const MainLayout: React.FC = () => {
                                 </div>
                             </div>
                             <div data-page-scroll-lock="true">
-                                <ErrorBoundary>{contextPanelDetached ? <DetachedPanelRail /> : <ContextPanelRail />}</ErrorBoundary>
+                                <ErrorBoundary>{contextPanelDetached ? <DetachedPanelRail horizontal={railAtBottom} /> : <ContextPanelRail />}</ErrorBoundary>
                             </div>
                             <ErrorBoundary><GuestHosts /></ErrorBoundary>
                         </div>

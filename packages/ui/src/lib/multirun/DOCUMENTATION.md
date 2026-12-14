@@ -81,9 +81,20 @@ mounted.
 ## Launching
 
 The composer's parallel mode (`components/chat/composer/parallel/`) and the
-overview's "Ask another model" launch lanes; `useMultiRunStore.createMultiRun`
-creates them and `dispatchRunPrompt` sends each lane its prompt with the
-project's session knowledge. The Auto routing model is never a lane.
+overview's "Ask another model" launch lanes. A saved plan's "Run on several
+models" opens that same composer (`openParallelComposer` with the plan's
+project and worktrees on), with the plan's Implement prompt and instructions as
+the typed text, so a plan's run is an ordinary run. Its first lane is linked to
+the plan, and the plan's session item (`openSessionOrRun`) finds the run by the
+linked lane's membership, archived or not: the overview while two lanes live,
+the kept lane's chat after Keep, whichever lane was linked.
+`useMultiRunStore.createMultiRun` creates the lanes and `dispatchRunPrompt`
+sends each lane its prompt with the project's session knowledge. The Auto
+routing model is never a lane. A lane's branch is `<title slug>/<model>`; when
+local branches already use that title slug (the same plan or prompt run
+again), the run takes `<slug>-2`, `<slug>-3` and so on, so a second run gets
+worktrees of its own. Without that check every lane hit "branch exists" and the
+launch failed with "Failed to create any sessions".
 With `goal` set, `dispatchRunPrompt` writes the lane's own goal before its
 prompt, the order of an ordinary send. A lane whose goal cannot be written is
 not sent and shows as not started. A rejected prompt clears the goal again: with
@@ -103,21 +114,45 @@ destroy the work. `keep.keepRunMember` therefore, for every member other than
 the kept one:
 
 1. revalidates membership against the server record;
-2. snapshots its worktree (`snapshotGitWorktree`, see the git service
-   DOCUMENTATION) into `refs/openchamber/runs/<group>/<session>`: tracked,
-   staged, unstaged and untracked-but-not-ignored files, with the real index,
-   HEAD and branch untouched;
-3. archives its chat;
-4. removes its worktree and local branch, unless another active chat still
-   lives there.
+2. archives its chat;
+3. archives its worktree the way the sidebar's "Archive worktree" does
+   (`worktreeArchive.archiveWorktreeOfArchivedChats`): teardown, then a
+   `refs/openchamber/archive/<id>` record listing the member and its
+   subagents, the worktree folder removed and the branch kept. Unless another
+   active chat still lives anywhere inside it; the worktree and branch then
+   stay, and the toast names the run that stayed.
+
+A runtime without worktree archives (VS Code) keeps the older path instead:
+the worktree is snapshotted into `refs/openchamber/runs/<group>/<session>`
+before step 2 (`snapshotGitWorktree`, see the git service DOCUMENTATION), and
+step 3 removes the worktree and its local branch.
+
+### Why Keep archives the worktree and not only a snapshot
+
+The confirmation promises the other run's work stays recoverable. Restoring an
+archived chat looks only for a worktree archive record that lists the chat
+(`relocateRestoredSession`); a run snapshot has no reader in the app. With
+only the snapshot, restoring the chat moved it into the project folder and the
+branch and files were reachable only through git.
 
 A member of a project opened on a folder of its repository runs in that folder
 of its worktree (`<worktree>/ai`). `memberLocation.locateRunMember` finds the
 checkout that holds the member's directory and never answers a checkout that
 holds a registered project: git lists the primary checkout `repo` among the
 worktrees of the project `repo/ai`, and removing it would remove the project.
-OpenCode lists sessions by exact directory, so step 4 asks both the worktree
-root and the member's folder for other active chats.
+
+### Why step 3 lists every session and not the worktree's directories
+
+OpenCode lists sessions by exact directory. Asking only the worktree root and
+the member's folder missed a chat moved into another folder of the worktree
+(`<worktree>/src`), so Keep deleted the checkout under a live chat, and the chat
+vanished from the sidebar with it. Step 3 lists every session right before each
+removal, so a chat that moved in meanwhile still counts, and keeps a worktree
+when a session lies inside it (`worktreeUse.sessionsInWorktree`, the prefix test
+the rest of the app uses) whose parent chain reaches neither the member nor an
+archived chat. Archiving leaves subagent sessions unarchived, so counting them
+would keep every worktree whose lane ran a subagent. A listing
+failure stops the removal.
 
 A failed step stops cleanup for that member only and leaves its worktree in
 place; the result reports it. The project root is never removed. Snapshot refs

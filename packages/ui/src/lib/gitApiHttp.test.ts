@@ -32,7 +32,7 @@ import {
   gitNetworkOperationSchema,
   planNetworkOperation,
   gitPush,
-  listGitDirectories,
+  issueContributorDestination,
   listGitWorktrees,
   merge,
   prefetchProjectStatuses,
@@ -47,6 +47,7 @@ import {
   stashGitChanges,
   unstageGitFile,
   unstageGitFiles,
+  validateWorktreeDirectory,
 } from './gitApiHttp';
 import { gitIdentitySummarySchema } from './api/git-identity';
 import { GitRepositoryUnreadableError } from './gitRepositoryUnreadable';
@@ -57,6 +58,7 @@ import {
   type GitNetworkOperationRequest,
   type GitNetworkOperationStep,
 } from './api/types';
+import { listGitDirectories } from './gitDirectories';
 import { switchRuntimeEndpoint } from './runtime-switch';
 
 const diffsRequestSchema = z.object({ paths: z.array(z.string()), staged: z.boolean(), context: z.number().optional() });
@@ -119,6 +121,18 @@ describe('remote Fetch operation contract', () => {
     expect(gitNetworkOperationSchema.parse(partial)).toEqual(partial);
     for (const extra of [{ sourceRef: 'refs/*' }, { destinationRef: 'refs/*' }, { refspec: '+refs/*:refs/*' }, { force: 'yes' }]) {
       expect(gitNetworkOperationSchema.safeParse({ ...plan, target: { ...plan.target, ...extra } }).success).toBe(false);
+    }
+  });
+
+  test('takes a plain-HTTP remote the server plans, on loopback or a private network only', () => {
+    const withRemote = (displayUrl: string) => ({
+      ...plan, target: { ...plan.target, remote: { ...plan.target.remote, endpoint: { ...plan.target.remote.endpoint, displayUrl } } },
+    });
+    for (const displayUrl of ['http://127.0.0.1:3000/team/repo.git', 'http://localhost/team/repo.git', 'http://192.168.1.20:3000/team/repo.git', 'http://nas.lan/team/repo.git']) {
+      expect(gitNetworkOperationSchema.safeParse(withRemote(displayUrl)).success).toBe(true);
+    }
+    for (const displayUrl of ['http://git.example.com/team/repo.git', 'http://93.184.216.34/team/repo.git']) {
+      expect(gitNetworkOperationSchema.safeParse(withRemote(displayUrl)).success).toBe(false);
     }
   });
 
@@ -420,10 +434,11 @@ describe('gitApiHttp worktree bootstrap', () => {
   });
 });
 
-test('nested repository discovery scopes the workspace to the requested root', async () => {
+test('nested repository discovery scopes the workspace to the requested root and reads whether the walk was complete', async () => {
   installWindowMock();
   const root = '/projects/plugin collection';
   const repositories = [`${root}/first`, `${root}/second`];
+  let complete: boolean | undefined;
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://localhost');
     expect(url.pathname).toBe('/api/fs/git-dirs');
@@ -431,10 +446,16 @@ test('nested repository discovery scopes the workspace to the requested root', a
     if (url.searchParams.get('directory') !== root) {
       return Response.json({ error: 'Path is outside of active workspace' }, { status: 400 });
     }
-    return Response.json({ repositories: repositories.map((path) => ({ path })) });
+    return Response.json({ repositories: repositories.map((path) => ({ path })), complete });
   }, previousFetch);
   try {
-    expect(await listGitDirectories(root)).toEqual(repositories);
+    complete = true;
+    expect(await listGitDirectories(root)).toEqual({ repositories, completeness: 'complete' });
+    complete = false;
+    expect(await listGitDirectories(root)).toEqual({ repositories, completeness: 'incomplete' });
+    // An older server answers without the field: that is neither of the two.
+    complete = undefined;
+    expect(await listGitDirectories(root)).toEqual({ repositories, completeness: 'unknown' });
   } finally {
     restoreMocks();
   }
@@ -1006,6 +1027,66 @@ describe('gitApiHttp network operations', () => {
       expect(calls[1].init?.method).toBe('POST');
       expect(JSON.parse(String(calls[1].init?.body))).toEqual(pushRequest);
       expect(String(calls[2].input)).toBe('/api/git/network-operations/operation-success/execute');
+    } finally {
+      restoreMocks();
+    }
+  });
+
+  test("a fork destination for a machine's checkout is asked of that machine, naming the folder by the machine's own path", async () => {
+    installWindowMock();
+    const calls: FetchCall[] = [];
+    // SAFETY: This test double implements the fetch arguments and always returns a Response.
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ input, init });
+      return Response.json({ error: 'stop here', code: 'NOT_FOUND' }, { status: 404 });
+    }) as typeof fetch;
+    const key = '/nodes/f0f00f5875a1/home/me/repo-network';
+    try {
+      await issueContributorDestination({
+        directory: key, repositoryId: 'repository-one', bindingRevision: 2, configRevision: 'config-one', provenanceRevision: 1,
+        remote: pushRequest.remote, sourceRef: 'refs/heads/main', destinationRef: 'refs/heads/main', transportMode: 'managed',
+      }).catch(() => undefined);
+      expect(new Headers(calls[0]?.init?.headers).get('x-opencode-directory')).toBe(encodeURIComponent(key));
+      expect(JSON.parse(String(calls[0]?.init?.body)).directory).toBe('/home/me/repo-network');
+    } finally {
+      restoreMocks();
+    }
+  });
+
+  test("a start folder in a machine worktree is checked on that machine, with the paths in the body for the hub to translate", async () => {
+    installWindowMock();
+    const calls: FetchCall[] = [];
+    // SAFETY: This test double implements the fetch arguments and always returns a Response.
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ input, init });
+      return Response.json({ valid: true, insideWorktreeRoot: true, resolvedWorktreeRoot: null, resolvedCwd: null });
+    }) as typeof fetch;
+    const root = '/nodes/f0f00f5875a1/home/me/.wt/fix';
+    try {
+      await validateWorktreeDirectory(`${root}/backend`, root);
+      expect(new Headers(calls[0]?.init?.headers).get('x-opencode-directory')).toBe(encodeURIComponent(root));
+      expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ directory: `${root}/backend`, worktreeRoot: root });
+    } finally {
+      restoreMocks();
+    }
+  });
+
+  test("a push on another machine goes to that machine, plan and execution alike, and names the folder by the machine's own path", async () => {
+    installWindowMock();
+    const calls: FetchCall[] = [];
+    // SAFETY: This test double implements the fetch arguments and always returns a Response.
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ input, init });
+      if (String(input).endsWith('/execute')) return Response.json(networkOperation('succeeded', 'push', 'operation-machine'));
+      return Response.json(networkOperation('planned', 'push', 'operation-machine'));
+    }) as typeof fetch;
+    const key = '/nodes/f0f00f5875a1/home/me/repo-network';
+    try {
+      const plan = await planNetworkOperation({ ...pushRequest, directory: key });
+      await executeNetworkOperation(plan.operationId);
+      const routed = calls.map((call) => new Headers(call.init?.headers).get('x-opencode-directory'));
+      expect(routed).toEqual([encodeURIComponent(key), encodeURIComponent(key)]);
+      expect(JSON.parse(String(calls[0].init?.body)).directory).toBe('/home/me/repo-network');
     } finally {
       restoreMocks();
     }
@@ -2045,6 +2126,18 @@ describe('batched project reads', () => {
     }
   });
 
+  test('rejects a single status answer without the status shape', async () => {
+    installWindowMock();
+    // An older server answered a folder that stopped being a repository with this body, and the Changes panel crashed reading `current`.
+    // SAFETY: this is a fetch test double; the cast restores the `fetch` signature the test assigns.
+    globalThis.fetch = (async () => Response.json({ isGitRepository: false, files: [], branch: null, ahead: 0, behind: 0 })) as typeof fetch;
+    try {
+      await expect(getGitStatus('/single/no-longer-a-repo')).rejects.toThrow();
+    } finally {
+      restoreMocks();
+    }
+  });
+
   test("rejects with Git's message when Git could not read the directory, and never caches it", async () => {
     installWindowMock();
     const directory = '/batch/unreadable-repo';
@@ -2066,6 +2159,25 @@ describe('batched project reads', () => {
 
       await expect(getGitStatus(directory)).rejects.toBeInstanceOf(GitRepositoryUnreadableError);
       await expect(getGitStatus(directory)).rejects.toThrow(message);
+    } finally {
+      restoreMocks();
+    }
+  });
+
+  test("a machine's repository overview arrives already keyed by the hub and is taken as it is", async () => {
+    installWindowMock();
+    const key = '/nodes/f0f00f5875a1/home/me/batch-machine';
+    const sent: string[][] = [];
+    // SAFETY: this is a fetch test double; the cast restores the `fetch` signature the test assigns.
+    globalThis.fetch = (async (_input, init) => {
+      // SAFETY: the request body is this test's own JSON.stringify payload, so it parses to the { directories } shape the adapter sent.
+      const body = JSON.parse(String(init?.body ?? '{}')) as { directories?: string[] };
+      sent.push(body.directories ?? []);
+      return Response.json({ projects: [{ directory: key, isGitRepository: true, root: key, worktrees: [{ head: 'abc', name: 'fix', branch: 'fix', path: `/nodes/f0f00f5875a1/home/me/.wt/fix` }] }] });
+    }) as typeof fetch;
+    try {
+      expect((await listGitWorktrees(key)).map((worktree) => worktree.path)).toEqual(['/nodes/f0f00f5875a1/home/me/.wt/fix']);
+      expect(sent).toEqual([[key]]);
     } finally {
       restoreMocks();
     }

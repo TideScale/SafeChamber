@@ -1,4 +1,5 @@
 import React from 'react';
+import { useSettingsRuntimeContext } from '@/hooks/useSettingsRuntimeContext';
 import {
   Command,
   CommandEmpty,
@@ -16,7 +17,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { useUIStore } from '@/stores/useUIStore';
-import { useEnterpriseMode, useJevBlockedByEnterprise } from '@/stores/useEnterprisePolicyStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useGlobalSessionsStore, resolveGlobalSessionDirectory } from '@/stores/useGlobalSessionsStore';
 import { orderVisibleRootSessions } from '@/lib/sessionListOrder';
@@ -34,7 +34,6 @@ import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import {
   addProject,
-  copyCurrentSessionId,
   openArchive,
   openMultiRun,
   openNotes,
@@ -51,10 +50,10 @@ import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { toastContextFileOpenFailure, validateContextFileOpen } from '@/lib/contextFileOpenGuard';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import type { Session } from '@/lib/opencode/model';
-import { createCommands, type CommandEntry } from './commandPaletteCreateCommands';
+import { createCommands, sessionCopyCommands, type CommandEntry } from './commandPaletteCreateCommands';
 import { formatShortcutForDisplay, getEffectiveShortcutCombo, shortcutRegistry, type ShortcutActionId } from '@/lib/shortcuts';
-import { canUseElectronDesktopIPC, getMiniChatRuntimeArgs, invokeDesktop, isDesktopShell, isVSCodeRuntime, isWebRuntime } from '@/lib/desktop';
-import { SETTINGS_PAGE_METADATA, type SettingsRuntimeContext } from '@/lib/settings/metadata';
+import { canUseElectronDesktopIPC, getMiniChatRuntimeArgs, invokeDesktop, isDesktopShell, isVSCodeRuntime } from '@/lib/desktop';
+import { SETTINGS_PAGE_METADATA } from '@/lib/settings/metadata';
 
 const EMPTY_PINNED_SESSION_IDS = new Set<string>();
 import { getSettingsNavIcon } from '@/lib/settings/metadata';
@@ -364,15 +363,7 @@ export const CommandPalette: React.FC = () => {
         searchText: t('commandPalette.item.pinSession'),
         onSelect: run(pinCurrentSession(t)),
       },
-      {
-        id: 'copy-session-id',
-        secondary: true,
-        title: t('commandPalette.item.copySessionId'),
-        icon: <Icon name="file-copy" className="me-2 h-4 w-4" />,
-        shortcutId: 'copy_current_session_id',
-        searchText: t('commandPalette.item.copySessionId'),
-        onSelect: run(copyCurrentSessionId(t)),
-      },
+      ...sessionCopyCommands({ t, run }),
       {
         id: 'open-multi-run',
         secondary: true,
@@ -572,18 +563,11 @@ export const CommandPalette: React.FC = () => {
     return list;
   }, [guestActions, guestCommands, guestGuests, hasCurrentSession, run, runCurrentSessionGuestAction]);
 
-  const routingAvailable = useUIStore((state) => state.routingFeatureAvailable);
-  const enterpriseMode = useEnterpriseMode();
-  const jevBlockedByEnterprise = useJevBlockedByEnterprise();
-  const settingsRuntimeCtx = React.useMemo<SettingsRuntimeContext>(() => {
-    const isDesktop = isDesktopShell();
-    return { isVSCode: isVSCodeRuntime(), isWeb: !isDesktop && isWebRuntime(), isDesktop, isMobile, routingAvailable, enterpriseMode, jevBlockedByEnterprise };
-  }, [isMobile, routingAvailable, enterpriseMode, jevBlockedByEnterprise]);
+  const settingsRuntimeCtx = useSettingsRuntimeContext(isDesktopShell(), isMobile);
 
   const settingsEntries = React.useMemo<CommandEntry[]>(() => {
     return SETTINGS_PAGE_METADATA
-      .filter((p) => p.slug !== 'home')
-      .filter((p) => (p.isAvailable ? p.isAvailable(settingsRuntimeCtx) : true))
+      .filter((page) => page.slug !== 'home' && (page.isAvailable?.(settingsRuntimeCtx) ?? true))
       .map((page) => {
         const iconName = getSettingsNavIcon(page.slug) ?? 'settings-3';
         const keywords = (page.keywords ?? []).join(' ');

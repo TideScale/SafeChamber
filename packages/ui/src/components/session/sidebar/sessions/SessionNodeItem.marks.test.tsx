@@ -79,6 +79,7 @@ const onBranch = (current: string): DirectoryGitState => ({
   isGitRepo: true,
   repoUnreadable: null,
   status: { current, tracking: null, ahead: 0, behind: 0, files: [], isClean: true },
+  linesOwed: false,
   branches: null,
   log: null,
   identity: null,
@@ -271,3 +272,42 @@ test('a row draws the record the session store holds now, not the one its struct
   await act(async () => useGlobalSessionsStore.setState({ entityById: new Map([[live.id, { ...live, title: 'Add the reset form' }]]) }));
   expect(host.textContent).toContain('Add the reset form');
 });
+
+test('a one-line row in a zone of a session on another machine carries the machine mark, named, where a lead icon sits', async () => {
+  await render(rowProps({
+    renderContext: 'mixed-compact',
+    secondaryMeta: { projectLabel: 'mh-proj', machineName: 'island-sideboard', place: 'machine' },
+  }, '/nodes/f0f00f5875a1/home/exedev/mh-proj'));
+  const mark = host.querySelector('[aria-label="Machine: island-sideboard"]');
+  expect(mark).not.toBeNull();
+  expect(host.textContent?.indexOf('Add the login form')).toBeGreaterThan(-1);
+  expect(mark?.compareDocumentPosition(host.querySelector('.oc-title-rest') ?? host) ?? 0).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
+test('a detailed row of a session on another machine reads like the local row: machine mark, project, then the branch the machine reports', async () => {
+  const directory = '/nodes/f0f00f5875a1/home/exedev/mh-proj';
+  useGitStore.setState({ directories: new Map([[directory, onBranch('feature/login')]]) });
+  await render(rowProps({
+    renderContext: 'timeline-mixed',
+    detailed: true,
+    secondaryMeta: { projectLabel: 'mh-proj', machineName: 'island-sideboard', place: 'machine' },
+  }, directory));
+  expect(host.textContent).toContain('feature/login');
+  expect(host.textContent).not.toContain('island-sideboard');
+  const mark = host.querySelector('[aria-label="Machine: island-sideboard"]');
+  expect(mark).not.toBeNull();
+  const branch = Array.from(host.querySelectorAll('span')).find((node) => node.textContent === 'feature/login');
+  expect(mark?.compareDocumentPosition(branch ?? host) ?? 0).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
+test('a parent row of a session on another machine keeps its chevron and carries the machine mark after the title', async () => {
+  const props = rowProps({ secondaryMeta: { machineName: 'island-sideboard', place: 'machine' } }, '/nodes/f0f00f5875a1/home/exedev/mh-proj');
+  const child = { ...props.node.session, id: 'ses_child', parentID: 'ses_row', title: 'Review' };
+  await render({ ...props, node: { ...props.node, children: [{ session: child, children: [], worktree: null }] } });
+  expect(host.querySelector('[aria-expanded]')).not.toBeNull();
+  const mark = host.querySelector('[aria-label="Machine: island-sideboard"]');
+  expect(mark).not.toBeNull();
+  expect(host.textContent).not.toContain('island-sideboard');
+  expect(mark?.compareDocumentPosition(host.querySelector('.oc-title-rest') ?? host) ?? 0).toBe(Node.DOCUMENT_POSITION_PRECEDING);
+});
+

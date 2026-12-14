@@ -1,16 +1,6 @@
-import { useUIStore } from '@/stores/useUIStore';
-
 import type { SettingsSearchItem } from './search';
 
 export const CHAT_ACTIVITY_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
-  {
-    id: 'chat.live-activity-preview',
-    page: 'chat',
-    titleKey: 'settings.openchamber.visual.field.showLiveActivityPreview',
-    descriptionKey: 'settings.openchamber.visual.field.showLiveActivityPreviewInfo',
-    keywords: ['activity', 'collapsed', 'preview', 'working', 'steps', 'hide'],
-    isAvailable: () => useUIStore.getState().activityRenderMode === 'collapsed',
-  },
   {
     id: 'chat.tool-file-icons',
     page: 'chat',
@@ -23,6 +13,20 @@ export const CHAT_ACTIVITY_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     titleKey: 'settings.openchamber.visual.field.keepEarlierReplies',
     descriptionKey: 'settings.openchamber.visual.field.keepEarlierRepliesInfo',
     keywords: ['replies', 'background', 'fold', 'collapse', 'subagents'],
+  },
+  {
+    id: 'chat.keep-step-notes',
+    page: 'chat',
+    titleKey: 'settings.openchamber.visual.field.keepStepNotes',
+    descriptionKey: 'settings.openchamber.visual.field.keepStepNotesInfo',
+    keywords: ['steps', 'notes', 'text', 'fold', 'collapse', 'activity'],
+  },
+  {
+    id: 'chat.expand-all-steps',
+    page: 'chat',
+    titleKey: 'settings.openchamber.visual.field.expandAllSteps',
+    descriptionKey: 'settings.openchamber.visual.field.expandAllStepsInfo',
+    keywords: ['steps', 'expand', 'open', 'tools', 'activity', 'alt'],
   },
   {
     id: 'chat.changed-files',

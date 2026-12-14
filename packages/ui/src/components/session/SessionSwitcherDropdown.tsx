@@ -155,7 +155,7 @@ function SwitcherContent({ onSelect, variant, scopeProjectId, recentOnly }: Swit
           )}
         >
           <Icon name="chat-new" className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-          <span className="truncate typography-ui-label font-normal leading-tight text-foreground">
+          <span className="oc-truncate typography-ui-label font-normal leading-tight text-foreground">
             {t('sessions.sidebar.header.actions.newSession')}
           </span>
         </BaseMenu.Item>
@@ -304,13 +304,13 @@ function SwitcherRow({ session, depth, variant, secondaryMeta, hasChildren, isEx
               {isExpanded ? <Icon name="arrow-down-s" className="h-3.5 w-3.5" /> : <Icon name="arrow-right-s" className="h-3.5 w-3.5" />}
             </span>
           ) : null}
-          <span dir="auto" className="truncate oc-ui-start-align typography-ui-label font-normal leading-tight text-foreground">
+          <span dir="auto" className="oc-truncate oc-ui-start-align typography-ui-label font-normal leading-tight text-foreground">
             {sessionTitle}
           </span>
         </div>
         {variant === 'default' ? (
           <div
-            className="flex min-w-0 items-center gap-1.5 truncate text-muted-foreground leading-tight"
+            className="flex min-w-0 items-center gap-1.5 oc-truncate text-muted-foreground leading-tight"
             style={{ fontSize: 'calc(var(--text-ui-label) * 0.85)' }}
           >
             {hasChildren ? (
@@ -330,11 +330,11 @@ function SwitcherRow({ session, depth, variant, secondaryMeta, hasChildren, isEx
               </span>
             ) : null}
             <span className="flex-shrink-0">{timeLabel}</span>
-            {projectLabel ? <span className="truncate">{projectLabel}</span> : null}
+            {projectLabel ? <span className="oc-truncate">{projectLabel}</span> : null}
             {branchLabel ? (
               <span className="inline-flex min-w-0 items-center gap-0.5">
                 <Icon name="git-branch" className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
-                <span className="truncate">{branchLabel}</span>
+                <span className="oc-truncate">{branchLabel}</span>
               </span>
             ) : null}
           </div>

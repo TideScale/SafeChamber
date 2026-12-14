@@ -10,6 +10,18 @@ const electronPackagePath = path.resolve(__dirname, '..', 'package.json');
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 export const OPENCODE_SERVER_ENTRY = 'serve.mjs';
+const MACOS_PROCESS_PROBE = 'opencode-process-probe';
+
+export const buildMacOSProcessProbe = (directory, arch) => {
+  fs.mkdirSync(directory, { recursive: true });
+  const output = path.join(directory, MACOS_PROCESS_PROBE);
+  const result = spawnSync('cc', [
+    '-arch', arch === 'x64' ? 'x86_64' : arch,
+    '-mmacosx-version-min=13.0', '-O2', '-Wall', '-Wextra', '-Werror',
+    path.join(__dirname, 'opencode-process-probe.c'), '-o', output,
+  ], { stdio: 'inherit' });
+  if (result.status !== 0) throw new Error('Could not build the macOS OpenCode process probe', { cause: result.error });
+};
 
 export const readPinnedOpenCodeServerVersion = () => {
   const pkg = JSON.parse(fs.readFileSync(electronPackagePath, 'utf8'));
@@ -40,6 +52,7 @@ const nativeFiles = (dir, manifest) => {
   const prebuilds = path.join(nodePtyRoot, 'prebuilds', `${manifest.platform}-${manifest.arch}`);
   return [
     ['persistent PTY daemon', path.join(assets, manifest.persistentPty)],
+    ['ripgrep', path.join(assets, manifest.ripgrep ?? 'ripgrep/(not in manifest)')],
     ['file watcher', path.join(assets, manifest.parcelWatcher)],
     ['fff library', path.join(assets, manifest.fff)],
     ['fff FFI binding', path.join(assets, manifest.fffFfi)],
@@ -66,9 +79,22 @@ export const verifyOpenCodeServer = (dir, { platform, arch, version, runtime }) 
     const actual = readBinaryArchitecture(file, platform);
     if (actual !== arch) throw new Error(`Bundled OpenCode server ${label} is ${actual}, expected ${arch}: ${file}`);
   }
+  if (platform === 'darwin') {
+    const probe = path.join(dir, MACOS_PROCESS_PROBE);
+    fs.accessSync(probe, fs.constants.X_OK);
+    if (readBinaryArchitecture(probe, platform) !== arch) throw new Error(`OpenCode process probe has the wrong architecture: ${probe}`);
+    if (process.platform === platform && process.arch === arch) {
+      const result = spawnSync(probe, ['identity', String(process.pid)], { encoding: 'utf8', env: {}, timeout: 3000 });
+      if (result.status !== 0 || !/^L[a-f0-9-]{36}:\d+:\d+\n$/i.test(result.stdout)) {
+        throw new Error(`OpenCode process probe could not identify a same-user process: ${probe}`);
+      }
+    }
+  }
   if (platform !== 'win32') {
-    const daemon = path.join(dir, 'assets', manifest.persistentPty);
-    if ((fs.statSync(daemon).mode & 0o111) === 0) throw new Error(`Bundled OpenCode PTY daemon is not executable: ${daemon}`);
+    for (const key of ['persistentPty', 'ripgrep']) {
+      const file = path.join(dir, 'assets', manifest[key]);
+      if ((fs.statSync(file).mode & 0o111) === 0) throw new Error(`Bundled OpenCode ${key} is not executable: ${file}`);
+    }
   }
   if (!runtime) return { version, ran: false };
   const reported = runOpenCodeServerVersion(entry, runtime);

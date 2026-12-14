@@ -17,10 +17,15 @@ import { useSessionGoalArmStore } from '@/stores/useSessionGoalArmStore';
 import { useBtwStore } from '@/stores/useBtwStore';
 import { cn } from '@/lib/utils';
 import { toast } from '@/components/ui';
-import { usePermissionStore } from '@/stores/permissionStore';
-import { cyclePermissionMode } from '../../permissionAutoAccept';
+import { useSessionPermissionMode } from '@/sync/use-session-permission-mode';
+import { permissionModesLockLabelKey, selectPermissionModesLock, usePermissionHookStore } from '@/stores/usePermissionHookStore';
+import { usePermissionModesLock } from '@/hooks/usePermissionModesLock';
+import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { cyclePermissionMode, handleLockedPermissionModeClick } from '../../permissionAutoAccept';
+import { getRuntimeKey } from '@/lib/runtime-switch';
 import { displayedPermissionMode, nextPermissionMode } from '@/stores/utils/permissionAutoAccept';
 import { selectSafetyNetAvailable, useRoutingStore } from '@/stores/useRoutingStore';
+import { useEnterprisePolicyStore } from '@/stores/useEnterprisePolicyStore';
 import { useKeybind } from '@/hooks/useKeybind';
 import { useOpenCodeStartupStore } from '@/sync/opencode-startup-gate';
 import { useComposerTextValue } from '../../composer/state/composerText';
@@ -114,43 +119,73 @@ export function useComposerControls({
     const permissionScopeSessionId = isBtwActive ? btwSessionId : currentSessionId ?? currentManagementSessionId;
 
     const safetyNetAvailable = useRoutingStore(selectSafetyNetAvailable);
+    const allowedPermissionModes = useEnterprisePolicyStore((state) => state.permissionModes);
 
     const defaultPermissionMode = useUIStore((state) => (isVSCode ? 'ask' : state.permissionDefaultMode));
 
-    const permissionMode = usePermissionStore((state) => {
-        if (isBtwActive && !btwSessionId) return pendingBtwPermissionMode ?? defaultPermissionMode;
-        if (!permissionScopeSessionId) {
-            return draftPermissionMode ?? defaultPermissionMode;
-        }
-        return state.getSessionMode(permissionScopeSessionId);
-    });
+    const sessionPermissionMode = useSessionPermissionMode(permissionScopeSessionId);
+    const permissionMode = isBtwActive && !btwSessionId
+        ? pendingBtwPermissionMode ?? defaultPermissionMode
+        : permissionScopeSessionId ? sessionPermissionMode : draftPermissionMode ?? defaultPermissionMode;
 
-    const shownPermissionMode = displayedPermissionMode(permissionMode, safetyNetAvailable);
+    const effectiveDirectory = useEffectiveDirectory() ?? null;
+    const permissionModesLock = usePermissionModesLock(effectiveDirectory);
+
+    const shownPermissionMode = permissionModesLock ? 'ask' : displayedPermissionMode(permissionMode, safetyNetAvailable, allowedPermissionModes);
 
     const isPermissionAutoAcceptInteractive = Boolean(permissionScopeSessionId || newSessionDraftOpen);
 
     const handlePermissionModeCycle = React.useCallback(() => {
-        if (isBtwActive && !btwSessionId && currentSessionId) {
-            useBtwStore.getState().setPanelState(currentSessionId, {
-                pendingPermissionMode: nextPermissionMode(permissionMode, safetyNetAvailable),
+        const cycle = () => {
+            if (isBtwActive && !btwSessionId && currentSessionId) {
+                useBtwStore.getState().setPanelState(currentSessionId, {
+                    pendingPermissionMode: nextPermissionMode(permissionMode, safetyNetAvailable, allowedPermissionModes),
+                });
+                return;
+            }
+            cyclePermissionMode({
+                permissionScopeSessionId,
+                newSessionDraftOpen,
+                currentMode: permissionMode,
+                safetyAvailable: safetyNetAvailable,
+                allowedModes: allowedPermissionModes,
+                setDraftPermissionMode,
+                setSessionMode,
+                onOpenSessionFirst: () => toast.error(t('chat.chatInput.toast.openSessionFirst')),
+                onToggleFailed: () => toast.error(t('chat.chatInput.toast.togglePermissionAutoAcceptFailed')),
+            });
+        };
+        if (permissionModesLock) {
+            const runtimeKey = getRuntimeKey();
+            void handleLockedPermissionModeClick({
+                lock: permissionModesLock,
+                effectiveDirectory,
+                refreshLock: async (directory) => {
+                    await usePermissionHookStore.getState().refresh(directory, { force: true });
+                    if (runtimeKey !== getRuntimeKey()) return 'stale';
+                    return selectPermissionModesLock(directory)(usePermissionHookStore.getState()) ?? 'unlocked';
+                },
+                onStillLocked: (lock) => {
+                    if (runtimeKey !== getRuntimeKey()) return;
+                    toast.info(t(permissionModesLockLabelKey(lock)), { id: 'permission-modes-lock' });
+                },
+                onUnlocked: () => {
+                    if (runtimeKey !== getRuntimeKey()) return;
+                    if (displayedPermissionMode(permissionMode, safetyNetAvailable, allowedPermissionModes) !== 'ask') return;
+                    cycle();
+                },
             });
             return;
         }
-        cyclePermissionMode({
-            permissionScopeSessionId,
-            newSessionDraftOpen,
-            currentMode: permissionMode,
-            safetyAvailable: safetyNetAvailable,
-            setDraftPermissionMode,
-            setSessionMode,
-            onOpenSessionFirst: () => toast.error(t('chat.chatInput.toast.openSessionFirst')),
-            onToggleFailed: () => toast.error(t('chat.chatInput.toast.togglePermissionAutoAcceptFailed')),
-        });
+        cycle();
     }, [
+        permissionModesLock,
+        effectiveDirectory,
         newSessionDraftOpen,
         permissionMode,
         permissionScopeSessionId,
         safetyNetAvailable,
+        allowedPermissionModes,
         isBtwActive,
         btwSessionId,
         currentSessionId,
@@ -185,7 +220,7 @@ export function useComposerControls({
     return {
         pillText, footerIconButtonClass, iconSizeClass, sendIconSizeClass, stopIconSizeClass,
         openMobileAttachSheet, toggleDictation, startDictation, desktopDictating, iconButtonBaseClass, goalObjectiveLength,
-    footerPaddingClass, footerGapClass, abortShortcutReaches, shownPermissionMode,
+    footerPaddingClass, footerGapClass, abortShortcutReaches, shownPermissionMode, permissionModesLock,
     isPermissionAutoAcceptInteractive,
         handlePermissionModeCycle, setDesktopDictating, waitingForOpenCode,
     };

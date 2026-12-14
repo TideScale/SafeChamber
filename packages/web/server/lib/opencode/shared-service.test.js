@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   attachSharedService,
@@ -6,9 +6,14 @@ import {
   createSharedOpenCodeServiceConnector,
   isSharedOpenCodeServiceEnabled,
   parseSharedServiceEndpoint,
+  UnsupportedSharedServiceError,
 } from './shared-service.js';
 
 describe('shared-service', () => {
+  // The endpoints below are made up; nothing listens there.
+  beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('connection refused'); })); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
   it('parses endpoint origin, port, and exact basic password including spaces', () => {
     expect(parseSharedServiceEndpoint({
       url: 'http://127.0.0.1:49374',
@@ -88,6 +93,27 @@ describe('shared-service', () => {
     expect((await connectSharedOpenCodeService(options)).port).toBe(49374);
     expect((await connectSharedOpenCodeService({ ...options, readCliVersion: async () => '2.3.2', replaceOutdated: false })).port).toBe(49374);
     expect(ensureService).not.toHaveBeenCalled();
+  });
+
+  it('declines a running service whose OpenCode version OpenChamber does not support, without replacing it', async () => {
+    const running = { url: 'http://127.0.0.1:49374', auth: { type: 'basic', username: 'opencode', password: 'other-app' } };
+    const fetchInfo = vi.fn(async () => Response.json({ version: '0.0.0-dev-1383' }));
+    vi.stubGlobal('fetch', fetchInfo);
+    const onStart = vi.fn();
+    const ensureService = vi.fn(async (options) => {
+      if (!options.version('0.0.0-dev-1383')) onStart();
+      return running;
+    });
+    const options = { binary: '/usr/local/bin/opencode', enterpriseMode: false, discoverService: async () => running, ensureService };
+
+    await expect(connectSharedOpenCodeService({ ...options, readCliVersion: async () => '2.4.4' })).rejects.toBeInstanceOf(UnsupportedSharedServiceError);
+    expect(onStart).not.toHaveBeenCalled();
+    await expect(connectSharedOpenCodeService({ ...options, readCliVersion: async () => { throw new Error('unreadable'); } })).rejects.toThrow('0.0.0-dev-1383');
+    expect(String(fetchInfo.mock.calls[0][0])).toBe('http://127.0.0.1:49374/api/info');
+    expect(fetchInfo.mock.calls[0][1].headers.authorization).toBe(`Basic ${Buffer.from('opencode:other-app').toString('base64')}`);
+
+    fetchInfo.mockImplementation(async () => Response.json({ version: '2.4.4' }));
+    expect((await connectSharedOpenCodeService({ ...options, readCliVersion: async () => '2.4.4' })).port).toBe(49374);
   });
 
   it('reads the version from and launches the service with the resolved executable, not a Windows shim', async () => {
@@ -221,8 +247,8 @@ describe('shared-service', () => {
     expect(state.openCodeProcess).not.toBeNull();
   });
 
-  it('attaches shared service state and stops the previous managed process only after connecting', async () => {
-    const close = vi.fn(async () => {});
+  it('keeps the managed credentials until the previous process stops', async () => {
+    const close = vi.fn(async () => {}).mockRejectedValueOnce(new Error('managed stop incomplete'));
     const setOpenCodePort = vi.fn();
     const setAuthPassword = vi.fn(() => 'pw');
     const killProcessOnPort = vi.fn();
@@ -259,7 +285,7 @@ describe('shared-service', () => {
       expressApp: {},
     };
 
-    await attachSharedService(connector, {
+    const target = {
       state,
       setOpenCodePort,
       recordDiagnostic,
@@ -269,9 +295,14 @@ describe('shared-service', () => {
       setupProxy,
       ensureOpenCodeApiPrefix,
       onOpenCodeRestarted,
-    }, { stopManaged: true });
+    };
+    await expect(attachSharedService(connector, target, { stopManaged: true })).rejects.toThrow('managed stop incomplete');
+    expect(setAuthPassword).not.toHaveBeenCalled();
+    expect(state.openCodeProcess).toEqual({ close });
+    expect(state.openCodePort).toBe(4096);
 
-    expect(close).toHaveBeenCalledTimes(1);
+    await attachSharedService(connector, target, { stopManaged: true });
+    expect(close).toHaveBeenCalledTimes(2);
     expect(killProcessOnPort).toHaveBeenCalledWith(4096);
     expect(setAuthPassword).toHaveBeenCalledWith('pw', 'shared-service');
     expect(setOpenCodePort).toHaveBeenCalledWith(49374);

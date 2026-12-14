@@ -24,7 +24,6 @@ import { FormDockModeContext, resolveFormDockMode, resolveFormsInChat } from './
 import { ChatColumnProviders } from './column/ChatColumnProviders';
 import { ChatViewport } from './column/ChatViewport';
 import { ComposerSlot } from './column/ComposerSlot';
-import { HoistedUiPageSelection } from './column/HoistedUiPageSelection';
 import { ReturnToParentButton } from './column/ReturnToParentButton';
 import { LeadDigestRow } from './column/LeadDigestRow';
 import { resolveSessionPlaceholder } from './column/sessionPlaceholder';
@@ -241,8 +240,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
         chatQuoteHighlights,
         loadQuoteSource,
         scrollToQuoteSource,
-        resolveUiPageMessageId,
-        scrollToUiPageRow,
     } = useColumnQuoteNavigation({
         currentSessionKey,
         currentSessionKeyRef,
@@ -253,7 +250,15 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
         checkLinkedMessage,
         handleLinkedMessageMissing,
     });
-    const { navigation, handlePromptNavigatorSelect, canLoadEarlierPrompts, showPromptNavigator } = useColumnTurnNavigation({
+    const {
+        navigation,
+        handlePromptNavigatorSelect,
+        canLoadEarlierPrompts,
+        showPromptNavigator,
+        promptTurnIds,
+        promptPreviewsByTurnId,
+        railActiveTurnId,
+    } = useColumnTurnNavigation({
         pinned,
         isMobile,
         chatSurfaceMode,
@@ -292,10 +297,10 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
 
     if (!currentSessionId && !draftOpen) {
         if (autoOpenDraft && !initError) {
-            return <div className="flex h-full flex-col bg-background" />;
+            return <div className="flex h-full flex-col" />;
         }
         return (
-            <div className="flex flex-col h-full bg-background">
+            <div className="flex flex-col h-full">
                 <ChatEmptyState />
             </div>
         );
@@ -356,8 +361,9 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
             isProgrammaticFollowActive={isFollowingProgrammatically}
             showLoadOlderButton={showLoadOlderButton}
             onLoadOlder={handleLoadOlderClick}
-            turnIds={timelineController.turnIds}
-            activeTurnId={timelineController.activeTurnId}
+            promptTurnIds={promptTurnIds}
+            promptPreviewsByTurnId={promptPreviewsByTurnId}
+            railActiveTurnId={railActiveTurnId}
             onSelectTurn={handlePromptNavigatorSelect}
             showPromptNavigator={showPromptNavigator}
             canLoadEarlierPrompts={canLoadEarlierPrompts}
@@ -372,7 +378,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
             data-chat-column={pinned ? 'pinned' : 'main'}
             data-chat-session-id={pinned ? currentSessionId ?? undefined : undefined}
             data-chat-working={pinned && sessionIsWorking ? 'true' : undefined}
-            className="flex h-full min-h-0 bg-background"
+            className="flex h-full min-h-0"
             style={chatTypographyStyle}
         >
             <ChatColumnProviders
@@ -386,15 +392,13 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
                     scrollNode={scrollNode}
                     loadHistoryUntilMessage={loadQuoteSource}
                     scrollToMessage={scrollToQuoteSource}
-                    resolveUiPageMessageId={resolveUiPageMessageId}
-                    scrollToUiPageRow={scrollToUiPageRow}
                 />
-                {scrollNode && currentSessionId ? <HoistedUiPageSelection key={currentSessionKey ?? currentSessionId} scrollNode={scrollNode} sessionId={currentSessionId} /> : null}
                 <div
                     ref={chatRootRef}
                     data-composer-bound
-                    data-live-tail={sessionStatusForCurrent.type === 'busy' && isFollowingProgrammatically ? 'true' : undefined}
-                    className="relative flex min-w-0 flex-1 flex-col h-full bg-background"
+                    data-theme-part="chat"
+                    data-live-tail={(sessionStatusForCurrent.type === 'busy' || sessionStatusForCurrent.type === 'retry') && isFollowingProgrammatically ? 'true' : undefined}
+                    className="relative flex min-w-0 flex-1 flex-col h-full"
                 >
                     <ReturnToParentButton
                         sessionId={currentSessionId}
@@ -442,7 +446,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
                         sessionStatusType={sessionStatusForCurrent.type}
                         active={active}
                         scrollToBottomOnSend={scrollToBottomOnSend}
-                        resumeToLatestInstant={resumeToLatestInstant}
                     />
                     </FormDockModeContext.Provider>
 

@@ -2,9 +2,11 @@ import React from 'react';
 import type { Session } from '@/lib/opencode/model';
 import { useShallow } from 'zustand/react/shallow';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
+import { getChildLinkVersion, getUnloadedChildIds, subscribeChildLinks } from '@/sync/session-children-window';
+import { withUnloadedChildren } from '@/sync/session-cost-tree';
 import { readSessionCostTree, useDeferredGlobalUpdates } from '@/sync/session-event-router';
 import { useAllLiveSessions, useSyncRuntime } from '@/sync/sync-context';
-import { computeSubtreeCost, type SessionTree } from './subagentCost';
+import { computeSubtreeCost, isSubtreeCostKnown, type SessionTree } from './subagentCost';
 
 export type SubagentCostRollup = {
   totalCost: number | null;
@@ -34,23 +36,34 @@ function countDescendants(id: string, tree: SessionTree, visited: Set<string>): 
 export function computeRollup(tree: SessionTree, sessionId: string | null): SubagentCostRollup {
   if (!sessionId || !tree.readSession(sessionId)) return EMPTY_ROLLUP;
 
-  const totalCost = computeSubtreeCost(sessionId, tree);
-
   const perChildCost = new Map<string, number>();
   let subagentCost = 0;
   for (const childId of tree.childIdsOf(sessionId) ?? []) {
+    if (!isSubtreeCostKnown(childId, tree)) continue;
     const childSubtree = computeSubtreeCost(childId, tree);
     perChildCost.set(childId, childSubtree);
     subagentCost += childSubtree;
   }
 
-  const ownCost = totalCost - subagentCost;
   const subagentCount = countDescendants(sessionId, tree, new Set());
+  if (!isSubtreeCostKnown(sessionId, tree)) return { ...EMPTY_ROLLUP, subagentCount, perChildCost };
 
-  return { totalCost, ownCost, subagentCost, subagentCount, perChildCost };
+  const totalCost = computeSubtreeCost(sessionId, tree);
+  return { totalCost, ownCost: totalCost - subagentCost, subagentCost, subagentCount, perChildCost };
 }
 
 const NO_SESSIONS: Session[] = [];
+
+export function mergeListedChildSession(live: Session, listed: Session): Session {
+  const agent = live.agent ?? listed.agent;
+  const model = live.model ?? listed.model;
+  const listedTitle = listed.title?.trim();
+  const liveTitle = live.title?.trim();
+  const useListedTitle = Boolean(listedTitle) && (!liveTitle || (listed.time?.updated ?? 0) > (live.time?.updated ?? 0));
+  const title = useListedTitle ? listed.title : live.title;
+  if (agent === live.agent && model === live.model && title === live.title) return live;
+  return { ...live, agent, model, title };
+}
 
 export function useSessionsWithListedChildren(sessionId: string | null): Session[] {
   const liveSessions = useAllLiveSessions();
@@ -69,7 +82,7 @@ export function useSessionsWithListedChildren(sessionId: string | null): Session
       const listed = listedById.get(session.id);
       if (!listed) return session;
       listedById.delete(session.id);
-      return session.model || !listed.model ? session : { ...session, agent: session.agent ?? listed.agent, model: listed.model };
+      return mergeListedChildSession(session, listed);
     });
     return [...merged, ...listedById.values()];
   }, [listedChildren, liveSessions]);
@@ -104,9 +117,11 @@ function useSessionCostTree(): SessionTree {
   const structure = useGlobalSessionsStore((state) => state.structure);
   const deferred = useDeferredGlobalUpdates();
   const slices = useDirectorySessionSlices();
+  const childLinkVersion = React.useSyncExternalStore(subscribeChildLinks, getChildLinkVersion, getChildLinkVersion);
   return React.useMemo(
-    () => readSessionCostTree({ entityById, structure }, deferred, slices),
-    [deferred, entityById, slices, structure],
+    () => withUnloadedChildren(readSessionCostTree({ entityById, structure }, deferred, slices), getUnloadedChildIds),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- childLinkVersion invalidates the child index lookups
+    [childLinkVersion, deferred, entityById, slices, structure],
   );
 }
 

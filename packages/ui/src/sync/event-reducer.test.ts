@@ -5,6 +5,7 @@ import { isWaitingSteer, type CompactionMessage, type Message, type Part, type P
 import { toolContentShellChars } from "@/lib/opencode/toolContentShells"
 import { applyDirectoryEvent, reduceGlobalEvent } from "./event-reducer"
 import { materializeSessionSnapshots } from "./materialization"
+import { createOptimisticItem } from "./optimistic"
 import { INITIAL_STATE, type State } from "./types"
 
 const session = (overrides: Partial<Session> = {}): Session => ({
@@ -250,9 +251,99 @@ describe("compaction events", () => {
 
     expect(compactions(draft)).toEqual([first, second])
   })
+
+  // An automatic compaction that failed: OpenCode publishes its failure without `inputID` and
+  // stores the record under the id of the started event.
+  const failure = { reason: "auto" as const, error: { type: "aborted", message: "Compaction was aborted" } }
+  const failedRecord = (id = "msg_compact", created = 5): Message => ({
+    id, sessionID: "ses_1", role: "compaction", time: { created }, status: "failed", summary: "", ...failure,
+  })
+  const failed = (created: number): SyncEvent[] => translateWireEvent({
+    id: `evt_fail_${created}`,
+    created,
+    location: { directory: "/repo" },
+    type: "session.compaction.failed",
+    durable: { aggregateID: "ses_1", seq: 1, version: 1 },
+    data: { sessionID: "ses_1", ...failure },
+  })
+  const prompt: Message = { id: "msg_u", sessionID: "ses_1", role: "user", time: { created: 20 } }
+  const reply = assistant({ id: "msg_reply", time: { created: 50 } })
+  const ids = (draft: State) => draft.message.ses_1.map((message) => message.id)
+
+  test("a failed event replayed after later messages adds no second card, and a history refresh keeps none", () => {
+    const history = [assistant(), failedRecord(), prompt, reply]
+    const draft = state({ message: { ses_1: [...history] } })
+
+    for (const event of failed(6)) apply(draft, event)
+
+    expect(draft.message.ses_1).toEqual(history)
+    const refreshed = materializeSessionSnapshots(draft, "ses_1", history.map((info) => ({ info, parts: [] })))
+    expect(refreshed.message.ses_1).toEqual(history)
+  })
+
+  test("a failed event replayed onto the last record of the session adds no second card", () => {
+    const history = [assistant(), failedRecord()]
+    const draft = state({ message: { ses_1: [...history] } })
+
+    for (const event of failed(6)) apply(draft, event)
+
+    expect(draft.message.ses_1).toEqual(history)
+  })
+
+  test("a failed event replayed past a second failed attempt folds into its own attempt", () => {
+    const history = [assistant(), failedRecord(), prompt, reply, failedRecord("msg_compact_2", 60)]
+    const draft = state({ message: { ses_1: [...history] } })
+
+    for (const event of failed(6)) apply(draft, event)
+    for (const event of failed(61)) apply(draft, event)
+
+    expect(draft.message.ses_1).toEqual(history)
+  })
+
+  test("a second failed attempt this client never saw start keeps its own card", () => {
+    const draft = state({ message: { ses_1: [assistant(), failedRecord(), prompt, reply] } })
+
+    for (const event of failed(61)) apply(draft, event)
+
+    expect(ids(draft)).toEqual(["msg_a", "msg_compact", "msg_u", "msg_reply", "msg_fail_61"])
+  })
+
+  test("a failure with another error than the settled record keeps its own card", () => {
+    const draft = state({ message: { ses_1: [assistant(), failedRecord(), prompt, reply] } })
+
+    const other: Message = {
+      id: "msg_fail_6", sessionID: "ses_1", role: "compaction", time: { created: 6 }, status: "failed", summary: "",
+      reason: "auto", error: { type: "unknown", message: "Provider said no" },
+    }
+    apply(draft, { type: "message.updated", properties: { info: other } })
+
+    expect(ids(draft)).toEqual(["msg_a", "msg_compact", "msg_u", "msg_reply", "msg_fail_6"])
+  })
 })
 
 describe("message events", () => {
+  test("an assistant message backfills missing agent and model on the session without overwriting existing values", () => {
+    const draft = state()
+    draft.session = [{ ...draft.session[0], agent: undefined, model: undefined }]
+    apply(draft, {
+      type: "message.updated",
+      properties: { info: assistant({ id: "msg_b", agent: "build", providerID: "openai", modelID: "gpt-5", variant: "high" }) },
+    })
+    expect(draft.session[0]).toMatchObject({
+      agent: "build",
+      model: { providerID: "openai", id: "gpt-5", variant: "high" },
+    })
+
+    apply(draft, {
+      type: "message.updated",
+      properties: { info: assistant({ id: "msg_c", agent: "plan", providerID: "anthropic", modelID: "claude" }) },
+    })
+    expect(draft.session[0]).toMatchObject({
+      agent: "build",
+      model: { providerID: "openai", id: "gpt-5", variant: "high" },
+    })
+  })
+
   test("a patch completes the assistant message without replacing unrelated fields", () => {
     const draft = state()
     const changed = apply(draft, {
@@ -301,13 +392,16 @@ describe("message events", () => {
     })
   })
 
-  test("inbox delivery moves a user message to its delivery time and clears its pending mark", () => {
-    const user: Message = { id: "msg_u", sessionID: "ses_1", role: "user", time: { created: 5 }, pending: true }
-    const draft = state({ message: { ses_1: [user, assistant()] } })
-    apply(draft, { type: "message.patched", properties: { sessionID: "ses_1", messageID: "msg_u", patch: { time: { created: 30 } } } })
-    expect(draft.message.ses_1.map((m) => m.id)).toEqual(["msg_a", "msg_u"])
-    expect(draft.message.ses_1[1]).toEqual({ id: "msg_u", sessionID: "ses_1", role: "user", time: { created: 30 } })
-  })
+  for (const { id, sentHere } of [{ id: "msg_u", sentHere: false }, { id: "msg_sent", sentHere: true }]) {
+    test(`inbox delivery moves a user message${sentHere ? " this client sent" : ""} to its delivery time and clears its pending mark`, () => {
+      if (sentHere) createOptimisticItem({ id, sessionID: "ses_1", role: "user", time: { created: 1 } }, [])
+      const user: Message = { id, sessionID: "ses_1", role: "user", time: { created: 5 }, pending: true }
+      const draft = state({ message: { ses_1: [user, assistant()] } })
+      apply(draft, { type: "message.patched", properties: { sessionID: "ses_1", messageID: id, patch: { time: { created: 30 } } } })
+      expect(draft.message.ses_1.map((m) => m.id)).toEqual(["msg_a", id])
+      expect(draft.message.ses_1[1]).toEqual({ id, sessionID: "ses_1", role: "user", time: { created: 30 } })
+    })
+  }
 
   test("inbox delivery clears the pending mark of a user message even when created time matches", () => {
     const user: Message = { id: "msg_u", sessionID: "ses_1", role: "user", time: { created: 5 }, pending: true }
@@ -321,27 +415,22 @@ describe("message events", () => {
     expect("pending" in draft.message.ses_1[0]).toBe(false)
   })
 
-  for (const { label, enqueuedAt } of [
-    { label: "earlier", enqueuedAt: 20 },
-    { label: "same millisecond", enqueuedAt: 30 },
-  ]) test(`an older enqueue replayed after reconnect leaves the delivered record from history alone (${label})`, () => {
-    // History returned the delivered prompt (stamped at delivery) before the replay reached the reducer.
+  test("a replayed enqueue cannot reopen a delivered steer after the clock moves back", () => {
     const delivered: Message = { id: "msg_u", sessionID: "ses_1", role: "user", time: { created: 30 } }
+    const history = [assistant(), delivered, assistant({ id: "msg_reply", time: { created: 50 } })]
     const historyParts: Part[] = [{ id: "prt_history", sessionID: "ses_1", messageID: "msg_u", type: "text", text: "steered" }]
-    const draft = state({ message: { ses_1: [assistant(), delivered] }, part: { msg_u: historyParts } })
+    const draft = state({ message: { ses_1: [...history] }, part: { msg_u: historyParts } })
     const replay = translateWireEvent({
       id: "evt_old",
-      created: enqueuedAt,
+      created: 40,
       location: { directory: "/repo" },
       type: "session.inbox.enqueued",
       durable: { aggregateID: "ses_1", seq: 1, version: 1 },
-      data: { sessionID: "ses_1", inboxID: "msg_u", item: { type: "user", delivery: "steer", payload: { text: "steered", files: [] } } },
+      data: { sessionID: "ses_1", inboxID: "msg_u", item: { type: "user", delivery: "steer", payload: { text: "steered" } } },
     })
-    expect(replay.map((event) => event.type)).toEqual(["message.updated", "message.parts.replaced"])
-    for (const event of replay) expect(apply(draft, event)).toBe(false)
-    expect(draft.message.ses_1).toEqual([assistant(), delivered])
-    expect(draft.part.msg_u).toBe(historyParts)
-    expect(isWaitingSteer(draft.message.ses_1[1]!)).toBe(false)
+    for (const event of replay) apply(draft, event)
+    expect(draft.message.ses_1).toEqual(history)
+    expect(draft.part.msg_u).toEqual(historyParts)
   })
 
   test("a genuinely pending steer still takes its enqueue and clears on delivery", () => {
@@ -368,7 +457,7 @@ describe("message events", () => {
   })
 
   test("an ordinary send's enqueue marks it pending without making it a waiting steer", () => {
-    const optimistic: Message = { id: "msg_u", sessionID: "ses_1", role: "user", time: { created: 15 } }
+    const { message: optimistic } = createOptimisticItem({ id: "msg_u", sessionID: "ses_1", role: "user", time: { created: 15 } }, [])
     const draft = state({ message: { ses_1: [assistant(), optimistic] } })
     for (const event of translateWireEvent({
       id: "evt_enqueue",
@@ -380,6 +469,63 @@ describe("message events", () => {
     })) apply(draft, event)
     expect(draft.message.ses_1[1]).toMatchObject({ pending: true })
     expect(isWaitingSteer(draft.message.ses_1[1]!)).toBe(false)
+  })
+
+  for (const { name, after, order, enqueuedAt = 40 } of [
+    { name: "stays above the reply already on screen", after: [assistant({ id: "msg_reply", time: { created: 30 } })], order: ["msg_a", "msg_u", "msg_reply"] },
+    {
+      name: "stays above the reply already on screen when the enqueue carries its send time",
+      after: [assistant({ id: "msg_reply", time: { created: 30 } })],
+      order: ["msg_a", "msg_u", "msg_reply"],
+      enqueuedAt: 15,
+    },
+    {
+      name: "goes under another client's prompt admitted first and its reply",
+      after: [{ id: "msg_q", sessionID: "ses_1", role: "user", time: { created: 25 } }, assistant({ id: "msg_qa", time: { created: 26 } })] satisfies Message[],
+      order: ["msg_a", "msg_q", "msg_qa", "msg_u"],
+    },
+    {
+      name: "goes under a model switch made before it",
+      after: [{ id: "msg_m", sessionID: "ses_1", role: "model-switched", time: { created: 25 }, model: { providerID: "p", id: "m2" } }] satisfies Message[],
+      order: ["msg_a", "msg_m", "msg_u"],
+    },
+    {
+      name: "goes under a model switch made before it and stays above the reply on screen",
+      after: [{ id: "msg_m", sessionID: "ses_1", role: "model-switched", time: { created: 25 }, model: { providerID: "p", id: "m2" } }, assistant({ id: "msg_reply", time: { created: 30 } })] satisfies Message[],
+      order: ["msg_a", "msg_m", "msg_u", "msg_reply"],
+    },
+    {
+      name: "stays above the compaction that opens its reply",
+      after: [{ id: "msg_c", sessionID: "ses_1", role: "compaction", time: { created: 25 }, status: "running", reason: "auto", summary: "" }, assistant({ id: "msg_reply", time: { created: 30 } })] satisfies Message[],
+      order: ["msg_a", "msg_u", "msg_c", "msg_reply"],
+    },
+    {
+      name: "goes under a compaction another client ran first",
+      after: [{ id: "msg_c", sessionID: "ses_1", role: "compaction", time: { created: 25 }, status: "running", reason: "manual", summary: "" }] satisfies Message[],
+      order: ["msg_a", "msg_c", "msg_u"],
+    },
+    {
+      name: "goes under an instructions update and another client's prompt admitted first",
+      after: [{ id: "msg_i", sessionID: "ses_1", role: "system", time: { created: 24 }, text: "rules" }, { id: "msg_q", sessionID: "ses_1", role: "user", time: { created: 25 } }, assistant({ id: "msg_qa", time: { created: 26 } })] satisfies Message[],
+      order: ["msg_a", "msg_i", "msg_q", "msg_qa", "msg_u"],
+    },
+  ]) test(`a sent prompt whose enqueue arrives after other records ${name} and takes the echoed skills and text`, () => {
+    const { message: optimistic } = createOptimisticItem({ id: "msg_u", sessionID: "ses_1", role: "user", time: { created: 15 } }, [])
+    const draft = state({ message: { ses_1: [assistant(), optimistic, ...after] } })
+    const skills = [{ id: "demo", name: "Demo" }]
+    for (const event of translateWireEvent({
+      id: "evt_enqueue",
+      created: enqueuedAt,
+      location: { directory: "/repo" },
+      durable: { aggregateID: "ses_1", seq: 1, version: 1 },
+      type: "session.inbox.enqueued",
+      data: { sessionID: "ses_1", inboxID: "msg_u", item: { type: "user", delivery: "steer", payload: { text: "rewritten", skills } } },
+    })) apply(draft, event)
+    expect(draft.message.ses_1.map((m) => m.id)).toEqual(order)
+    apply(draft, { type: "message.patched", properties: { sessionID: "ses_1", messageID: "msg_u", patch: { time: { created: 50 } } } })
+    expect(draft.message.ses_1.map((m) => m.id)).toEqual(order)
+    expect(draft.message.ses_1.find((m) => m.id === "msg_u")).toMatchObject({ skills })
+    expect(draft.part.msg_u).toMatchObject([{ type: "text", text: "rewritten" }])
   })
 
   test("inbox delivery clears the pending mark of a synthetic message", () => {
@@ -638,16 +784,29 @@ describe("ordering and trimming", () => {
   })
 
   test("trimming past the limit drops the oldest session, not the one just created", () => {
-    const draft = state({ session: [older()], limit: 1 })
+    const draft = state({ session: [older()], limit: 1, message: {} })
 
     apply(draft, { type: "session.created", properties: { info: newest() } })
 
     expect(draft.session.map((item) => item.id)).toEqual(["ses_1"])
   })
 
+  test("trimming past the limit spares the oldest session while its transcript is loaded", () => {
+    const middle = session({ id: "ses_5", title: "Middle", time: { created: 5, updated: 5 } })
+    const draft = state({
+      session: [middle, older()],
+      limit: 1,
+      message: { ses_9: [assistant({ id: "msg_a", sessionID: "ses_9" })] },
+    })
+
+    apply(draft, { type: "session.created", properties: { info: session({ id: "ses_1", time: { created: 6, updated: 6 } }) } })
+
+    expect(draft.session.map((item) => item.id)).toEqual(["ses_1", "ses_9"])
+  })
+
   test("a just-created subagent survives trimming so its parent can find it", () => {
     const parent = session({ id: "ses_5", title: "Parent", time: { created: 5, updated: 5 } })
-    const draft = state({ session: [parent, older()], limit: 2 })
+    const draft = state({ session: [parent, older()], limit: 2, message: {} })
 
     apply(draft, {
       type: "session.created",

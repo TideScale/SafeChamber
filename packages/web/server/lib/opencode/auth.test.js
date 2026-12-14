@@ -1,7 +1,83 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import http from 'node:http';
 
-import { configureOpenCodeCredentials, getProviderAuth, getStoredLogin, openCodeCredentialSource, projectCredentialEntries, projectEnvironmentKeys, readLaunchEnvironment, readOpenCodeCredentials, renewStoredLogin } from './auth.js';
+import { configureOpenCodeCredentials, getProviderAuth, getStoredCredential, getStoredLogin, importStoredApiKey, openCodeCredentialSource, projectCredentialEntries, projectEnvironmentKeys, readLaunchEnvironment, readOpenCodeCredentials, readStoredApiKeys, renewStoredCredential, renewStoredLogin } from './auth.js';
+
+it('imports only stored keys and preserves the active OAuth login', async () => {
+  const oauth = entry('openai', true, { type: 'oauth', methodID: 'device', refresh: 'fixture-refresh', access: 'fixture-access', expires: 0 });
+  let rows = [oauth, entry('openai', false, { type: 'key', key: 'fixture-old-key' })];
+  configureOpenCodeCredentials({
+    list: async () => rows,
+    listEnvironmentKeys: async () => ({ anthropic: 'fixture-launch-key' }),
+    create: async (input) => {
+      const created = { ...input, id: 'cred_imported', active: input.activate };
+      rows.push(created);
+      return created;
+    },
+    remove: async (id) => { rows = rows.filter((row) => row.id !== id); },
+  });
+  try {
+    expect(await readStoredApiKeys()).toEqual({ keys: new Map([['openai', { key: 'fixture-old-key' }]]), ambiguous: [] });
+    const result = await importStoredApiKey('openai', (current) => ({ result: current?.key, next: { key: 'fixture-new-key' } }));
+    expect(result).toBe('fixture-old-key');
+    expect(rows).toEqual([oauth, expect.objectContaining({ id: 'cred_imported', active: false, value: { type: 'key', key: 'fixture-new-key' } })]);
+    rows.push(entry('openai', false, { type: 'key', key: 'another-fixture-key' }));
+    expect(await readStoredApiKeys()).toEqual({ keys: new Map(), ambiguous: ['openai'] });
+    await expect(importStoredApiKey('openai', () => ({ result: undefined, next: null }))).rejects.toThrow('multiple stored');
+    expect(rows).toHaveLength(3);
+  } finally {
+    configureOpenCodeCredentials(null);
+  }
+});
+
+it('finishes a key replacement that stopped after creating the new key', async () => {
+  const old = { ...entry('openai', false, { type: 'key', key: 'fixture-old-key' }), id: 'cred_old' };
+  let rows = [old];
+  let crash = true;
+  configureOpenCodeCredentials({
+    list: async () => rows,
+    create: async (input) => {
+      const created = { ...input, active: true };
+      rows.push(created);
+      if (crash) throw new Error('interrupted');
+      return created;
+    },
+    remove: async (id) => { rows = rows.filter((row) => row.id !== id); },
+  });
+  try {
+    const replace = () => importStoredApiKey('openai', (current) => ({
+      result: current?.key, next: current?.key === 'fixture-old-key' ? { key: 'fixture-new-key' } : undefined,
+    }));
+    await expect(replace()).rejects.toThrow('interrupted');
+    expect(rows.map((row) => row.id)).toEqual(['cred_old', 'cred_old-sync-1']);
+    expect(await readStoredApiKeys()).toEqual({ keys: new Map([['openai', { key: 'fixture-new-key' }]]), ambiguous: [] });
+    crash = false;
+    expect(await replace()).toBe('fixture-new-key');
+    expect(rows).toEqual([expect.objectContaining({ id: 'cred_old-sync-1', value: { type: 'key', key: 'fixture-new-key' } })]);
+    await importStoredApiKey('openai', () => ({ result: undefined, next: { key: 'fixture-third-key' } }));
+    expect(rows.map((row) => row.id)).toEqual(['cred_old-sync-2']);
+  } finally {
+    configureOpenCodeCredentials(null);
+  }
+});
+
+it('does not import a provider key after OpenCode switches during the credential read', async () => {
+  let connection = 'first';
+  let writes = 0;
+  configureOpenCodeCredentials({
+    connectionId: () => connection,
+    list: async () => { connection = 'second'; return []; },
+    create: async () => { writes++; },
+    remove: async () => { writes++; },
+  });
+  try {
+    await expect(importStoredApiKey('openai', () => ({ result: undefined, next: { key: 'fixture-key' } })))
+      .rejects.toThrow('OpenCode credentials are unavailable');
+    expect(writes).toBe(0);
+  } finally {
+    configureOpenCodeCredentials(null);
+  }
+});
 
 const entry = (integrationID, active, value, label = 'default') => ({ id: `cred_${integrationID}_${active}`, integrationID, label, active, value });
 
@@ -311,5 +387,69 @@ describe('renewStoredLogin', () => {
     await expect(renewStoredLogin('openai', async () => ({}))).rejects.toThrow('not connected');
     configureOpenCodeCredentials({ list: async () => rows });
     await expect(renewStoredLogin('openai', async () => ({}))).rejects.toThrow('cannot write');
+  });
+
+  it('renewStoredCredential renews an inactive OAuth account by ID without activating it, preserves label, and handles concurrent OpenCode refreshes', async () => {
+    const secondary = {
+      id: 'cred_openai_secondary',
+      integrationID: 'openai',
+      label: 'Personal ChatGPT',
+      active: false,
+      value: { ...oauth, access: 'at-sec-old', refresh: 'rt-sec-old', expires: 1791500000000 },
+    };
+    rows.push(secondary);
+
+    const renewed = await renewStoredCredential('cred_openai_secondary', async (login) => {
+      expect(login.refresh).toBe('rt-sec-old');
+      return { access: 'at-sec-new', refresh: 'rt-sec-new', expires: 1791609900000, metadata: oauth.metadata };
+    });
+    expect(renewed).toEqual({
+      credentialID: 'cred_made_1',
+      login: { methodID: 'chatgpt-token-sharing', access: 'at-sec-new', expires: 1791609900000, metadata: oauth.metadata },
+    });
+    // Original active account stayed active; replacement kept activate: false and label.
+    expect(rows.find((row) => row.id === 'cred_openai_old')?.active).toBe(true);
+    expect(rows.find((row) => row.id === 'cred_made_1')).toEqual({
+      id: 'cred_made_1',
+      integrationID: 'openai',
+      label: 'Personal ChatGPT',
+      active: false,
+      value: { ...oauth, access: 'at-sec-new', refresh: 'rt-sec-new', expires: 1791609900000 },
+    });
+    expect(rows.find((row) => row.id === 'cred_openai_secondary')).toBeUndefined();
+
+    // Non-existent or API key credentials return null without writing.
+    await expect(getStoredCredential('missing')).resolves.toBeNull();
+    await expect(renewStoredCredential('missing', async () => { throw new Error('must not run'); })).resolves.toBeNull();
+
+    // Meanwhile refresh wins and drops exchanged tokens.
+    const meanwhileResult = await renewStoredCredential('cred_openai_old', async () => {
+      rows[0] = { ...rows[0], value: { ...oauth, access: 'at-opencode-won', refresh: 'rt-opencode-won', expires: 1791699900000 } };
+      return { access: 'at-stale', refresh: 'rt-stale', expires: 1791603600000 };
+    });
+    expect(meanwhileResult).toEqual({
+      credentialID: 'cred_openai_old',
+      login: { methodID: 'chatgpt-token-sharing', access: 'at-opencode-won', expires: 1791699900000, metadata: oauth.metadata },
+    });
+
+    // Concurrent renewStoredLogin and renewStoredCredential on the same active row share one exchange,
+    // and a concurrent label rename during the exchange is preserved on the replacement row.
+    let exchangeCount = 0;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const sharedExchange = async () => {
+      exchangeCount += 1;
+      await gate;
+      rows[0] = { ...rows[0], label: 'Renamed Work ChatGPT' };
+      return { access: 'at-shared', refresh: 'rt-shared', expires: 1791799900000, metadata: oauth.metadata };
+    };
+    const p1 = renewStoredCredential('cred_openai_old', sharedExchange);
+    const p2 = renewStoredLogin('openai', sharedExchange);
+    release();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(exchangeCount).toBe(1);
+    expect(r1?.login.access).toBe('at-shared');
+    expect(r2?.access).toBe('at-shared');
+    expect(rows.find((row) => row.id === r1?.credentialID)?.label).toBe('Renamed Work ChatGPT');
   });
 });

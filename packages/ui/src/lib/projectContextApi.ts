@@ -61,11 +61,12 @@ export interface ProjectNote {
   planId?: string;
 }
 
-interface ProjectContextData {
+export interface ProjectContextData {
   notes: ProjectNote[];
   todos: ProjectTodoItem[];
   plans: ProjectPlanLink[];
   sharedPlansDir: string | null;
+  sharedPlansError: string | null;
   notesTodosStore: ProjectNotesTodosStore | null;
 }
 
@@ -126,17 +127,31 @@ const requireProjectId = (project: ProjectRef): string => {
   return projectId;
 };
 
-const readErrorMessage = async (response: Response, fallback: string): Promise<string> => {
-  try {
-    const payload = await response.json() as { error?: unknown } | null;
-    if (payload && typeof payload.error === 'string' && payload.error.trim()) {
-      return payload.error;
-    }
-  } catch {
-    // Fall through to the generic message.
+const PLAN_FILE_TOO_LARGE = 'plan_file_too_large';
+
+export class ProjectPlanTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProjectPlanTooLargeError';
   }
-  return `${fallback} (${response.status})`;
+}
+
+const readError = async (response: Response, fallback: string): Promise<{ message: string; code: string | null }> => {
+  try {
+    const payload = await response.json() as { error?: unknown; code?: unknown } | null;
+    const code = payload && typeof payload.code === 'string' ? payload.code : null;
+    if (payload && typeof payload.error === 'string' && payload.error.trim()) {
+      return { message: payload.error, code };
+    }
+    return { message: `${fallback} (${response.status})`, code };
+  } catch {
+    return { message: `${fallback} (${response.status})`, code: null };
+  }
 };
+
+const readErrorMessage = async (response: Response, fallback: string): Promise<string> => (
+  (await readError(response, fallback)).message
+);
 
 const parseContext = (payload: unknown): ProjectContextData => {
   const record = payload as Partial<ProjectContextData> | null;
@@ -149,6 +164,7 @@ const parseContext = (payload: unknown): ProjectContextData => {
     todos: Array.isArray(record.todos) ? record.todos : [],
     plans: Array.isArray(record.plans) ? record.plans.map(toPlanLink) : [],
     sharedPlansDir: typeof record.sharedPlansDir === 'string' ? record.sharedPlansDir : null,
+    sharedPlansError: typeof record.sharedPlansError === 'string' ? record.sharedPlansError : null,
     notesTodosStore: store !== null && NOTES_TODOS_STORE_TOKEN.test(store) ? store : null,
   };
 };
@@ -334,7 +350,9 @@ export const fetchProjectPlan = async (
     return null;
   }
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response, 'Failed to read plan'));
+    const { message, code } = await readError(response, 'Failed to read plan');
+    if (response.status === 413 && code === PLAN_FILE_TOO_LARGE) throw new ProjectPlanTooLargeError(message);
+    throw new Error(message);
   }
   return await response.json() as ProjectPlanContent;
 };

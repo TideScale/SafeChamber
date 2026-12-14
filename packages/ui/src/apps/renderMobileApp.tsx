@@ -13,12 +13,14 @@ import { getDeviceInfo } from '@/lib/device';
 import { markAppBootReady } from './appBootReady';
 import { initializeSharedPreferences } from './initializeSharedPreferences';
 import { installMobileWidgetSnapshotBridge } from './mobileWidgetSnapshot';
+import { seedHostStatusWhenSessionListLoads } from '@/sync/host-session-status-seed';
 import { I18nProvider } from '@/lib/i18n';
 import { preloadMarkdownRenderer } from '@/components/chat/markdownRendererLoader';
 import { SessionAuthGate } from '@/components/auth/SessionAuthGate';
 import { MobileApp } from './MobileApp';
 import { ServerUnavailableScreen } from '@/components/connection/ServerUnavailableScreen';
-import { startServerAvailabilityWatch } from '@/lib/serverAvailability';
+import { startConnectionRecoveryWatch } from '@/components/connection/watchConnectionRecovery';
+import { installPenDragRelay } from '@/lib/penDragRelay';
 
 export function renderMobileApp(apis: RuntimeAPIs) {
   window.__OPENCHAMBER_SURFACE__ = 'mobile';
@@ -29,6 +31,8 @@ export function renderMobileApp(apis: RuntimeAPIs) {
   });
 
   installMobileWidgetSnapshotBridge();
+  installPenDragRelay();
+  seedHostStatusWhenSessionListLoads();
 
   getDeviceInfo();
 
@@ -44,7 +48,7 @@ export function renderMobileApp(apis: RuntimeAPIs) {
     : apis;
 
   const app = <FireworksProvider><MobileApp apis={resolvedApis} /></FireworksProvider>;
-  startServerAvailabilityWatch();
+  startConnectionRecoveryWatch();
 
   createRoot(rootElement).render(
     <StrictMode>
@@ -53,7 +57,7 @@ export function renderMobileApp(apis: RuntimeAPIs) {
           <ThemeProvider>
             <DiffWorkerProvider>
               {isNativeShell ? app : <SessionAuthGate>{app}</SessionAuthGate>}
-              <ServerUnavailableScreen apis={resolvedApis} />
+              {isNativeShell ? null : <ServerUnavailableScreen apis={resolvedApis} />}
             </DiffWorkerProvider>
           </ThemeProvider>
         </ThemeSystemProvider>

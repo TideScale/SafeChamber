@@ -1,3 +1,4 @@
+import * as os from 'os';
 import * as path from 'path';
 
 import {
@@ -10,7 +11,10 @@ import {
 import type { ProjectStartCommandSource } from '../../web/server/lib/opencode/project-start-command.js';
 import { getOpenChamberDataDir } from './openchamberSessionState';
 
-export const openCodeTrust = createOpenCodeTrust({ storePath: path.join(getOpenChamberDataDir(), 'opencode-trust.json') });
+export const openCodeTrust = createOpenCodeTrust({
+  storePath: path.join(getOpenChamberDataDir(), 'opencode-trust.json'),
+  ownFolderRoots: [path.join(os.homedir(), '.config', 'openchamber', 'chats')],
+});
 
 export type OpenCodeTrustGuard = Pick<OpenCodeTrust, 'refusalFor'>;
 
@@ -77,6 +81,53 @@ export const assertOpenCodeDirectoryTrusted = async (
   if (refusal) {
     throw refusalErrorFromAnswer(refusal);
   }
+};
+
+type OpenCodeTrustReviewOffer = {
+  show: (message: string, ...actions: string[]) => PromiseLike<string | undefined>;
+  review: (directory: string) => void | Promise<void>;
+  message: string;
+  reviewLabel: string;
+};
+
+export const offerOpenCodeTrustReview = (directory: string | undefined, offer: OpenCodeTrustReviewOffer): void => {
+  if (!directory) {
+    void offer.show(offer.message);
+    return;
+  }
+  void Promise.resolve(offer.show(offer.message, offer.reviewLabel)).then((picked) => {
+    if (picked === offer.reviewLabel) return offer.review(directory);
+  }).catch((error: Error) => {
+    console.warn('[opencode-trust] Could not open the folder trust review:', error.message);
+  });
+};
+
+export const createTrustReviewDelivery = (send: (directory: string) => void) => {
+  let webviewReady = false;
+  let waitingDirectory: string | undefined;
+  const deliver = (): void => {
+    if (!webviewReady || waitingDirectory === undefined) return;
+    const directory = waitingDirectory;
+    waitingDirectory = undefined;
+    send(directory);
+  };
+  return {
+    request: (directory: string): void => {
+      waitingDirectory = directory;
+      deliver();
+    },
+    webviewReady: (): void => {
+      webviewReady = true;
+      deliver();
+    },
+    webviewOpening: (): void => {
+      webviewReady = false;
+    },
+    webviewClosed: (): void => {
+      webviewReady = false;
+      waitingDirectory = undefined;
+    },
+  };
 };
 
 export const guardProjectStartCommandSource = (

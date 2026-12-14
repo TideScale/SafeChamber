@@ -6,7 +6,9 @@ import { I18nProvider } from '@/lib/i18n';
 import { EMPTY_GUEST_MARK_INDEX, type GuestMarkEntry } from '@/lib/guests/marks';
 import { useGuestMarksStore } from '@/lib/guests/marks-store';
 import type { InstalledGuest } from '@/lib/guests/types';
+import { useGitStore } from '@/stores/useGitStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
+import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import type { SessionGroup } from '../types';
 
@@ -179,4 +181,63 @@ test('a mark of an extension limited to folders shows only while the row or its 
 
   await act(async () => showMarks([limited(['/elsewhere'])], entries));
   expect(drawn()).toEqual([]);
+});
+
+test('a machine worktree is named like a local one, with the machine only as a mark and in its tooltip', async () => {
+  const sessionNode = (id: string, directory: string): SessionGroup['sessions'][number] => ({
+    // SAFETY: the row reads only ids, folders, times and metadata of its sessions.
+    session: { id, title: `Fix login ${id}`, directory, time: { created: 1, updated: 1 } } as SessionGroup['sessions'][number]['session'],
+    children: [],
+    worktree: null,
+  });
+  const openLabel = () => host.querySelector('[aria-label^="Open "]')?.getAttribute('aria-label');
+  const directory = '/nodes/f0f00f5875a1/home/me/app-fix';
+  const workButtons = () => Array.from(host.querySelectorAll('button')).flatMap((button) => {
+    const label = button.getAttribute('aria-label') ?? '';
+    return label === 'Track as in work' || label === 'Mark done' ? [label] : [];
+  });
+  const machineRow = (detailed: boolean) => (
+    <I18nProvider>
+      <WorktreeWorkRow
+        group={{
+          id: `node:${directory}`, label: 'app-fix', branch: null, description: null, isMain: false, worktree: null, directory,
+          machine: { nodeId: 'f0f00f5875a1', name: 'island', directory },
+          sessions: [sessionNode('m1', directory), sessionNode('m2', directory)],
+        }}
+        groupKey={`project-a:node:${directory}`} projectId="project-a" depth={0} detailed={detailed} mixed={false} inPinnedZone={false}
+        collapsed={false} empty={false} alwaysShowActions={false} mobileVariant={false} onToggle={noop} setSessionSwitcherOpen={noop}
+      />
+    </I18nProvider>
+  );
+  const originalGit = useGitStore.getState();
+  const originalNameByBranch = useSessionDisplayStore.getState().worktreeNameByBranch;
+  try {
+    useGitStore.setState({ directories: new Map(originalGit.directories).set(directory, {
+      isGitRepo: true, repoUnreadable: null, linesOwed: false,
+      status: { current: 'fix/login', tracking: null, ahead: 0, behind: 0, files: [], isClean: true },
+      branches: null, log: null, identity: null, diffCache: new Map(), indexRevision: 0,
+      lastRepoCheckAt: 0, lastStatusFetch: 0, lastStatusChange: 0, lastLogFetch: 0, lastBranchesFetch: 0, lastIdentityFetch: 0,
+      logMaxCount: 25, askedRemoteOnlyBranches: [],
+      isLoadingStatus: false, isLoadingLog: false, isLoadingBranches: false, isLoadingIdentity: false,
+    }) });
+    // Its session's title stands in for the task name a local worktree has; the branch is the machine's own Git answer.
+    for (const [nameByBranch, name, line] of [[false, 'Fix login m1', 'fix/login'], [true, 'fix/login', 'Fix login m1']] as const) {
+      useSessionDisplayStore.setState({ worktreeNameByBranch: nameByBranch });
+      await act(async () => root.render(machineRow(false)));
+      expect(workButtons()).toEqual(['Track as in work']);
+      expect(openLabel()).toBe(`Open ${name}`);
+      expect(host.querySelector('[aria-label="Worktree"]')).not.toBeNull();
+      expect(host.textContent).not.toContain('app-fix');
+      expect(host.textContent).not.toContain('island');
+      expect(host.querySelector('[aria-label="Machine: island"]')).not.toBeNull();
+
+      await act(async () => root.render(machineRow(true)));
+      expect(host.textContent).toContain(line);
+      expect(host.textContent).not.toContain('island');
+      expect(host.querySelector('[aria-label="Machine: island"]')).not.toBeNull();
+    }
+  } finally {
+    useGitStore.setState(originalGit, true);
+    useSessionDisplayStore.setState({ worktreeNameByBranch: originalNameByBranch });
+  }
 });

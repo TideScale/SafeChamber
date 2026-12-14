@@ -9,13 +9,12 @@ import { useFreshestSourceControlVisualSummaryForBranch } from '@/stores/useGitH
 import { useSessionMessages } from '@/sync/sync-context';
 import { useContextWindowLimits } from '@/hooks/useContextWindowLimits';
 import { useUIStore } from '@/stores/useUIStore';
-import { useProjectsStore } from '@/stores/useProjectsStore';
-import { resolveProjectForSessionDirectory } from '@/lib/projectResolution';
-import { useSpaceProjectDirectory } from '@/lib/spaces/spaces-store';
 import { useSpaceNameOf } from '@/lib/spaces/space-mark';
-import { useDraftSpaceTarget } from '@/lib/spaces/useDraftSpaceTarget';
+import { useSessionProjectLabel } from '@/components/session/useSessionProjectLabel';
+import { useDraftRemoteTarget } from '@/lib/locations/useDraftRemoteTarget';
+import { nodeIdOfLocation } from '@/lib/locations/location';
+import { useNodeMark } from '@/lib/locations/nodes-store';
 import { panelContentDirectory } from '@/lib/spaces/space-creation-requests';
-import { useSessionUIStore } from '@/sync/session-ui-store';
 import { resolveUsageTone } from '@/lib/quota';
 import { sessionEvents } from '@/lib/sessionEvents';
 import { normalizePath } from '@/lib/pathNormalization';
@@ -71,7 +70,7 @@ export const WorkStatusPrimaryGroup: React.FC<Props> = ({ sessionId, directory, 
   const fetchStatus = useGitStore((state) => state.fetchStatus);
   const clearDiffCache = useGitStore((state) => state.clearDiffCache);
 
-  const draftSpace = useDraftSpaceTarget();
+  const draftSpace = useDraftRemoteTarget();
   const repositoryDirectory = sessionId ? directory : panelContentDirectory(draftSpace, directory);
   const { gitDirectory } = useNestedGitDirectory(repositoryDirectory, { enabled: showRepository });
 
@@ -132,23 +131,10 @@ export const WorkStatusPrimaryGroup: React.FC<Props> = ({ sessionId, directory, 
     return gitDirectory.startsWith(rootPrefix) ? gitDirectory.slice(rootPrefix.length) : gitDirectory;
   }, [gitDirectory, repositoryDirectory]);
 
-  const availableWorktreesByProject = useSessionUIStore((state) => state.availableWorktreesByProject);
-  const spaceProjectDirectory = useSpaceProjectDirectory(directory);
   const spaceName = useSpaceNameOf(directory);
-  const projectLabel = useProjectsStore(
-    React.useCallback((state) => {
-      const project = resolveProjectForSessionDirectory(
-        state.projects,
-        availableWorktreesByProject,
-        directory,
-        spaceProjectDirectory,
-      );
-      if (!project) return null;
-      return project.label?.trim()
-        || project.path.split('/').filter(Boolean).pop()
-        || project.path;
-    }, [availableWorktreesByProject, directory, spaceProjectDirectory]),
-  );
+  const machineMark = useNodeMark(nodeIdOfLocation(directory));
+  const machineName = machineMark ? machineMark.name || t('sessions.sidebar.grouping.machineUnnamed') : null;
+  const projectLabel = useSessionProjectLabel(sessionId, directory);
 
   const prSummary = useFreshestSourceControlVisualSummaryForBranch(gitDirectory, branch);
   const prUrl = prSummary?.url ?? null;
@@ -241,7 +227,7 @@ export const WorkStatusPrimaryGroup: React.FC<Props> = ({ sessionId, directory, 
     : null;
   const showCostBreakdown = cost !== null && subagentCount > 0 && subagentCost > 0;
   const hasSession = showSession && (contextUsage !== null || cost !== null || Boolean(goalRow));
-  const hasRepository = showRepository && Boolean(spaceName || branch || changed || prSummary || attentionLabel);
+  const hasRepository = showRepository && Boolean(spaceName || machineName || branch || changed || prSummary || attentionLabel);
 
   useReportWorkStatusPresence('session-repository', hasSession || hasRepository);
 
@@ -305,6 +291,7 @@ export const WorkStatusPrimaryGroup: React.FC<Props> = ({ sessionId, directory, 
           {attentionLabel ? <WorkStatusCallout>{attentionLabel}</WorkStatusCallout> : null}
 
           {spaceName ? <WorkStatusRow icon="instance" label={spaceName} labelDir="auto" tooltip={t('sessions.sidebar.group.space')} /> : null}
+          {machineName ? <WorkStatusRow icon="server" label={machineName} labelDir="auto" tooltip={t('sessions.sidebar.group.machine')} /> : null}
 
           {branch ? (
             <WorkStatusRow

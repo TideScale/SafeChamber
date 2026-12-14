@@ -1,8 +1,3 @@
-
-export const resolveFollowGlideTarget = (end: number, scroll: number): number | null => (
-    end - scroll <= 1 ? null : Math.max(0, end)
-);
-
 export const resolveFollowStop = (
     target: number,
     stop: { readonly limit: number; readonly bottom: number },
@@ -27,3 +22,21 @@ export const resolvePageRevealTarget = (
     const clamped = Math.max(0, target);
     return Math.abs(clamped - scroll) <= 1 ? null : clamped;
 };
+
+export const pinEndAtRest = (node: HTMLElement): void => {
+    const end = node.scrollHeight - node.clientHeight;
+    if (end - node.scrollTop <= 1) return;
+    node.scrollTop = end;
+};
+
+let reducedMotionQuery: MediaQueryList | null | undefined;
+const prefersReducedMotion = (): boolean => {
+    if (reducedMotionQuery === undefined) {
+        const browserWindow = globalThis.window;
+        reducedMotionQuery = browserWindow?.matchMedia
+            ? browserWindow.matchMedia('(prefers-reduced-motion: reduce)')
+            : null;
+    }
+    return reducedMotionQuery?.matches === true;
+};
+export const followScrollBehavior = (): ScrollBehavior => (prefersReducedMotion() ? 'auto' : 'smooth');

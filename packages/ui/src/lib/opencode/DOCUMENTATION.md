@@ -21,6 +21,14 @@ generic rendering.
   tool timer and agent/model after them on one truncated line.
 - `getSessionMessage` reads only the requested session. Pins, message references
   and linked-message existence checks must retain this strict behavior.
+- A cold history read can ask an OpenChamber proxy for the transcript window
+  in the first page. A short page is terminal unless the individual response
+  confirms it was cut. A host capability alone cannot confirm that an older
+  server inside an isolated space cut the page.
+- Inline raster images on prompts enter history as a Blob and an identity
+  derived from the part ID. Chat previews lease browser URLs while mounted
+  and revoke them on cleanup. Restoring a prompt to the composer or replaying
+  it to another model encodes only those attachments at the destination.
 - `getToolContentMessage` is reserved for `completeToolContent`, which checks
   that the displayed transcript already holds the message and a shelled result.
   It projects the result into that transcript without changing other readers.
@@ -89,7 +97,12 @@ generic rendering.
   is admitted or failed, so they cannot change what it runs with. The composer
   passes `resolveSelection`, so which writes a send skips is decided after
   that wait, against what the session runs on then. `sendCommand` takes the
-  same place in that order, without resends. Each request
+  same place in that order, without resends. Every synthetic record
+  `sendMessage` admits before its prompt gets an ID from this client,
+  recorded by `noteSentMessage` as the sync layer records each local row's
+  ID, so the reducer can tell the send's own context (Magic Prompt
+  instructions, the skill fallback instruction) from another client's
+  records when the prompt's echo comes late. Each request
   of a send, including every resend, first checks that runtime instance, so a
   switch away and back stops it; a send captured on a runtime the user left
   does not hold back sends to the new one, and other sessions never wait. The
@@ -129,6 +142,7 @@ generic rendering.
   states. Text and reasoning ordinals count separately by kind, and tool parts
   use call IDs. A text item followed by another content item is sealed even
   while its message remains open, keeping its final line visible after reload.
+- Use the provider request's start time for live and stored assistant messages so replay leaves their sequence intact.
 - Inbox projection marks user and synthetic rows pending until a delivery event
   or a history read confirms them. An enqueue echo does not prove delivery.
 - Local interrupted message and tool closures yield to later server completions.
@@ -152,14 +166,15 @@ generic rendering.
 - Config folding preserves named entries from lower-priority documents. Policy
   decisions read every document because the effective document retains only the
   last policy list. Policy ordering and legacy resource spellings mirror
-  OpenCode; connected Console workspace statements are outside this read.
+  OpenCode. The pinned OpenCode returns a connected Console workspace's config
+  as one more document, so its policies are read too; that document can come
+  without a file path, and Settings then names no deciding file.
+  Provider policy matching uses the server's config paths to follow Windows
+  case-insensitive matching even when Settings runs on a different device.
 
 ### Transcript and result contracts
 
-- Message lookup walks cursor pages until a match or exhaustion, with a repeated
-  cursor ending the walk. A fixed window cannot prove absence because plumbing
-  messages can displace conversation records. Evicted history resumes from the
-  oldest retained message using OpenCode's cursor format.
+- Message lookup walks cursor pages until a match or exhaustion. Callers that need proof of absence, such as `/fork`, follow the server cursor with the default page size. An explicit limit makes the SDK adapter drop the cursor on a short page, which cannot prove exhaustion. These lookups reject a repeated cursor or an empty page that promises more history. They also verify the anchor of an empty continuation: OpenCode returns an empty page both at the start of history and when a concurrent revert deletes the anchor. If that record no longer exists, the read fails. Other lookups stop at a repeated cursor. Evicted history resumes from the oldest retained message using OpenCode's cursor format.
 - Context records are admitted before their prompt or slash command. Visible
   context IDs precede the prompt ID. A staged revert commits before any context
   is admitted because committing deletes records beyond its boundary. The
@@ -190,11 +205,20 @@ generic rendering.
 
 ### Catalogs and tool input
 
+- Model catalog reads, including image models, wait for the plugins of each contributing location.
+  After an empty plugin list, a successful empty `debug.location.list` allows
+  the read to proceed for backends without native locations. Native OpenCode
+  registers the location before answering the plugin request, so a cold
+  native catalog still waits for activation. An inventory probe runs alongside
+  plugin polling, so neither a stalled probe nor a transient plugin retry failure
+  delays a native catalog after activation. A successful empty probe can release
+  a stalled plugin retry. A failed inventory probe does not bypass the wait.
+  A failed plugin read is retried only while the inventory probe is pending.
 - Integration snapshots belong to the runtime and the directory they were read
   for (the Providers page reads for the project selected in Settings), and are
   provisional when Settings opens. A read first waits for that location's
   plugins (`requireLocationPlugins`), because a location OpenCode has not opened
-  yet lists no integrations until they load. Credential writes and credential events trigger replacement reads;
+  yet lists no integrations until they load. Credential writes, credential and integration events, config invalidation, and unreplayed stream gaps trigger replacement reads for mounted Providers pages;
   earlier reads cannot overwrite later ones. A failed web-search-provider read
   keeps integrations visible rather than filtering out possible model providers.
 - Plugin inventories throw on failed reads. Checks retain the last outdated
@@ -206,6 +230,11 @@ generic rendering.
   spilled-action recovery so a page the server waits on also appears in chat.
   Other multi-action tools do not recover spilled actions. Shared-page JSON text
   is decoded once, as on the server.
+- A question call's `questions` sent as JSON text or as one object reads as the
+  list OpenCode repairs it to before the tool runs (`askedQuestions`): OpenCode
+  stores the call as the model sent it, so a strict array read left the row of
+  a question the user was really asked without its count and its questions.
+  A call without `questions` stays unread: OpenCode rejects it.
 - Render-page title extraction and secret-run command formatting match their
   server implementations. Waiting pages survive interruption; shared pages
   appear as cards and cannot wait for answers in this chat. User-facing cards
@@ -220,6 +249,12 @@ generic rendering.
   provider filtering. Unsupported connection forms remain with OpenCode's
   connect flow. Unknown result or consent shapes fall back to generic rendering,
   and failed reads never become empty inventories.
+- MCP Apps (OpenCode's `mcp_apps` flag): `mcp-apps.ts` reads the view a tool
+  attached from the call's `metadata.mcpApp`, and from each completed row of a
+  Code Mode script's `metadata.toolCalls` whose own `metadata.mcpApp` carries
+  one (a row holds its inner call's metadata), keyed by the row's
+  index so a running script's updates keep each view. Only `ui://` views of
+  completed calls count. The host that draws them is `lib/mcpApps`.
 
 ## Decisions
 

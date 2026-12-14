@@ -3,9 +3,16 @@ import express from 'express';
 import request from 'supertest';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { createRemoteClientAuthRuntime } from '../client-auth/remote-clients.js';
+import { rememberRequestAccount } from '../client-auth/client-connections.js';
 import { createGitRepositoryCredentialRuntime } from '../git/repository-credential-runtime.js';
 import { createTunnelAuth } from '../tunnels/tunnel-auth.js';
 import { registerAuthAndAccessRoutes, registerCommonRequestMiddleware, registerHttpResponseDiagnostics, registerServerStatusRoutes, registerSettingsUtilityRoutes } from './core-routes.js';
+import { registerAgentsOffRoute } from '../client-auth/agents-off-route.js';
+import { registerHubExchangeRoute } from '../client-auth/hub-exchange-route.js';
 import { createPluginNotificationEmitter, registerNotificationEmitRoutes } from '../notifications/emit-route.js';
 import { createServerDiagnosticJournal } from '../diagnostics/server-journal.js';
 import { createUiAuth } from '../ui-auth/ui-auth.js';
@@ -741,6 +748,14 @@ describe('core-routes', () => {
     });
   });
 
+  it('provides the signing identity for a pairing link with no relay candidate', async () => {
+    const serverId = 'a'.repeat(43);
+    const { app } = createPairingRouteApp({ getServerId: async () => serverId });
+    const response = await request(app).post('/api/client-auth/pairing/sessions')
+      .set('Host', 'runtime.example').send({ allowedClientKinds: ['hub'], includeRelay: false }).expect(201);
+    expect(response.body.server).toMatchObject({ serverId, candidates: [{ type: 'lan' }] });
+  });
+
   it('advertises the caller-supplied serverUrl first and keeps the request origin as a fallback candidate', async () => {
     const { app } = createPairingRouteApp();
 
@@ -854,6 +869,23 @@ describe('core-routes', () => {
     expect(dependencies.clientPairingRuntime.cancelPairingSession).not.toHaveBeenCalled();
   });
 
+  it('adds no device from an account session, because the device would outlive the account access', async () => {
+    const { app, dependencies } = createPairingRouteApp();
+    dependencies.uiAuthController.resolveAuthContext.mockImplementation(async (req) => {
+      rememberRequestAccount(req, { accountId: 'acc_1', accessEpoch: 1, browserDeviceId: 'browser_1' });
+      return { type: 'session', token: 'account-session' };
+    });
+
+    const pairing = await request(app).post('/api/client-auth/pairing/sessions').send({ label: 'Phone' }).expect(403);
+    const client = await request(app).post('/api/client-auth/clients').send({ label: 'Laptop' }).expect(403);
+    await request(app).get('/api/client-auth/pairing/transports').expect(200);
+
+    expect(pairing.body).toEqual({ error: 'A paired device is a local way in; add it after signing in with the password', code: 'account_session' });
+    expect(client.body.code).toBe('account_session');
+    expect(dependencies.clientPairingRuntime.createPairingSession).not.toHaveBeenCalled();
+    expect(dependencies.remoteClientAuthRuntime.createClient).not.toHaveBeenCalled();
+  });
+
   it('redeems pairing sessions with no-store response and generic errors', async () => {
     const { app, dependencies } = createPairingRouteApp();
 
@@ -935,6 +967,76 @@ describe('core-routes', () => {
       .send({ pairingId: 'pair_rate', secret: 'wrong-after-reset' })
       .expect(400, { error: 'Invalid or expired pairing session' });
     expect(dependencies.clientPairingRuntime.redeemPairingSession).toHaveBeenCalledTimes(11);
+  });
+
+  describe('account connect grant redeem', () => {
+    const ownerGrant = {
+      status: 'ok',
+      account: { id: 'acc_1', email: 'owner@example.com', name: 'Owner' },
+      device: { id: 'dev_1', name: 'Owner iPhone', kind: 'mobile', platform: 'ios' },
+      access: 'owner',
+    };
+
+    const createGrantApp = async (verifyAccountGrant) => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'openchamber-account-grant-test-'));
+      const remoteClientAuthRuntime = createRemoteClientAuthRuntime({
+        fsPromises: fs,
+        path,
+        crypto,
+        storePath: path.join(dir, 'remote-clients.json'),
+      });
+      const overrides = { remoteClientAuthRuntime };
+      if (verifyAccountGrant) overrides.verifyAccountGrant = verifyAccountGrant;
+      const { app } = createPairingRouteApp(overrides);
+      return { app, dir, remoteClientAuthRuntime };
+    };
+
+    it('mints a client token that carries the verified account and device', async () => {
+      const verifyAccountGrant = vi.fn(async () => ownerGrant);
+      const { app, dir, remoteClientAuthRuntime } = await createGrantApp(verifyAccountGrant);
+      try {
+        const response = await request(app)
+          .post('/api/client-auth/account-grant/redeem')
+          .set('Host', 'runtime.example')
+          .send({ grant: 'oc_grant_abc', proof: { deviceId: 'dev_1', nonce: 'AAAAAAAAAAAAAAAAAAAAAA', at: 1, sig: 'A'.repeat(86) }, clientKind: 'mobile', appVersion: '2.0.0' })
+          .expect(200);
+
+        expect(verifyAccountGrant).toHaveBeenCalledWith('oc_grant_abc', { deviceId: 'dev_1', nonce: 'AAAAAAAAAAAAAAAAAAAAAA', at: 1, sig: 'A'.repeat(86) });
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(response.body).toMatchObject({
+          ok: true,
+          server: { label: 'OpenChamber', url: 'http://runtime.example', fingerprint: null },
+          client: { label: 'Owner iPhone', authMethod: 'account-grant', accountId: 'acc_1', accountDeviceId: 'dev_1', proofDeviceId: 'dev_1', devicePlatform: 'ios' },
+        });
+        const authenticated = await remoteClientAuthRuntime.authenticateBearerToken(response.body.clientToken);
+        expect(authenticated?.client).toMatchObject({ accountId: 'acc_1', accountDeviceId: 'dev_1' });
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('answers each refusal with its own error and mints nothing', async () => {
+      const cases = [
+        [undefined, { grant: 'oc_grant_abc' }, 409, 'account_required'],
+        [async () => ({ status: 'rejected', reason: 'expired' }), { grant: 'oc_grant_abc' }, 401, 'Invalid or expired connect grant'],
+        [async () => ({ status: 'unreachable' }), { grant: 'oc_grant_abc' }, 502, 'account_service_unreachable'],
+        [async () => { throw new Error('socket hang up'); }, { grant: 'oc_grant_abc' }, 502, 'account_service_unreachable'],
+        [async () => ({ ...ownerGrant, access: 'viewer' }), { grant: 'oc_grant_abc' }, 403, 'no_access'],
+        [async () => ownerGrant, { grant: 'oc_client_abc' }, 400, 'Invalid or expired connect grant'],
+        [async () => ownerGrant, { grant: `oc_grant_${'a'.repeat(120)}` }, 400, 'Invalid or expired connect grant'],
+        [async () => ({ status: 'refused', code: 'device_not_member' }), { grant: 'oc_grant_abc' }, 403, 'device_proof_refused', 'device_not_member'],
+        [async () => ({ status: 'refused', code: 'machine_not_enrolled' }), { grant: 'oc_grant_abc' }, 403, 'device_proof_refused', 'machine_not_enrolled'],
+      ];
+      for (const [verifyAccountGrant, body, status, error, code] of cases) {
+        const { app, dir, remoteClientAuthRuntime } = await createGrantApp(verifyAccountGrant);
+        try {
+          await request(app).post('/api/client-auth/account-grant/redeem').send(body).expect(status, code ? { error, code } : { error });
+          expect(await remoteClientAuthRuntime.listClients()).toEqual([]);
+        } finally {
+          await fs.rm(dir, { recursive: true, force: true });
+        }
+      }
+    });
   });
 
   it('no longer exempts preview-proxy style credentials from API auth', async () => {
@@ -1231,6 +1333,27 @@ describe('client auth routes', () => {
     expect(revoked.body.client.id).toBe(other.body.client.id);
   });
 
+  it('lets the owner turn a hub\'s agents off, and never the hub itself', async () => {
+    const app = express();
+    const hub = { id: 'hub-1', clientKind: 'hub' };
+    let authContext = { type: 'client', clientId: hub.id, client: hub };
+    const dependencies = createDependencies({ resolveAuthContext: async () => authContext });
+    dependencies.remoteClientAuthRuntime.setAgentsOff = vi.fn(async (id, agentsOff) => (id === hub.id ? { ...hub, agentsOff } : null));
+    const { runWithClientManagementAuth } = registerAuthAndAccessRoutes(app, dependencies);
+    registerAgentsOffRoute(app, { express, runWithClientManagementAuth, remoteClientAuthRuntime: dependencies.remoteClientAuthRuntime });
+    const change = (id, body) => request(app).patch(`/api/client-auth/clients/${id}`).send(body);
+
+    await change(hub.id, { agentsOff: false }).expect(403);
+    expect(dependencies.remoteClientAuthRuntime.setAgentsOff).not.toHaveBeenCalled();
+
+    authContext = { type: 'session' };
+    await change(hub.id, { agentsOff: true }).expect(200, { client: { ...hub, agentsOff: true } });
+    await change(hub.id, { agentsOff: 'yes' }).expect(400);
+    await change('phone-1', { agentsOff: true }).expect(404);
+    authContext = { type: 'client', clientId: 'desktop', client: { id: 'desktop', clientKind: 'desktop-local' } };
+    await change(hub.id, { agentsOff: false }).expect(200, { client: { ...hub, agentsOff: false } });
+  });
+
   it('lets the local desktop client list and revoke every device', async () => {
     const app = express();
     let authContext = { type: 'session' };
@@ -1294,6 +1417,68 @@ describe('client auth routes', () => {
     expect(created.body.client.label).toBe('Mobile');
   });
 
+  it('records how the creator of a client got in: this computer\'s window, the UI password, or nothing', async () => {
+    const app = express();
+    let authContext = { type: 'session' };
+    const dependencies = createDependencies({ resolveAuthContext: async () => authContext });
+    const createClient = vi.spyOn(dependencies.remoteClientAuthRuntime, 'createClient');
+    registerAuthAndAccessRoutes(app, dependencies);
+    const hub = { label: 'Hub', clientKind: 'hub', hubServerId: 'hub-server-id-0123456789' };
+
+    await request(app).post('/api/client-auth/clients').send(hub).expect(201);
+    expect(createClient).toHaveBeenLastCalledWith(expect.objectContaining({ authMethod: 'open' }));
+    dependencies.uiAuthController.enabled = true;
+    await request(app).post('/api/client-auth/clients').send(hub).expect(201);
+    expect(createClient).toHaveBeenLastCalledWith(expect.objectContaining({ authMethod: 'password' }));
+    authContext = { type: 'client', clientId: 'desktop', client: { id: 'desktop', clientKind: 'desktop-local' } };
+    await request(app).post('/api/client-auth/clients').send(hub).expect(201);
+    expect(createClient).toHaveBeenLastCalledWith(expect.objectContaining({ authMethod: 'desktop' }));
+  });
+
+  it('exchanges a paired device token for a hub token and refuses everything else', async () => {
+    const app = express();
+    let authContext = { type: 'session' };
+    let refusesHub = false;
+    const dependencies = createDependencies({ resolveAuthContext: async () => authContext });
+    const createClient = vi.spyOn(dependencies.remoteClientAuthRuntime, 'createClient');
+    const refusesClientKind = (kind) => refusesHub && kind === 'hub';
+    registerAuthAndAccessRoutes(app, { ...dependencies, refusesClientKind });
+    registerHubExchangeRoute(app, { express, uiAuthController: dependencies.uiAuthController, remoteClientAuthRuntime: dependencies.remoteClientAuthRuntime, refusesClientKind });
+    const hubServerId = 'hub-server-id-0123456789';
+    const exchange = (body = { hubServerId, label: 'Laptop' }) => request(app).post('/api/client-auth/clients/hub-exchange').send(body);
+
+    const desktop = await request(app).post('/api/client-auth/clients').send({ label: 'OpenChamber Desktop', clientKind: 'desktop' });
+    const hub = await request(app).post('/api/client-auth/clients').send({ label: 'Hub', clientKind: 'hub', hubServerId });
+    createClient.mockClear();
+
+    expect((await exchange()).status).toBe(401);
+    authContext = null;
+    expect((await exchange()).status).toBe(401);
+
+    authContext = { type: 'client', clientId: hub.body.client.id, client: hub.body.client };
+    expect((await exchange()).status).toBe(403);
+
+    authContext = { type: 'client', clientId: desktop.body.client.id, client: desktop.body.client };
+    expect((await exchange({ label: 'Laptop' })).status).toBe(400);
+    refusesHub = true;
+    const refused = await exchange();
+    expect(refused.status).toBe(403);
+    expect(refused.body.code).toBe('enterprise_mode');
+    expect(createClient).not.toHaveBeenCalled();
+
+    refusesHub = false;
+    const exchanged = await exchange();
+    expect(exchanged.status).toBe(201);
+    expect(exchanged.body.client.clientKind).toBe('hub');
+    expect(exchanged.body.token).toEqual(expect.any(String));
+    expect(createClient).toHaveBeenCalledWith({ label: 'Laptop', clientKind: 'hub', dedupeKey: `hub:${hubServerId}`, issuedBy: desktop.body.client.id, expiresAt: desktop.body.client.expiresAt, authMethod: desktop.body.client.authMethod });
+
+    createClient.mockRejectedValueOnce(Object.assign(new Error('held'), { statusCode: 403 }));
+    const held = await exchange();
+    expect(held.status).toBe(403);
+    expect(held.body.code).toBe('hub_held_by_another_device');
+  });
+
   it('requires UI-session auth for passkey registration management routes', async () => {
     const app = express();
     const dependencies = createDependencies();
@@ -1351,6 +1536,40 @@ describe('client auth routes', () => {
     expect(response.status).toBe(403);
     expect(response.body.tunnelLocked).toBe(true);
     expect(dependencies.uiAuthController.handlePasskeyRename).not.toHaveBeenCalled();
+  });
+
+  it('lets a tunnel session manage devices, and refuses the tunnel host without one', async () => {
+    const app = express();
+    const dependencies = createDependencies({ resolveAuthContext: async () => null });
+    const tunnelAuthController = createTunnelAuth();
+    tunnelAuthController.setActiveTunnel({ tunnelId: 'tunnel-1', publicUrl: 'https://tunnel.example.com' });
+    dependencies.tunnelAuthController = tunnelAuthController;
+    dependencies.clientPairingRuntime = {
+      createPairingSession: async () => ({ pairing: { id: 'pair_1', secret: 'secret' } }),
+    };
+    registerAuthAndAccessRoutes(app, dependencies);
+    const throughTunnel = (method, path) => request(app)[method](path).set('Host', 'tunnel.example.com');
+
+    for (const [method, path] of [['get', '/api/client-auth/clients'], ['post', '/api/client-auth/pairing/sessions'], ['delete', '/api/client-auth/clients/client-1']]) {
+      const refused = await throughTunnel(method, path);
+      expect(refused.status).toBe(401);
+      expect(refused.body.tunnelLocked).toBe(true);
+    }
+
+    const { token } = tunnelAuthController.issueBootstrapToken({ ttlMs: 60_000 });
+    const connected = await throughTunnel('get', `/connect?t=${token}`);
+    const cookie = connected.headers['set-cookie'][0].split(';')[0];
+    dependencies.testHooks.clients.push({ id: 'client-1', label: 'Phone', revokedAt: null });
+
+    const listed = await throughTunnel('get', '/api/client-auth/clients').set('Cookie', cookie);
+    expect(listed.status).toBe(200);
+    expect(listed.body.clients).toHaveLength(1);
+    await throughTunnel('post', '/api/client-auth/pairing/sessions').set('Cookie', cookie).send({}).expect(201);
+    await throughTunnel('delete', '/api/client-auth/clients/client-1').set('Cookie', cookie).expect(200);
+    await throughTunnel('get', '/api/passkeys').set('Cookie', cookie).expect(403);
+
+    tunnelAuthController.revokeTunnelArtifacts('tunnel-1');
+    await throughTunnel('get', '/api/client-auth/clients').set('Cookie', cookie).expect(401);
   });
 
   it('treats private LAN hosts as local even when a tunnel is active', async () => {

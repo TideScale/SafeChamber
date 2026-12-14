@@ -61,6 +61,15 @@ own data fetching and reconciliation; the layout's right slot owns column width.
   directory-only part reads a per-folder index that a usage update reuses
   (same ids and parents in the same order), so another session's spend never
   rebuilds an index over every mounted session.
+- A total is shown only when every session under it has a known cost. A child
+  the server's index lists and the window has not loaded, and a record restored
+  from the saved session list (it carries no cost), make the total unknown
+  (`isSubtreeCostKnown`): the readouts then show no cost, as for a session with
+  no spend, until the child window has read those children
+  (`sync/DOCUMENTATION.md`, *Child sessions on demand*). A subagent row whose
+  own subtree is unknown shows no cost either. Summing the unread children as
+  zero showed a session at a fraction of its spend with nothing to tell it
+  from the real total.
 - Context fill stays neutral below its warning band, because green denotes
   completion. A subagent cost split appears only when subagents exist, when it
   explains spend beyond the displayed session.
@@ -93,9 +102,9 @@ own data fetching and reconciliation; the layout's right slot owns column width.
   stamps copied onto parts, because they are not observed first-output times.
   Trailing plumbing records do not move a turn's conversation boundary. Positive
   waits below 50ms remain distinguishable from zero when formatting seconds.
-- Quota aliases identify the same billed account. `claude-agent` and
-  `claude-code` use the Claude subscription reported by `claude`; `kilocode` and
-  `kilo-code` use the Kilo Gateway account reported by `kilo`.
+- Quota aliases match providers for display, not account identities. A Claude
+  Code home or Codex CLI login can belong to a different account from the one
+  selected in OpenCode.
 - A compact usage summary prefers the provider's cap rows. When OpenRouter
   reports a monthly total and no cap, the total is the summary, so monthly
   spending cannot displace a lifetime or monthly cap. When the total is unknown
@@ -214,19 +223,14 @@ The overlay form stays inside the chat column in `ChatContainer`.
 
 ### Why the header carries context, Open In and the project action
 
-The card yields whenever a rail panel needs its room, so anything that lives
-only in the card disappears while the user reads a diff or a file. The context
-fill, the Open In app and the project action are what people check or press
-throughout a session, so the header carries them in every layout
-(`HeaderContextUsage`, `HeaderProjectControls`). Open In and the project
-action live only there: in the card the app icon had no reading of its own,
-and the action row added only the action's name, which the header button's
-tooltip shows. The context row stays in the card as well, because it carries
-what the header has no room for: the cache-warming switch, the cost at rest
-with its subagent split, and the note after a compaction. Hiding the header's
-context while the card shows the same figure was rejected: the reading then
-jumps between two places as panels open and close, and the user has to look
-for it each time.
+The card yields whenever a rail panel needs its room. The header shows context
+fill and any positive total cost unless the inline card shows its Session
+section; the overlay form leaves the header's readout in place.
+The header tooltip splits the cost between the session and its subagents.
+When the Session section is visible in the card, its context row shows the
+fill and any positive total cost, along with its cache-warming switch
+and the note after compaction. Open In and the project action stay in the
+header, which already shows their names in the buttons' tooltips.
 
 ### Why the card docks beside the panel instead of floating over the chat
 
@@ -368,9 +372,9 @@ readout (`prRowTarget.ts`).
 
 ## Data sources
 
-Everything is read from already-warm caches. The panel adds no aggregated
-endpoint; quota data refreshes through the shared fixed three-minute quota timer,
-which requests only providers enabled for this panel.
+Compact quota data refreshes through the shared three-minute quota timer, which
+requests only providers enabled for this panel. Expanded account usage starts
+its own read when requested.
 
 | Block | Source | Notes |
 |---|---|---|
@@ -384,7 +388,7 @@ which requests only providers enabled for this panel.
 | Subagent report | the newest subagent report (`<background-result kind="subagent">`) in the parent: a report message for a background run, the call's own result for a foreground one (`useSubagentReports`) | recomputed when the parent's message list changes (per message, never per streamed part), with each message's and each part array's reports cached; nothing is read while the session has no subagents |
 | Subagent blockers | directory `permission` / `question` maps | one subscription covers every child |
 | Workflows | `useSessionWorkflowRuns` (`lib/workflows/store.ts`): the session's runs read once from the server, then kept current by `openchamber:workflow-run` events | only while workflows are shown: not in VS Code, and only with the workflow tool on (`selectWorkflowsShown`) |
-| Usage | `components/usage/usageGroups.ts` over `useQuotaStore` | grouping shared with the mobile popover; presentation is not: a provider line in the text colour with its logo muted (`ProviderLogo tint`), groups set apart by 8px, limit rows under the name at the label x with a short reset time (`formatQuotaResetShort`) and compacted counts (`compactQuotaValueLabel`), full figures in the row tooltip; the collapsed headline compacts the same way and truncates its label before its value; values muted unless a limit is in its warning or critical band (`usageValueTone`) |
+| Usage | `components/usage/usageGroups.ts` over `useQuotaStore`, the scope of the session's machine (`nodeIdOfLocation` of the section list's directory), switching with the session; a machine that stopped answering keeps its last figures with *Last known* as the summary | grouping shared with the mobile popover; presentation is not: a provider line in the text colour with its logo muted (`ProviderLogo tint`), groups set apart by 8px, limit rows under the name at the label x with a short reset time (`formatQuotaResetShort`) and compacted counts (`compactQuotaValueLabel`), full figures in the row tooltip; the collapsed headline compacts the same way and truncates its label before its value; values muted unless a limit is in its warning or critical band (`usageValueTone`) |
 | Linked plans | `useProjectContextStore` plans of the session's project whose `session.sessionId` is this session | refreshed through `observeProjectContext` |
 | Linked threads | `lib/linkedIssues.ts` over session metadata; state from tracked items | written by the flows that attach an issue or PR, and removable from the row; a linked PR that is also the checked-out branch's PR shows the branch summary, as its sidebar row does |
 | Turn stats | `telemetry.ts` over `useSessionMessageRecords` | computed while authoritatively idle, including when collapsed; active mounts read warm records once for the previous turn; either rate above 5,000 tok/s is reported as unknown (see the two-rate description below) |
@@ -822,9 +826,15 @@ under Anchored popovers.
 
 ### Sections the app draws
 
-An extension that declares `statusSection.source` gets no frame. `WorkStatusGuestView` reads its service (`lib/guests/status-view.ts`) and draws the answer with the panel's own row vocabulary: the same 28px rows, muted text, tone colours from the theme, pills for chips and badges, the shared `Button`, `Switch` and dropdown. The body is mounted under the same rule as a frame (shown, expanded), so reading starts and stops with it, and is keyed by guest and directory, so a project change starts from an empty view rather than showing the last project's numbers. Reads pause while the document is hidden. Header controls in the answer go through the same `GuestStatusControlBinding` a frame's `setStatusControls` uses, so `StatusHeaderControls` draws both.
+An extension that declares `statusSection.source` gets no frame. `WorkStatusGuestView` reads its service (`lib/guests/status-view.ts`) and draws the answer with the panel's own row vocabulary: the same 28px rows (a row of wrapped chips grows instead of spilling onto its neighbours), muted text, tone colours from the theme, pills for chips and badges, the shared `Button`, `Switch` and dropdown. The body is mounted under the same rule as a frame (shown, expanded), so reading starts and stops with it. Reads pause while the document is hidden. Header controls in the answer go through the same `GuestStatusControlBinding` a frame's `setStatusControls` uses, so `StatusHeaderControls` draws both.
+
+The source receives the directory and session shown by Work Status. Drafts have no session ID, even if the source path names one. The host keys the section content by extension installation, package revision, source path, directory, and session. Changing that scope clears its rows, header controls, and summary at once, even while a read or action for the previous scope is still pending. Closing the panel keeps the section in the closing content until the fade ends, like every other section, and the panel unmounts it with the rest. The old poller drops late reads. An action that finishes after its body unmounts cannot refresh a replacement section, and a failed action still reports the failure to the user who clicked it.
 
 A failed read keeps the last view on screen, faded, under an error note; before the first answer the body says it is reading. An action holds its control, in a row or in the header, while the request runs, shows a chosen value at once, and keeps it until a read that started after the service's answer is on screen (`StatusViewPoller.refresh` resolves then), so a read already under way cannot flip it back. A refused action drops the choice and shows the service's message, or a generic one, in a toast. A row's tooltip covers the whole row, except on a row with a chart, whose own hover label owns the middle; there the tooltip sits on the label.
+
+#### Why the summary stays with the header
+
+The folded header can show the latest successful `GuestStatusView.summary` read while its body was open. The section records the summary when the reader delivers it, even if the rows have yet to render, and ignores results delivered after the fold. Keeping only that text lets folding stop all reads and unmount the body. A successful view without a summary clears it; a failed read leaves the last successful value. An unopened section has no sample. A language change keeps the sample until the next successful read, and an expanded section keeps its pending actions while it reads in the new locale.
 
 #### Why the host polls and not the service pushing
 
@@ -945,6 +955,135 @@ its full width while it fits, the name truncates first, and a status longer
 than the row less a stub of the name truncates too, with the full text in the
 row's tooltip.
 
+Providers with limit rows have a disclosure on their name row. They start open
+and fold independently of the Usage section. The active headline and refresh
+still use all the same quota data when providers are folded. A status-only row
+has no disclosure; if limits return, the provider's previous choice applies.
+The account name truncates first in a narrow panel, and its full text is the
+row's tooltip: the label sits under the row's click target, so a `title` on the
+name itself would never show.
+
+### Why compact labels travel with the quota result
+
+The reader knows which credential it used. Joining to the active account in
+the client would give another login's name to CLI or home readings and would
+add an inventory read to compact. Unidentified local readings name only their
+source (Claude Code, `CLAUDE_CODE_OAUTH_TOKEN` or Codex CLI) and say in the
+tooltip that the account is unknown.
+
+### Why folded provider rows stay mounted
+
+The provider body uses `hidden` to leave the layout, tab order and accessibility
+tree. Unmounting it on a provider fold would reset the pending state of a gift
+reset already underway, making a second press possible on reopening.
+
+## Limit resets
+
+A limit reset the account still holds (Claude's "Limit resets", Codex's banked
+resets) is an icon before the value of the limit it refills
+(`limitResetPlacement.ts`): a 5-hour reset on the 5-hour row, a weekly one on
+the weekly row, a model's on that model's row. A reset with no row of its own
+(Codex's general credit, a model the user hid) sits on the first row with a
+percentage; only a provider with no limit rows at all gets a row of its own for
+its resets. The icon's tooltip says what it restores, how many are left and when
+the first of them ends (`formatQuotaResetLabel`). The server groups and counts
+them (`packages/web/server/lib/quota/DOCUMENTATION.md`, *Limit resets*); the
+panel only words the kind.
+
+The list is not part of the usage result. `hooks/useLimitResets.ts`
+reads it for Claude and Codex from the session's machine
+(`GET /api/quota/<provider>/limit-resets`) only while someone looks at it: when
+the panel is visible and the Usage section is open, when the section's refresh
+is pressed while it is open, and after a spend. Usage polling never asks for it,
+because the Claude list is only given to a request that names itself Claude
+Code. A failed read keeps the provider's last list for that machine, and another
+machine's list never shows. The icons belong to a provider's compact group,
+which the account view keeps for every provider it cannot read per login.
+
+A reset that can be spent now (`spendable`) makes the icon a button
+(`components/usage/UsageLimitResetButton.tsx`); one that cannot, and every reset
+in VS Code, whose webview has no bridge for the spend route, keeps the icon
+disabled so the count stays one hover away. The button asks first,
+in a dialog with a sentence that says what this kind of reset restores and that
+it cannot be undone; only the dialog's action sends the request, and a second
+press while one is running does nothing. The button spins until the request and
+the read after it have settled, and a toast says one of three things: the reset
+was used; it was not, with what the provider answered; or it could not be
+confirmed (the server's `RESET_UNCONFIRMED`, a 5xx that carries no code, or no
+answer from the server at all), under a title that does not claim the reset was
+kept. A 4xx without a code was answered in front of the route, an expired UI
+session for one, and reads as not used. The spend goes to the machine whose usage
+is shown and names the sign-in marker the list came with. After a spend,
+confirmed or not, that machine's usage and reset list are read afresh; the usage
+replaces what was shown even when the provider fails that read. The dialog
+carries `data-work-status-popup`, so a press in it does not close the floating
+card.
+
+### Why the reset sits on its limit and not on a row of its own
+
+A row per kind of reset repeated, in a sentence, the limit right above it
+("Weekly resets available" under "Weekly"), and with a date and a count took a
+second line's width for one number. On the limit's row the icon says which limit
+it refills by where it is, and the details wait in the tooltip.
+
+### Why the reset button asks first when the gift button does not
+
+The Z.ai gift button is disabled while its limit is nearly full, so a stray
+press costs little. A Claude or Codex reset can be spent at any usage and is
+worth a week's allowance; one press without a question would be too easy to
+regret.
+
+### Why only the work status panel lists them
+
+The usage page and the phone's popover could read the list too. They were asked for here, next to the limits a reset would restore
+while the work is running; the other surfaces stay as they are until someone
+needs the count there.
+
+## Expanded Usage accounts
+
+Web and Electron offer all accounts from the Usage header for a session on
+this computer, and only when some provider holds two or more stored logins the
+account read supports (`GET /api/quota/accounts/readable`, a count that reads
+no provider, asked again on a credential catalog change). With one such login
+or none the view would repeat compact Usage, so the header shows no toggle. A
+paired machine refuses the account read at its route policy
+(`nodes/policy.ts`), so its sessions keep compact Usage only. Compact stays the
+default. With no compact rows, a separate action opens the account view so
+parked-only accounts remain reachable. The toggle shows its pressed state in
+the primary text colour, like the warming toggle, with no fill.
+
+In the account view, a provider with a login the read supports lists those
+logins; every other provider (an external Claude Agent login, API keys,
+providers with no per-login read) keeps its compact group with its limit-reset
+icons, and logins the read does not support are left out instead of listed as
+unavailable. Until the first account read answers, every provider shows its
+compact group. The provider pick, model rows, and used versus remaining display
+stay shared with compact Usage, and so does each provider's remembered fold.
+Compact polling and the reset list keep running in the account view, because it
+shows compact groups too.
+
+The account read starts when the expanded view and panel are visible, and runs
+again on reopen, Refresh, or a credential catalog change. Folding or hiding the
+panel stops client reads. An inventory failure keeps the last rows for that
+runtime and provider selection. A failed account read keeps that account's last sample marked stale with its
+original read time and the known reason in a keyboard-focusable tooltip. The
+tooltip names the server's rate-limit deadline when reported. Refresh in the
+header is the only retry action. An expired login opens the Accounts section
+of its own provider without starting sign-in, changing selection, or refreshing
+tokens, and first points the Providers settings target at the account's machine,
+so an earlier pick of another machine in Settings cannot route the action there. If the provider is disabled, Settings jumps to its existing entry in
+Disabled providers. Providers owns any available sign-in or replacement flow.
+
+### Why the account view falls back to compact groups
+
+Most providers have no per-login read, and Claude's external Claude Agent login
+carries nothing that ties it to a reading. Listing those logins as "Account
+usage unavailable" turned the view into a list of failures that hid the
+readings compact Usage already had, the limit resets included.
+
+VS Code retains its separate compact quota bridge. Hosted and native mobile
+still omit Work Status Usage and keep their existing Usage page and popover.
+
 ## Actions
 
 Rows that name something the app can already show are buttons:
@@ -1016,7 +1155,7 @@ Auto-discovery reuses a personal action when its name identifies a dev server or
 (`useProjectActionsRunner`) in `MainLayout` for the project
 `useProjectActionsContext` resolves. A managed
 Chat resolves to none. A draft waiting for a new space has no actions until the
-space runs, then runs them in the space (`useDraftSpaceTarget`). Three views read that runner through
+space runs, then runs them in the space (`useDraftRemoteTarget`). Three views read that runner through
 `projectActionsRunnerContext`:
 
 - the header's button (`HeaderProjectControls`): the shown action's
@@ -1240,10 +1379,11 @@ Git context surface being opened first.
 
 ## Persisted panel state
 
-Expanded sections (`workStatusExpandedSections`, keyed by a stable section id)
-and the scroll offset (`workStatusScrollTop`) live in the persisted
-`useUIStore`. Component state would not do: the content unmounts every time the
-context panel opens, which would silently discard the user's arrangement.
+Expanded sections and the scroll offset (`workStatusScrollTop`) live in the
+device-local persisted `useUIStore`. `workStatusExpandedSections` keeps section
+choices by stable id and provider choices as `usage:provider:<providerId>`,
+separate from the top-level `usage` choice. The content can unmount when the
+context panel opens, so component state would lose the user's arrangement.
 
 The scroll offset is restored in the scroller's callback ref, at the moment it
 attaches, and read through `useUIStore.getState()` rather than a subscription —

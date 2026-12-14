@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
-import { getOpenCodeTrustSnapshot, settleOpenCodeTrust, forgetOpenCodeTrustDeclines } from '@/lib/opencodeTrust';
+import { getOpenCodeTrustSnapshot, settleOpenCodeTrust, forgetOpenCodeTrustDeclines, requestOpenCodeTrust, subscribeOpenCodeTrust } from '@/lib/opencodeTrust';
+import { ensureChatsRootDirectory } from '@/lib/chatDirectories';
 import { configureRuntimeUrlResolver, getRuntimeUrlResolver, setRuntimeUrlResolver } from '@/lib/runtime-url';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
@@ -12,6 +13,18 @@ import { applySessionEventsToGlobalSessions } from './session-event-router';
 import type { SyncEvent } from '@/lib/opencode/events';
 import { z } from 'zod';
 import { useGlobalSyncStore } from './global-sync-store';
+import { ChildStoreManager } from './child-store';
+import { createEventRoutingIndex, handleEvent } from './sync-context';
+import { replaceGlobalSessionStatusById, useGlobalSessionStatusStore } from './global-session-status';
+import { resetGlobalBlockingRequests, useGlobalBlockingRequestsStore } from './global-blocking-requests';
+import { resyncBlockingRequestsForDirectory, resyncDetachedChildRequests } from './blocking-request-recovery';
+import { recoverDirectoriesAfterGap, resyncDirectoryAfterReconnect } from './session-reconnect-recovery';
+import { detachedChildren, heldDetachedRequests } from './detached-child';
+import { findBlockingRequestTarget } from './session-request-hooks';
+import { setSyncRefs } from './sync-refs';
+import { noteSessionChildEvent } from './session-children-window';
+import { opencodeClient } from '@/lib/opencode/client';
+import { getRuntimeKey } from '@/lib/runtime-switch';
 import { startNestedSessionOwnerDiscovery } from '@/components/session/sidebar/sessions/nestedSessionOwnerDiscovery';
 
 const session = (id: string, directory: string): Session => ({
@@ -25,6 +38,11 @@ const moveSession = (id: string, to: string, from = '/kept') => {
   applySessionEventsToGlobalSessions([patchDirectory(id, to)]);
 };
 const settle = async () => { for (let i = 0; i < 40; i += 1) await Promise.resolve(); };
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+};
 const originalFetch = globalThis.fetch;
 const originalResolver = getRuntimeUrlResolver();
 const originalProjects = useProjectsStore.getState();
@@ -40,14 +58,41 @@ let registrationReads = 0;
 let registrationFailures = 0;
 let registeredProjectPath: string | null = null;
 let canonicalDirectory: string | null = null;
+let canonicalTrustPending = false;
+let onTrustRead: ((directory: string) => void | Promise<void>) | null = null;
+let onRegistration: ((sessionId: string) => void | Promise<void>) | null = null;
+let holdGitLookup: (() => Promise<void>) | null = null;
 let coldLinkedDirectory: string | null = null;
 let resolveColdGitListing: (() => void) | null = null;
 let coldGitListing: Promise<void>;
+
+const requireCanonicalApproval = (name: string) => {
+  const alias = `/tmp/${name}`;
+  const canonical = `/private/tmp/${name}`;
+  trusted = true;
+  canonicalDirectory = canonical;
+  registeredProjectPath = canonical;
+  canonicalTrustPending = true;
+  return { alias, canonical };
+};
+
+const watchTrustPrompt = () => {
+  const prompted = deferred<string>();
+  const unsubscribe = subscribeOpenCodeTrust(() => {
+    const directory = getOpenCodeTrustSnapshot()?.directory;
+    if (directory) prompted.resolve(directory);
+  });
+  return { prompt: prompted.promise, unsubscribe };
+};
 
 beforeEach(() => {
   trusted = false; runsCode = true; registrations = []; trustWrites = 0;
   trustReads = 0; trustFailures = 0; registrationReads = 0; registrationFailures = 0; registeredProjectPath = null;
   canonicalDirectory = null;
+  canonicalTrustPending = false;
+  onTrustRead = null;
+  onRegistration = null;
+  holdGitLookup = null;
   coldLinkedDirectory = null;
   coldGitListing = new Promise((resolve) => { resolveColdGitListing = resolve; });
   forgetOpenCodeTrustDeclines();
@@ -61,26 +106,37 @@ beforeEach(() => {
     if (url.pathname === '/api/git/project-worktrees' || url.pathname === '/api/git/projects') {
       const { directories } = z.object({ directories: z.array(z.string()) }).parse(JSON.parse(String(init?.body)));
       if (url.pathname === '/api/git/project-worktrees') resolveColdGitListing?.();
+      if (holdGitLookup) await holdGitLookup();
       return Response.json({ projects: directories.map((directory) => ({ directory, isGitRepository: false,
         worktrees: directory === coldLinkedDirectory ? [{ path: '/kept/repo' }, { path: directory }]
           : directory === '/kept/repo' ? [{ path: '/kept/repo' }, { path: '/trees/nested' }] : [],
       })) });
     }
     if (url.pathname === '/api/opencode/trust') {
-      if (init?.method === 'POST') { trusted = true; trustWrites += 1; }
-      else {
+      const directory = url.searchParams.get('directory') ?? '/outside';
+      if (init?.method === 'POST') {
+        const answered = JSON.parse(String(init.body)).directory;
+        if (answered === canonicalDirectory) canonicalTrustPending = false;
+        else trusted = true;
+        trustWrites += 1;
+      } else {
         trustReads += 1;
         if (trustFailures-- > 0) return new Response(null, { status: 503 });
+        if (onTrustRead) await onTrustRead(directory);
       }
-      return Response.json({ directory: url.searchParams.get('directory') ?? '/outside', trusted: trusted || !runsCode,
+      return Response.json({ directory, trusted: (trusted || !runsCode) && !(canonicalTrustPending && directory === canonicalDirectory),
         fingerprint: runsCode ? 'fingerprint' : null,
         items: runsCode ? [{ kind: 'mcp', source: 'opencode.json', name: 'local', detail: 'node server.js' }] : [],
       });
     }
     if (url.pathname === '/api/projects/session-directory') {
       registrationReads += 1;
-      if (registrationFailures-- > 0) return new Response(null, { status: 503 });
       const body = JSON.parse(String(init?.body));
+      if (onRegistration) await onRegistration(body.sessionId);
+      if (registrationFailures-- > 0) return new Response(null, { status: 503 });
+      if (canonicalTrustPending) {
+        return Response.json({ code: 'opencode_trust_required', directory: canonicalDirectory }, { status: 403 });
+      }
       registrations.push(body.directory);
       const path = registeredProjectPath ?? body.directory;
       if (!canonicalDirectory) return Response.json({ project: { id: path, path } });
@@ -104,6 +160,22 @@ afterEach(async () => {
 });
 
 describe('session admission', () => {
+  test('opening a managed Chat under a registered parent does not switch the active project', async () => {
+    await ensureChatsRootDirectory();
+    useProjectsStore.setState({ projects: [{ id: 'kept', path: '/kept' }, { id: 'parent', path: '/managed' }] });
+    const chat = session('ses_managed', '/managed/chats/today/session-1');
+    useGlobalSessionsStore.getState().upsertSession(chat);
+
+    await useSessionUIStore.getState().setCurrentSession(chat.id, chat.directory, { transition: 'submitted-draft' });
+
+    expect(useSessionUIStore.getState().currentSessionId).toBe(chat.id);
+    expect(useProjectsStore.getState().activeProjectId).toBe('kept');
+
+    const projectChat = session('ses_project', '/managed/project-session');
+    useGlobalSessionsStore.getState().upsertSession(projectChat);
+    await useSessionUIStore.getState().setCurrentSession(projectChat.id, projectChat.directory);
+    expect(useProjectsStore.getState().activeProjectId).toBe('parent');
+  });
   test('a child stays under its associated parent without admitting the child folder', () => {
     const root = session('nested-root', '/trees/parent');
     const child = { ...session('worker', '/elsewhere'), parentID: root.id };
@@ -113,6 +185,164 @@ describe('session admission', () => {
     expect(nestedLineageProject(child.id, root.directory)?.id).toBe('kept');
     expect(nestedLineageProject(child.id, child.directory)).toBeNull();
     expect(isSessionAdmitted(child.directory)).toBe(false);
+  });
+  test('a child in a folder outside the projects shows its turn where its chat reads it', () => {
+    const child = { ...session('worker', '/elsewhere'), parentID: 'lead' };
+    useGlobalSessionsStore.getState().upsertSession(session('lead', '/kept'));
+    const stores = new ChildStoreManager();
+    const chat = stores.ensureChild('/kept', { bootstrap: false });
+    const own = stores.ensureChild('/elsewhere', { bootstrap: false });
+    const send = (event: SyncEvent) => handleEvent('/elsewhere', event, stores, createEventRoutingIndex(), getRuntimeKey());
+    try {
+      send({ type: 'session.created', properties: { info: child } });
+      useGlobalSessionsStore.getState().upsertSession(child);
+      // A copy left in the child's own folder must not draw the turn away from the chat.
+      own.setState({ session_status: { worker: { type: 'idle' } } });
+      send({ type: 'session.status', properties: { sessionID: 'worker', status: { type: 'busy' } } });
+      expect(chat.getState().session.map(({ id }) => id)).toEqual(['worker']);
+      expect(chat.getState().session_status.worker).toEqual({ type: 'busy' });
+      expect(useGlobalSessionStatusStore.getState().statusById.get('worker')?.directory).toBe('/elsewhere');
+      send({ type: 'session.idle', properties: { sessionID: 'worker' } });
+      expect(chat.getState().session_status.worker).toEqual({ type: 'idle' });
+    } finally {
+      stores.disposeAll();
+      replaceGlobalSessionStatusById(new Map());
+    }
+  });
+  describe('a child in a folder outside the projects waits for an answer', () => {
+    const request = { id: 'per_1', sessionID: 'worker', action: 'bash', resources: ['x'], save: [] };
+    const originalLists = { forms: opencodeClient.listPendingForms, permissions: opencodeClient.listPendingPermissions, active: opencodeClient.getActiveSessionStatuses };
+    let pending: (typeof request)[] = [];
+    let listed: string[] = [];
+    let stores: ChildStoreManager;
+    const routing = createEventRoutingIndex();
+    const send = (event: SyncEvent, directory = '/elsewhere') => handleEvent(directory, event, stores, routing, getRuntimeKey());
+    const held = (directory: string) => stores.getChild(directory)?.getState().permission.worker?.map(({ id }) => id) ?? [];
+    const reconnect = async () => {
+      const runs: Promise<unknown>[] = [];
+      recoverDirectoriesAfterGap(stores, (directory) => {
+        const store = stores.getChild(directory);
+        if (store) runs.push(resyncDirectoryAfterReconnect(directory, store, routing, 'stream-replayed', () => false));
+      });
+      await Promise.all(runs);
+    };
+    beforeEach(() => {
+      globalThis.requestAnimationFrame ??= (run) => { run(0); return 0; };
+      pending = [request];
+      listed = [];
+      opencodeClient.listPendingForms = async () => [];
+      opencodeClient.listPendingPermissions = async (options) => {
+        const directories = options?.directories?.flatMap((directory) => directory ?? []) ?? [];
+        listed.push(...directories);
+        return directories.includes('/elsewhere') ? pending : [];
+      };
+      opencodeClient.getActiveSessionStatuses = async () => ({ worker: { type: 'busy' } });
+      stores = new ChildStoreManager();
+      stores.ensureChild('/kept', { bootstrap: false });
+      stores.ensureChild('/elsewhere', { bootstrap: false });
+      const child = { ...session('worker', '/elsewhere'), parentID: 'lead' };
+      useGlobalSessionsStore.getState().upsertSession(session('lead', '/kept'));
+      send({ type: 'session.created', properties: { info: child } });
+      useGlobalSessionsStore.getState().upsertSession(child);
+      send({ type: 'session.status', properties: { sessionID: 'worker', status: { type: 'busy' } } });
+    });
+    afterEach(() => {
+      opencodeClient.listPendingForms = originalLists.forms;
+      opencodeClient.listPendingPermissions = originalLists.permissions;
+      opencodeClient.getActiveSessionStatuses = originalLists.active;
+      stores.disposeAll();
+      replaceGlobalSessionStatusById(new Map());
+      resetGlobalBlockingRequests();
+    });
+    test('the card survives a reconnect, a wake and a reload of the parent folder, and an answer clears it', async () => {
+      send({ type: 'permission.asked', properties: request });
+      expect(held('/kept')).toEqual(['per_1']);
+      await reconnect();
+      expect([held('/kept'), held('/elsewhere')]).toEqual([['per_1'], []]);
+      const parent = stores.ensureChild('/kept', { bootstrap: false });
+      await resyncBlockingRequestsForDirectory('/kept', parent);
+      expect(held('/kept')).toEqual(['per_1']);
+      expect(heldDetachedRequests('/kept', parent.getState().permission)).toEqual(parent.getState().permission.worker);
+      send({ type: 'permission.replied', properties: { sessionID: 'worker', requestID: 'per_1' } });
+      expect([held('/kept'), held('/elsewhere')]).toEqual([[], []]);
+      expect(useGlobalBlockingRequestsStore.getState().bySession.has('worker')).toBe(false);
+    });
+    test('a request answered or asked during a gap is caught up', async () => {
+      await reconnect();
+      expect(held('/kept')).toEqual(['per_1']);
+      expect(useGlobalBlockingRequestsStore.getState().bySession.get('worker')).toMatchObject({ directory: '/elsewhere', permissions: [{ id: 'per_1' }] });
+      pending = [];
+      await reconnect();
+      expect(held('/kept')).toEqual([]);
+      expect(useGlobalBlockingRequestsStore.getState().bySession.has('worker')).toBe(false);
+    });
+    test('an answer clears the card from the parent folder after the child folder becomes a project', () => {
+      send({ type: 'permission.asked', properties: request });
+      stores.ensureChild('/elsewhere', { bootstrap: false }).setState({ session: [{ ...session('worker', '/elsewhere'), parentID: 'lead' }] });
+      useProjectsStore.setState({ projects: [{ id: 'kept', path: '/kept' }, { id: 'added', path: '/elsewhere' }] });
+      send({ type: 'permission.replied', properties: { sessionID: 'worker', requestID: 'per_1' } });
+      expect(held('/kept')).toEqual([]);
+    });
+    test('opening the parent folder shows it', async () => {
+      expect(detachedChildren('/kept', ['lead', 'worker']).map(({ id }) => id)).toEqual(['worker']);
+      await resyncDetachedChildRequests('/kept', stores.ensureChild('/kept', { bootstrap: false }));
+      expect(held('/kept')).toEqual(['per_1']);
+    });
+    test('the badge follows the answer when the folder stopped being a project while it waited', () => {
+      setSyncRefs(opencodeClient.getSdkClient(), stores, '/kept', () => {});
+      const badge = () => findBlockingRequestTarget([{ sessionID: 'worker', directory: '/elsewhere' }], 'permission')?.reveal ?? null;
+      useProjectsStore.setState({ projects: [{ id: 'kept', path: '/kept' }, { id: 'left', path: '/elsewhere' }] });
+      stores.ensureChild('/elsewhere', { bootstrap: false }).setState({ session: [{ ...session('worker', '/elsewhere'), parentID: 'lead' }] });
+      send({ type: 'permission.asked', properties: request });
+      expect(held('/elsewhere')).toEqual(['per_1']);
+      useProjectsStore.setState({ projects: [{ id: 'kept', path: '/kept' }] });
+      expect(badge()).toEqual({ kind: 'request', requestID: 'per_1' });
+      send({ type: 'permission.replied', properties: { sessionID: 'worker', requestID: 'per_1' } });
+      expect(badge()).toBeNull();
+    });
+    test('a child folder that cannot be read does not fail the refresh of its parent folder', async () => {
+      const list = opencodeClient.listPendingPermissions;
+      opencodeClient.listPendingPermissions = async (options) => {
+        if (options?.directories?.includes('/elsewhere')) throw new Error('403');
+        return list(options);
+      };
+      send({ type: 'permission.asked', properties: request });
+      expect(await resyncBlockingRequestsForDirectory('/kept', stores.ensureChild('/kept', { bootstrap: false }), ['lead', 'worker'])).toBe(true);
+      expect(held('/kept')).toEqual(['per_1']);
+    });
+    test('the folder of a finished child is left alone', async () => {
+      send({ type: 'session.idle', properties: { sessionID: 'worker' } });
+      await resyncBlockingRequestsForDirectory('/kept', stores.ensureChild('/kept', { bootstrap: false }));
+      expect(listed).not.toContain('/elsewhere');
+    });
+  });
+  test('an open child follows its folder out of the projects and back in', async () => {
+    const child = { ...session('worker', '/elsewhere'), parentID: 'lead' };
+    useProjectsStore.setState({ projects: [{ id: 'kept', path: '/kept' }, { id: 'left', path: '/elsewhere' }] });
+    useGlobalSessionsStore.getState().upsertSession(session('lead', '/kept'));
+    useGlobalSessionsStore.getState().upsertSession(child);
+    useSessionUIStore.setState({ currentSessionId: 'worker', currentSessionDirectory: '/elsewhere' });
+    const stop = subscribeSessionAdmission();
+    const selected = () => [useSessionUIStore.getState().currentSessionId, useSessionUIStore.getState().currentSessionDirectory];
+    useProjectsStore.setState({ projects: [{ id: 'kept', path: '/kept' }] });
+    await settle();
+    expect(selected()).toEqual(['worker', '/kept']);
+    useProjectsStore.setState({ projects: [{ id: 'kept', path: '/kept' }, { id: 'left', path: '/elsewhere' }] });
+    await settle();
+    stop();
+    expect(selected()).toEqual(['worker', '/elsewhere']);
+    expect(useGlobalSessionsStore.getState().entityById.get('worker')?.directory).toBe('/elsewhere');
+  });
+  test('an event that names no folder reaches a child known only to its folder', () => {
+    const child = { ...session('inside', '/kept'), parentID: 'lead' };
+    useGlobalSessionsStore.getState().upsertSession(session('lead', '/kept'));
+    noteSessionChildEvent({ type: 'session.created', properties: { info: child } });
+    const stores = new ChildStoreManager();
+    const store = stores.ensureChild('/kept', { bootstrap: false });
+    store.setState({ session: [child] });
+    handleEvent('global', { type: 'session.patched', properties: { sessionID: 'inside', patch: { time: { archived: 5 } } } }, stores, createEventRoutingIndex(), getRuntimeKey());
+    expect(store.getState().session).toEqual([]);
+    stores.disposeAll();
   });
   test('a cold open waits for a nested checkout association without adding a project', async () => {
     runsCode = false;
@@ -353,6 +583,27 @@ describe('session admission', () => {
     expect(registrations).toEqual(['/outside']);
   });
 
+  test('opens the newer session in a folder with a pending registration', async () => {
+    trusted = true;
+    const directory = '/outside';
+    const lookup = deferred<void>(), opened = deferred<string>();
+    holdGitLookup = () => lookup.promise;
+    const ui = useSessionUIStore.getState();
+    const stop = useSessionUIStore.subscribe(({ currentSessionId }) => { if (currentSessionId) opened.resolve(currentSessionId); });
+    try {
+      await ui.setCurrentSession('first', directory);
+      await coldGitListing;
+      await ui.setCurrentSession('second', directory);
+      lookup.resolve();
+      expect(await opened.promise).toBe('second');
+      expect(registrations).toEqual([directory]);
+      expect(useSessionUIStore.getState().currentSessionDirectory).toBe(directory);
+    } finally {
+      lookup.resolve();
+      stop();
+    }
+  });
+
   test('declining keeps the project absent and background rediscovery does not ask again', async () => {
     const first = admitSession('one', '/declined');
     await settle();
@@ -470,6 +721,187 @@ describe('session admission', () => {
     expect(registrations).toEqual(['/tmp/respelled']);
     expect(useSessionUIStore.getState().currentSessionId).toBe('respelled');
     expect(useSessionUIStore.getState().currentSessionDirectory).toBe('/private/tmp/respelled');
+  });
+
+  for (const [title, leaves] of [
+    ['asks for the canonical folder before admitting a session from an approved alias', false],
+    ['does not ask about a canonical folder after leaving that session', true],
+  ] as const) test(title, async () => {
+    const { alias, canonical } = requireCanonicalApproval('approval-needed');
+    useGlobalSessionsStore.getState().upsertSession(session('alias', alias));
+
+    const held = deferred<void>(), started = deferred<void>();
+    const posts: string[] = [];
+    onRegistration = (id) => {
+      posts.push(id);
+      if (leaves) { started.resolve(); return held.promise; }
+    };
+    const { prompt, unsubscribe } = watchTrustPrompt();
+    try {
+      let stillSelected = true;
+      const admitted = admitSession('alias', alias, true, () => stillSelected);
+      if (leaves) {
+        await started.promise;
+        stillSelected = false;
+        held.resolve();
+        expect(await Promise.race([prompt, admitted])).toBeNull();
+        expect(posts).toEqual(['alias']);
+        expect(isSessionAdmitted(canonical)).toBe(false);
+        return;
+      }
+      expect(await Promise.race([prompt, admitted])).toBe(canonical);
+      expect(isSessionAdmitted(canonical)).toBe(false);
+      await settleOpenCodeTrust('trust');
+
+      expect(await admitted).toBe(canonical);
+      expect(isSessionAdmitted(canonical)).toBe(true);
+      expect(posts).toEqual(['alias', 'alias']);
+    } finally {
+      held.resolve();
+      unsubscribe();
+    }
+  });
+
+  for (const [title, backgroundFirst] of [
+    ['a background join does not prompt for a deliberate open after navigation', false],
+    ['a deliberate join does not cancel a pending background move on navigation', true],
+  ] as const) test(title, async () => {
+    const { alias, canonical } = requireCanonicalApproval('moving');
+    const held = deferred<void>(), started = deferred<void>();
+    onRegistration = () => { started.resolve(); return held.promise; };
+    const stop = subscribeSessionAdmission();
+    const { prompt, unsubscribe } = watchTrustPrompt();
+    try {
+      if (backgroundFirst) {
+        moveSession('moving', alias);
+        await started.promise;
+      }
+      let stillSelected = true;
+      const opened = admitSession('moving', alias, true, () => stillSelected);
+      await started.promise;
+      if (!backgroundFirst) moveSession('moving', alias);
+      stillSelected = false;
+      held.resolve();
+
+      expect(await Promise.race([opened, prompt])).toBe(backgroundFirst ? canonical : null);
+      if (backgroundFirst) {
+        await settleOpenCodeTrust('trust');
+        expect(await opened).toBe(canonical);
+      }
+      expect(isSessionAdmitted(canonical)).toBe(backgroundFirst);
+    } finally {
+      held.resolve();
+      stop();
+      unsubscribe();
+    }
+  });
+
+  for (const [title, independentJoin] of [
+    ['leaving during the canonical trust read prevents a late prompt', false],
+    ['an independent join keeps the canonical trust read needed after the open is abandoned', true],
+  ] as const) test(title, async () => {
+    const { alias, canonical } = requireCanonicalApproval('held-trust');
+    useGlobalSessionsStore.getState().upsertSession(session('alias', alias));
+
+    const held = deferred<void>(), reading = deferred<void>();
+    let canonicalReads = 0;
+    onTrustRead = (directory) => {
+      if (directory === canonical && ++canonicalReads === 2) { reading.resolve(); return held.promise; }
+    };
+    const { prompt, unsubscribe } = watchTrustPrompt();
+    try {
+      let stillSelected = true;
+      const admitted = admitSession('alias', alias, true, () => stillSelected);
+      await reading.promise;
+      const independent = independentJoin ? requestOpenCodeTrust(canonical, { deliberate: true }) : null;
+      stillSelected = false;
+      held.resolve();
+
+      expect(await Promise.race([admitted, prompt])).toBe(independentJoin ? canonical : null);
+      if (independent) {
+        await settleOpenCodeTrust('trust');
+        expect(await independent).toBe(true);
+      }
+      expect(await admitted).toBeNull();
+      expect(trustWrites).toBe(independentJoin ? 1 : 0);
+      expect(registrationReads).toBe(1);
+    } finally {
+      held.resolve();
+      unsubscribe();
+    }
+  });
+
+  test('a deliberate resume can join a background registration for a declined canonical folder', async () => {
+    const { alias, canonical } = requireCanonicalApproval('resume');
+    const declined = requestOpenCodeTrust(canonical, { deliberate: true });
+    await settle();
+    expect(await settleOpenCodeTrust('skip')).toBe('skipped');
+    expect(await declined).toBe(false);
+
+    const held = deferred<void>(), reading = deferred<void>();
+    onTrustRead = (directory) => {
+      if (directory === canonical) { reading.resolve(); return held.promise; }
+    };
+    const stop = subscribeSessionAdmission();
+    const { prompt, unsubscribe } = watchTrustPrompt();
+    try {
+      moveSession('moving', alias);
+      await reading.promise;
+      const moved = admitSession('moving', alias);
+      const resume = requestOpenCodeTrust(canonical, { deliberate: true });
+      held.resolve();
+
+      expect(await Promise.race([resume, prompt])).toBe(canonical);
+      expect(await settleOpenCodeTrust('trust')).toBe('saved');
+      expect(await resume).toBe(true);
+      expect(await moved).toBe(canonical);
+      expect(isSessionAdmitted(canonical)).toBe(true);
+    } finally {
+      held.resolve();
+      stop();
+      unsubscribe();
+    }
+  });
+
+  for (const [title, liveResume] of [
+    ['does not retry an abandoned registration after its canonical trust read fails', false],
+    ['keeps the live resume error without retrying an abandoned registration', true],
+  ] as const) test(title, async () => {
+    const { alias, canonical } = requireCanonicalApproval('failed-trust');
+
+    const held = deferred<void>(), reading = deferred<void>();
+    let canonicalReads = 0;
+    onTrustRead = async (directory) => {
+      if (directory !== canonical || ++canonicalReads !== 1) return;
+      reading.resolve();
+      await held.promise;
+      throw new Error('Canonical trust read failed');
+    };
+    const stop = subscribeSessionAdmission();
+    try {
+      let stillSelected = true;
+      const opened = admitSession('moving', alias, true, () => stillSelected);
+      await reading.promise;
+      jest.useFakeTimers();
+      moveSession('moving', alias);
+      const resumed = liveResume
+        ? requestOpenCodeTrust(canonical, { deliberate: true, throwOnError: true }).catch((error) => error)
+        : null;
+      stillSelected = false;
+      held.resolve();
+      expect(await opened).toBeNull();
+      if (resumed) expect(await resumed).toMatchObject({ message: 'Canonical trust read failed' });
+      await settle();
+      jest.advanceTimersByTime(1_000);
+      await settle();
+
+      expect(registrationReads).toBe(1);
+      expect(canonicalReads).toBe(1);
+      expect(getOpenCodeTrustSnapshot()).toBeNull();
+    } finally {
+      held.resolve();
+      stop();
+    }
   });
 
   test('admitting an unindexed session recorded under a symlinked spelling answers the canonical folder', async () => {

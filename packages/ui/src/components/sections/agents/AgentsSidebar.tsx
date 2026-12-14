@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { SettingsProjectSelector } from '@/components/sections/shared/SettingsProjectSelector';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui';
@@ -25,7 +26,6 @@ import { useShallow } from 'zustand/react/shallow';
 import { cn } from '@/lib/utils';
 import type { Agent } from '@/lib/opencode/model';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
-import { SettingsProjectSelector } from '@/components/sections/shared/SettingsProjectSelector';
 import { SettingsSidebarNoMatches, SettingsSidebarSearch } from '@/components/sections/shared/SettingsSidebarSearch';
 import { matchesRankQuery } from '@/lib/search/fuzzySearch';
 import { SidebarGroup } from '@/components/sections/shared/SidebarGroup';
@@ -408,7 +408,7 @@ export const AgentsSidebar: React.FC<AgentsSidebarProps> = ({ onItemSelect }) =>
                 <div className="min-w-0 flex-1">
                   <div className="typography-ui-label truncate text-muted-foreground">{agent.name}</div>
                   {agent.description ? (
-                    <div className="typography-micro truncate leading-tight text-muted-foreground">{agent.description}</div>
+                    <div className="typography-micro oc-truncate leading-tight text-muted-foreground">{agent.description}</div>
                   ) : null}
                 </div>
                 <Button
@@ -572,7 +572,7 @@ const AgentListItem: React.FC<AgentListItemProps> = ({
           </div>
 
           {agent.description && (
-            <div className="typography-micro text-muted-foreground truncate leading-tight">
+            <div className="typography-micro text-muted-foreground oc-truncate leading-tight">
               {agent.description}
             </div>
           )}

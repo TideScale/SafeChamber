@@ -319,6 +319,7 @@ describe('global sessions polling lifecycle', () => {
     let headChecks = 0;
     let finishRefresh: (success: boolean) => void = () => undefined;
     let visible: () => void = () => undefined;
+    let now = 0;
     const dispose = startGlobalSessionsPolling(
       async () => true,
       () => new Promise<boolean>((resolve) => { finishRefresh = resolve; }),
@@ -326,17 +327,21 @@ describe('global sessions polling lifecycle', () => {
       { isHidden: () => false, onVisible: (listener) => { visible = listener; return () => undefined; } },
       undefined,
       async () => { headChecks += 1; return true; },
-      Date.now,
+      () => now,
       (listener) => { gap = listener; return () => undefined; },
     );
     await flush();
     visible();
+    await flush();
+    expect(headChecks).toBe(1);
+    now += GLOBAL_SESSIONS_FULL_REFRESH_INTERVAL_MS;
+    visible();
     gap();
-    expect(headChecks).toBe(0);
+    expect(headChecks).toBe(1);
     finishRefresh(true);
     await flush();
     await flush();
-    expect(headChecks).toBe(1);
+    expect(headChecks).toBe(2);
     expect(clock.pending.size).toBe(1);
     dispose();
   });
@@ -375,6 +380,8 @@ test('the mounted poller recovers real store failure and starts a fresh load on 
     cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
   }], cursor: {} });
   const list = spyOn(opencodeClient, 'listSessionsPage').mockResolvedValue(session('restored'));
+  const realNow = Date.now;
+  Date.now = () => 1_800_000_000_000;
   const clock = timers();
   // happy-dom returns Node timer handles; retain that contract while controlling time.
   const originalTimeout = dom.setTimeout.bind(dom);
@@ -446,6 +453,7 @@ test('the mounted poller recovers real store failure and starts a fresh load on 
     await act(async () => root.unmount());
     reset();
     for (const spy of [fetch, home, host, list, timeout, clear]) spy.mockRestore();
+    Date.now = realNow;
     await dom.happyDOM.close();
     for (const [name, descriptor] of originals) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);

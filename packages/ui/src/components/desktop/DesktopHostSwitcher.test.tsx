@@ -15,8 +15,9 @@ Object.assign(globalThis, {
   getComputedStyle: dom.getComputedStyle.bind(dom),
 });
 
+let settingsOpen = false;
 mock.module('@/stores/useUIStore', () => ({
-  useUIStore: (select: (state: unknown) => unknown) => select({ setSettingsDialogOpen() {}, setSettingsPage() {} }),
+  useUIStore: (select: (state: unknown) => unknown) => select({ setSettingsDialogOpen(open: boolean) { settingsOpen = open; }, setSettingsPage() {} }),
 }));
 mock.module('@/stores/useConfigStore', () => ({
   useConfigStore: (select: (state: unknown) => unknown) => select({ isConnected: true }),
@@ -63,6 +64,8 @@ mock.module('@/lib/desktopRelayRestore', () => ({ scheduleDesktopHostCandidateRe
 
 const { I18nProvider } = await import('@/lib/i18n');
 const { DesktopHostSwitcherDialog } = await import('./DesktopHostSwitcher');
+const { OverlayContainerContext } = await import('@/components/ui/overlay-container');
+const { useSettingsOverlayContainer } = await import('@/components/views/settingsOverlayContainer');
 const { isDesktopHostStatusPending } = await import('@/lib/desktopHostStatus');
 afterEach(() => {
   releaseBackground();
@@ -108,7 +111,7 @@ test('a failed switch check keeps its dialog open, and Retry switches once the h
     });
     await act(async () => button('Switch to Plain server')!.click());
 
-    expect(document.body.textContent).toContain('Instance "Plain server" is unreachable');
+    expect(document.body.textContent).toContain('Machine "Plain server" is unreachable');
     expect(button('Retry')).toBeDefined();
     expect(switches.some((entry) => entry.apiBaseUrl === plainHost.apiUrl)).toBe(false);
 
@@ -117,6 +120,30 @@ test('a failed switch check keeps its dialog open, and Retry switches once the h
 
     expect(switches.some((entry) => entry.apiBaseUrl === plainHost.apiUrl)).toBe(true);
     expect(button('Retry')).toBeUndefined();
+  } finally {
+    await act(async () => mounted.unmount());
+  }
+});
+
+test('Add instance in a switcher opened by a screen that covers the app asks for Settings over that screen', async () => {
+  // Issue 8217: from the server unavailable screen the click opened Settings in document.body, under the screen.
+  const overlays = document.body.appendChild(document.createElement('div'));
+  const mounted = createRoot(document.body.appendChild(document.createElement('div')));
+  try {
+    await act(async () => {
+      mounted.render(
+        <I18nProvider>
+          <OverlayContainerContext.Provider value={overlays}>
+            <DesktopHostSwitcherDialog open embedded onOpenChange={() => undefined} />
+          </OverlayContainerContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    const addMachine = [...document.body.querySelectorAll<HTMLElement>('button')].find((element) => element.textContent?.trim() === 'Use another machine from here');
+    await act(async () => addMachine!.click());
+
+    expect(settingsOpen).toBe(true);
+    expect(useSettingsOverlayContainer.getState().container === overlays).toBe(true);
   } finally {
     await act(async () => mounted.unmount());
   }

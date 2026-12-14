@@ -11,9 +11,11 @@ height estimates.
 ## Invariants
 
 - Ordered messages establish turn ownership because assistant records have no
-  parent ID. Replies before an opening message stay ungrouped. Windowed
-  projection follows the full projection's opening rules so turn IDs agree;
-  a skipped notice that opens an earlier turn requires the full pass.
+  parent ID. Replies before an opening message stay ungrouped, while a skipped
+  wake notice after a finished reply still opens its turn even before the first
+  user prompt in a partial window. Windowed projection follows the full
+  projection's opening rules so turn IDs agree; a skipped notice that opens an
+  earlier turn requires the full pass.
 - Re-projecting a single turn preserves its first non-assistant record as its
   opener, even when that record is a notice whose preceding answer lies outside
   the input. Full ordered records retain hidden user prompts merged into the
@@ -46,75 +48,99 @@ height estimates.
   its parts and leaves the stored error alone; previous and unmatched errors
   remain terminal.
 - A turn containing only subagent calls or session notices keeps those rows
-  visible without an Activity fold. Pages, proposed workflow runs and earlier
+  visible without a fold. Pages, proposed workflow runs and earlier
   text containing a UI block remain visible in chronological order; the final
   answer's text remains the answer. An `openui-lang literal` fence stays a code
   sample.
-- Grouped (`activityRenderMode: 'grouped'`) has no Activity fold: a turn is its
+- A turn's work is drawn one way (`unifiedRows` in `timelineRows.ts`): its
   parts in order, with runs of calls of one phase (`activityGroups.ts`) behind
   one line. Text, notices, subagents, questions, background commands and what is
   shown in place stand alone. A group's key is its first part, so it stays open
-  while it grows. While the turn runs, the last phase draws exactly its
-  latest rows below its line (cut inside a message when needed: whole messages made
-  its height, and so the followed end, jump), and the last piece of the last message always draws, because
-  live parts, the error and the footer belong to it.
-- Collapsed's fold has three states, kept per turn by `useTurnExpansion`: no
-  entry, open (`true`) and closed (`false`). With no entry a running turn draws
-  its latest rows under the header, when Show agent work preview
-  (`showLiveActivityPreview`) is on; a settled turn draws nothing. A click opens
-  every step, the next one closes the fold to its header alone, also while the
-  turn runs, so the preview never comes back after the user closed it. A turn
-  whose last step carries an error (stopped, failed) and has no later turn yet
-  keeps the preview with the setting off, since that step holds the only
-  notice of the failure. Steps drawn below a page follow the preview, and a
-  fold the user closed keeps them hidden after the turn settles. A step the
-  hidden preview would have drawn gets the turn as its fold key
-  (`timeline/useTimelineRowIndexes.ts`), so jumping to it opens the fold.
+  while it grows. While the turn runs, the last phase draws its latest 7 rows
+  below its line (cut inside a message when needed: whole messages made its
+  height jump), and the last piece of the last message always draws, because
+  live parts, the error and the footer belong to it. A notice or report row
+  after the last group does not end it (`liveSegmentOf`): the group keeps its
+  live rows until the next group or the answer replaces them.
+- The running group has three views (`groupView`): the preview of its latest 7
+  rows (the default, header open), every row, and closed. When the preview
+  leaves rows out, a muted control at the end of the group's header line
+  (`more` on the `turn-group` row) says "Show N earlier" and opens every row;
+  with every row shown it says "Show less" and returns to the preview. That choice is the group's
+  `groupAllKey` entry; the group's own key is the header: `false` closes it,
+  also while it runs, and opening it again keeps the `groupAllKey` choice. Once
+  the turn stops running the group reads its own key alone, as every finished
+  group does (no entry: closed, `true`: every row).
+- A turn still running, or the last turn left without an answer, shows its
+  latest six items (a group line with its rows, or a standalone row); a turn
+  with an answer or a later turn shows none. What is hidden sits
+  behind the turn's fold header, a `turn-fold` row that is one line and draws
+  nothing else. It is there from the turn's second item on, so the fold that
+  closes the turn has a row to close into and a seventh item replaces the first
+  without adding a line. The row carries `live` (the last turn while the session
+  works and no final answer exists) and `hiddenItems` (how many items the window
+  left out). The line says Working while `live`, then Worked and the summary,
+  and ends with the count of folded items when there are any. The final
+  answer, pages and UI blocks shown in place, and the last row of a turn
+  without an answer (it holds the error) are never hidden: they stay rows at
+  the place they ran, and no row moves to the answer. The fold's state is
+  kept per turn by `useTurnExpansion`: no entry (the rule above), open (`true`,
+  every item) and closed (`false`, the header alone), in that order on click.
+  An Alt-click opens the turn with every group open too (`deepExpansionKey`),
+  groups that arrive later included, for a reader who wants each call in
+  order; a group the reader toggled by hand keeps its own state, and closing
+  the header drops the deep state.
+  A turn with one item has no header: the header would replace one line with
+  another and add a click.
+- A turn folds to its header when its final answer lands, with the fold's
+  close motion (`settledFold` in `hooks/useFoldMotion.ts`): the maintainer's
+  decision is one line above the answer, and a motion that shows the work
+  folding instead of the answer jumping up. The motion plays when the fold
+  row's `live` goes from true to false and rows of its turn leave in the same
+  change.
 - An exchange (`exchanges.ts`) runs from what the user wrote to what they write
   next. Only its newest finished answer stays whole; earlier turns become lines.
   A turn without a finished answer replaces nothing;
   of failed turns after it only the last stays whole. What opens an exchange (a
   prompt, a digest or page reply, a compaction) keeps its own row above its line. A turn showing a page, a
-  waiting form or a UI block never becomes a line. A prompt of another session
+  waiting form or a UI block never becomes a line, and neither does a turn of
+  the latest exchange that offers a command (a runnable fence) nobody has
+  started: it is addressed to the reader as a card is. Once the reader writes
+  next, the exchange is behind them and such a turn folds. A prompt of another session
   stays inside the exchange, except in a session that works for another one.
 - Nothing folds under the reader: a turn seen unreplaced during the visit stays
   open until attention leaves, the user writes next, or the session is opened
   again, and a selection or open comment in it holds it longer
   (`timeline/useSupersededTurns.ts`). A line the user opened stays open.
 - `depth` counts the folds a row sits in (an opened group or reply line);
-  `NestedRow` draws its indent and lines. Collapsed's Activity fold adds no
-  depth: its rows stay at the turn's indent, with no side line. Turn rows keep that wrapper at depth 0,
-  so a live call joining a group is not remounted.
-- `keepEarlierReplies` folds nothing: replaced turns stay whole in every activity
-  mode, with their wake rows.
+  `NestedRow` draws its indent and lines. The turn's fold adds no depth: the
+  rows it shows stay at the turn's indent, with no side line. Turn rows keep
+  that wrapper at depth 0, so a live call joining a group is not remounted.
+- `keepEarlierReplies` folds nothing: replaced turns stay whole, with their
+  wake rows.
 - A line is unread when its answer finished after `readVisitBaseline`, the view
   watermark from before this visit; the visit's own views do not move it.
+  The watermark outlives a remount of the list: leaving ends the visit a task
+  later (`endSessionVisitSoon`), and a list that mounts again for the same
+  session before that keeps it (`beginSessionVisit`). Ended at once, a session
+  whose view mounts twice while it opens read its own fresh view as the
+  watermark and showed nothing unread. `unreadReply.ts` names the first row of
+  the first turn answered since that watermark for the entry landing
+  (`lib/scroll/DOCUMENTATION.md`, "Why a session with unread replies opens at
+  the first one").
 - A report that wakes the agent after an answer opens the turn it starts, also
   when its call has a row of its own, so the turn's duration starts at the wake.
-  A report the agent picks up on the way stays with its call.
-- A UI block's text shown outside its message streams as long as the message that wrote it streams (the phase
-  `ChatMessage` gives that message, `ShownPartStreamPhaseContext`); the part's
-  own end time only finishes it earlier. A finished step's part can lack an end
-  time, and a short note read as still streaming draws nothing.
-- Text shown outside the message that wrote it, kept text and text holding a
-  UI block alike, carries that message's id and a quote root of its own. A
-  selection in it is quoted and commented as that message's text, also while
-  it is drawn inside the answer's body, and the comment resolves again when
-  the text returns to its step. A quote root's stream leaves out the quote
-  roots nested in it, so the answer's stream is the same with the fold closed
-  and open. Kept text is drawn one root per part, so its roots are pieces of
-  the message's stream with the step's tool rows missing between them: a quote
-  taken there reads context only inside its own piece, a selection across two
-  pieces takes no anchor, and a quote resolved there compares context only as
-  far as its piece reaches, the match nearest where it was taken winning
+  A session result or workflow report the agent picks up while it works is a
+  row inside that turn's work (`../attachSyntheticContext.ts`), so the turn
+  folds once, at its answer, with the report rows among the folded items. A
+  subagent run report stays with its call.
+- Text is drawn only in the row of the message that wrote it, text holding a
+  UI block included, so a message's quote roots are that message's own rows.
+  A quote root's stream leaves out the quote roots nested in it
   (`lib/chatQuoteAnchor.ts`).
-- With no message in the viewport (a prompt stuck to the top edge or a message
-  mounted below it does not count), kept text is the scroll anchor, named by
-  the row that draws it and its part (`MessageViewportAnchor.kept`), so leaving
-  the session and coming back returns to it. Restoring finds the part wherever
-  it is drawn now (the answer may have arrived and taken it) and gives up once
-  the saved row is mounted without it; it never opens the fold around the step
-  that wrote it, as navigating to that step does.
+- The scroll anchor is a message, by id and slice (`MessageViewportAnchor`).
+  It lives in memory only (`lib/scroll/sessionScrollMemory.ts`), so no stored
+  anchor from another build is ever read.
 - Answered forms normally fold like completed steps, but a form after retained
   text keeps its answered-summary line so the question still separates that
   passage from the reply. Settled secret cards have no such summary and fold.
@@ -124,21 +150,17 @@ height estimates.
   resolved and assistant messages supply no working directory; a write without
   a result diff still obtains its path from the input. Renames preserve an
   already touched file's identity and first-touch order.
-- Activity holds its fold open and stops moving its row window while the
-  reader acts on its text: a shown selection menu or an open inline comment
-  editor holds it, and the last release returns it to the turn's current state.
-  A turn that settles under an open comment keeps the step it quotes mounted,
-  steps below a shown page stay outside the collapse instead of joining it, and
-  no row leaves the seven-row live window between the selection and its
-  release. The hold holds on the phone too, where the comment is written in the
-  composer. When the answer lands, the page moves to the answer row and steps
-  below it shift up without a scroll; the fold's hold context reports that
-  (`pagesShown`) so an open menu remeasures its position and quote highlight.
-  When the quoted step itself becomes the final answer it moves to its own
-  row, and the comment moves with it (message module).
+- A turn's work stops leaving the view while the reader acts on its text. A
+  turn is held while a selection is anchored in one of its rows or a row of it
+  holds an editor (`isTurnHeld` in `timeline/useSupersededTurns.ts`: a
+  `textarea` or a `contenteditable`, such as the inline comment box). For a
+  held turn `buildTimelineRows` keeps the first work row it showed before and
+  every item after it, so the six-item window does not drop a row from its
+  start, and a turn whose answer lands keeps those rows above the answer. Once
+  nothing holds the turn, the next row build returns it to the rule above.
 - Answer chunk offsets are valid only when parsed Markdown blocks reconstruct
   the source exactly. Row cutting and size estimation agree with the parts
-  MessageBody actually renders, including hoisted pages and settled forms, so
+  MessageBody actually renders, including pages shown in place, so
   estimates describe the content the list measures. Only visible user prompts
   supply sticky headers; notice-opened turns have no prompt to pin.
 
@@ -173,23 +195,128 @@ A top-level patch describes the whole call, so adding its counts to per-file
 numbers double-counts edits. Its counts belong to a single file only when the
 call touches one file; multi-file calls retain unknown per-file numbers.
 
-### Why Grouped splits by phase and not only by text
+### Why one view and not Collapsed, Grouped and Expanded
+
+Three modes meant three height behaviours for the scroll rules to serve, and
+only Collapsed kept a long turn short enough for its answer to land on screen.
+The single view takes Grouped's lines (the maintainer's preference for how work
+reads) and Collapsed's bound on height (at most six items and the live rows of
+the last group), so a turn of 150 calls stays under a screen while it runs.
+The settings that chose a mode and switched the
+live preview are gone. A stored `activityRenderMode` is read only as a legacy
+key: `text`, the Expanded mode, becomes `keepEarlierReplies`
+(`parseKeepEarlierReplies` in `lib/settings/parsers.ts`).
+
+Two switches came back on top of the one view, both off by default, because the
+fold hid things readers used. `keepStepNotes` keeps the text the agent writes
+between its steps: `unifiedRows` pins every depth-0 message row whose parts are
+all text, so those rows stay while the turn runs and after it folds, and calls
+and reasoning fold as before. Pinned rows are outside the six-item window and
+the hidden count, as pages are. `expandAllSteps` opens every turn with all its
+steps, which is what an Alt-click on a turn's header does for one turn:
+`withAllStepsOpen` (`stepExpansion.ts`) fills the expansion map for turns the
+reader has not toggled, and a turn they closed stays closed. The raw expansion
+state has no entry for a turn shown open that way, so a click reads what is
+shown (`toggleFromShown`) and asks for a close; a group's header is read from
+its row for the same reason. A mode selector with three choices was asked for
+again and declined: the switches change which rows a turn shows, and the view,
+its lines and its scroll rules stay one.
+
+### Why groups split by phase and not only by text
 
 Most turns of 20 to 50 calls write nothing between them, so groups cut only by
-text come out as one line, which Collapsed already is. Up to 5 look-ups between
-two edits belong to the edits, or every edit would be its own group. Grouped
-replaced Show notes, which kept the notes in view away from the work they
-followed; a stored `text` reads as `grouped`.
+text come out as one line. Up to 5 look-ups between two edits belong to the
+edits, or every edit would be its own group.
 
-### Why the fold's header is a summary and not the word Activity
+### Why a turn that ends in a line has no gap before another line
 
-The header said "Activity" while the turn ran and summed it up only once it
-settled, so a reader who closed the preview saw a word and nothing about the
-work. It now counts the turn's calls the way a Grouped group line does, from
-the first call on, and says Working before there is one; a settled turn with
-no call to count held only thinking, so it says Thinking. The `+N more` count
-of rows above the preview went with the word: the summary already says how
-much happened.
+The last row of a turn carries the turn-end gap (8 px). In a lead session many
+turns are one line (a report with no reply) or end in one (a report, then
+"Ran 1 command"), and the next turn opens with a line too, so the gap landed
+after some lines and not others: 8, 0, 8 down a run of rows that look alike.
+`turnRows` leaves the gap out when the turn's last row is a line (a notice
+head, a group header, a fold header, or the row of a final message that shows
+nothing) and the next entry opens with a notice, a prompt another session sent
+included, since it is drawn as the same "From session" line.
+The gap stays after an answer's text and before the user's own prompt, where it
+separates something.
+
+### Why a turn a prompt cut into keeps its work in view
+
+A prompt sent while the agent works is admitted between two steps and opens a
+turn, so the turn before it stops being the last one. Its live group then
+closed and its work folded at once: several rows left above the new prompt, the
+chat moved by their height, and a moment later the new turn's first rows pushed
+it back. `buildHistoryEntries` marks that turn `carriesOn` while the session
+works, its last step ended in tool calls, and the turn after it has no finished
+answer; `timelineRows` then treats it like the last turn for the live group and
+the six-item window. It folds when the next turn's answer is complete, a moment
+after that turn's own work folds at the answer's first block: the timeline
+entries read the turn record, which does not carry the text being streamed.
+Folding it at delivery was the old
+behavior; never folding it would leave an answerless turn open for good.
+
+### Why a record waiting in the inbox is not the last turn
+
+A report from a child session or a steer prompt that arrives while a step runs
+waits in OpenCode's inbox until that step ends, and the transcript keeps it
+below everything already there (`sync/message-ordering.ts`). As the last turn it
+would take the live subscription, the live fold and the working state away from
+the turn whose reply is streaming above it. `liveTurnIndex` (`waitingTurns.ts`)
+steps back over trailing turns that are a pending record with no reply, as long
+as the turn before them has a step in flight; that turn is `lastTurnId`, and
+`useTurnRecords` hands the waiting ones to `useTimelineRows` as plain entries
+after the live one. At delivery the record is the last turn again, in the same
+place, and the next step lands under it.
+
+### Why the answer ends the work when it is on screen, not when it starts
+
+The reply's text is drawn by whole blocks while it streams
+(`lib/streamTextCommit.ts`), so its first characters put nothing on screen. The
+work used to fold on the first character: its live rows left, the chat moved
+down by their height, and the reader waited a paragraph for anything to appear,
+then the chat moved up again. `segmentActivity` leaves the live message's text
+out until `hasShownStreamedText` says a block is shown, `buildSameRows`
+(`liveRowParts.ts`) rebuilds the rows at that moment, and the text part paints
+it without waiting for its reveal interval, so the fold and the first block land
+in one frame. A text part that has ended, or whose message has, is never held.
+
+### Why the fold's header is a line and not a preview of the work
+
+The alternative was a header with a body of its own: while the turn ran it
+drew a trimmed window of the latest rows inside the fold's row and moved the
+turn's pages out of their steps to sit under it. That body needed a height
+floor, a glide and a selection hold of its own, apart from the ones the list
+has for rows. The work is drawn as list rows like any other, and the six-item
+window is a rule of the row build, so the header draws one line and the list
+measures the rows and keeps the reader's place among them.
+
+The line says Working while the turn runs. Once it settles it says Worked and
+counts the turn's calls the way a group line does; a settled turn with no call
+to count held only thinking, so it says Thinking. The word Activity said
+nothing about the work.
+
+### Why the close motion keys on the fold's `live` flag
+
+Rows also leave a turn when the window moves on as a seventh item arrives and
+when the reader closes the header, and neither is the turn settling. `live`
+turns false in the same row build that finds the final answer, on a fold row
+that keeps its key, so comparing it between two builds names that moment
+without reading message state. A stopped turn turns `live` false too, but it
+keeps its window, no row leaves, and nothing plays.
+
+### Why a running group keeps its preview behind a header control and not behind header clicks
+
+The header once cycled the running group through its views: a click opened
+every row, the next closed it, the next opened every row again, so the preview
+never came back, and a close was ignored while the turn ran because the live
+rows drew whatever the header said. A proposal to drop the preview and start
+running groups closed was declined: the preview is how the reader follows the
+work without a click. The header now only closes and reopens, and the peek at
+earlier rows and the way back sit in one control at the end of the header, so
+the reader clicks the same spot to go and to return. It sat in its own row at
+the top of the group first, but that row was a live row: each new call slid
+the group's rows up and the row slid with them and appeared again.
 
 ### Why a summary has five fixed words and not a count per tool
 
@@ -203,6 +330,31 @@ tool and per MCP name ran past the row and ended in an ellipsis at every
 width, and failures stay inside the steps. A run of only uncounted calls says
 how many steps it took, so a line is never empty.
 
+### Why a fold label moves by its parts and is not replaced whole
+
+A live group or turn line changes with every call ("Ran 1 command" to "Ran 2
+commands · Explored codebase", "Working…" to "Worked · …"), and swapping the
+text made the line flicker and the control after it jump. The maintainer's
+decision is that the label moves the way a counter does. The views describe
+the label as clauses built from the summary's tokens (`ActivityPhrase`: its
+i18n key and count), not from the English text, and `diffFoldLabel`
+(`engine/native/rows/foldLabel.ts`) compares two updates: a count whose
+template keeps its text before the number rolls the digits that changed, each
+in its own masked wheel, and dissolves only the changed end of a plural (the
+whole word in scripts whose letters join, where a split would break the
+shaping); a translation that moves the number (`Виконано 1 команду` to
+`Виконано команд: 2`) is a change of words. A new clause is revealed toward the
+line's end behind a 16 px feather with its separator, a clause that leaves
+fades and closes, and new words at the head of the label cross-fade the whole
+label while its width glides. `FoldLabelMotion` draws this in the native DOM on
+one shared frame loop (geometry read once per update, then springs written),
+retargets a running motion when the next update lands instead of queuing it,
+and puts the label's plain markup back when the motion settles, so a resting
+line keeps the parity markup and costs nothing. Reduced motion, a locale
+switch, a first paint and a line outside the document replace the text at once.
+Parsing the English sentence was the alternative and was rejected: it breaks
+in every other locale and in right-to-left text.
+
 ### Why a replaced turn reads like the event that woke it
 
 A line that showed only the reply hid that background work caused the turn and
@@ -212,6 +364,21 @@ answer to the message that opened the exchange is no event: it has a bubble and
 its muted text only. Every fold shows its kind at rest (a stacked sheet with
 what the calls did for a group, the bubble for a reply) and its chevron on hover or when open: chevrons at
 rest on every row filled the transcript.
+
+### Why a wake reply takes the footer and does not join the turn
+
+A lead woken many times wrote a column of short replies, each closing with the
+same model, agent and duration line. A turn whose answer is followed by a wake
+turn (opened by a background event or a prompt another session sent, not the
+user's own prompt, a compaction or the user's reply; in a session that takes its
+prompts from its lead, as `planExchanges` reads it, a prompt from there is the user's) that the same agent, model and variant answer hands its footer on
+(`footerMovesOn` on the entry, `buildHistoryEntries`), so the line shows once at
+the end of the chain. It hands it on only once the wake reply draws a footer of
+its own (a final answer with text, or an error), so a running reply or one that
+ends without text never leaves the chain with none. A different replier keeps both footers: the change is the
+news. The turns themselves stay split: joining them would rewrite the fold,
+the pinned answer, unread landing and the wake lines, all of which assume one
+answer per turn.
 
 ### Why one answer stays whole and not the direct answer too
 
@@ -223,13 +390,14 @@ second rule left two open replies of which the first was often out of date.
 The newer one often finishes while the reader is inside the older one. Folding on
 the same attention signal that decides what counts as read keeps the two in step.
 
-### Why Activity yields while the reader acts on it, and not the other way round
+### Why the fold yields while the reader acts on its work, and not the other way round
 
-Both automatic behaviours unmount content: a settled fold renders nothing under
-its header, and the live window drops the messages older than its newest rows.
-The inline comment editor lives in the message body it quotes, so folding under
-it closed the box and lost what was typed. Holding the fold instead of moving
-the editor into the composer keeps one comment surface and one draft, and it
-keeps a plain text selection mounted while the reader copies it. The hold
-freezes the window where it was rather than clearing the trim, because letting
-the dropped rows back in would move the content the reader is pointing at.
+Both automatic behaviours remove rows: a settled turn keeps only its header
+above the answer, and the live window drops the items older than its newest
+six. The inline comment editor lives in the message body it quotes, so folding
+under it closed the box and lost what was typed. Holding the rows keeps one
+comment surface and one draft where moving the editor into the composer would
+make two, and it keeps a plain text selection mounted while the reader copies
+it. The hold keeps the window's first row where it was and does not open the
+whole turn, because letting the dropped rows back in would move the content
+the reader is pointing at.

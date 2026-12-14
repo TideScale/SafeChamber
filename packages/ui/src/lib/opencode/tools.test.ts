@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
+import { askedQuestions } from "./questionInput"
 import {
   patchInputFiles,
   isQuestionTool,
@@ -198,6 +199,17 @@ describe("tool row description", () => {
       .toEqual({ kind: "questions", count: 1 })
   })
 
+  test("question counts what OpenCode asked after repairing the model's input", () => {
+    expect(askedQuestions({ questions: JSON.stringify([{ question: "a", header: "A", options: [{ label: "x" }, null] }, null]) }))
+      .toEqual([{ question: "a", header: "A", options: [{ label: "x" }] }])
+    expect(toolDescription("question", { questions: { question: "a" } }, undefined))
+      .toEqual({ kind: "questions", count: 1 })
+    expect(toolDescription("question", { questions: JSON.stringify({ question: "a" }) }, undefined))
+      .toEqual({ kind: "questions", count: 1 })
+    expect(toolDescription("question", { questions: "not json" }, undefined)).toBeNull()
+    expect(toolDescription("question", { question: "a" }, undefined)).toBeNull()
+  })
+
   test("todowrite counts done items and names the one in progress", () => {
     const todos = [
       { content: "Metrics format", status: "completed" },
@@ -339,6 +351,9 @@ describe("renderedPage", () => {
     // The server reads a share sent as JSON text, so the chat draws its card too.
     const asText = { action: "render.page", parameters: { html: "<p>a</p>", title: "Pick", share: JSON.stringify({ recipients: ["Yulia"] }) } }
     expect(renderedPage("openchamber_render", completed(asText, accepted))?.share).toEqual({ recipients: ["Yulia"] })
+    // A model wrote action "share" with recipients beside ui; the agent tool gathers them into share, so the card is drawn.
+    const beside = { action: "share", parameters: { recipients: ["bee@example.com"], expectAnswer: true, ui: "root = Text(\"Day?\")" } }
+    expect(renderedPage("openchamber_render", completed(beside, accepted))?.share).toEqual({ recipients: ["bee@example.com"], expectAnswer: true })
   })
 
   test("shows a page that waits while its call runs, and its answer once it completes", () => {

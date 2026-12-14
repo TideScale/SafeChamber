@@ -4,20 +4,31 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui';
-import { invokeDesktop, isDesktopLocalOriginActive, isDesktopShell, isVSCodeRuntime } from '@/lib/desktop';
+import { isDesktopLocalOriginActive, isDesktopShell, isVSCodeRuntime } from '@/lib/desktop';
 import { syncDesktopSettings, initializeAppearancePreferences } from '@/lib/persistence';
 import { applyPersistedDirectoryPreferences } from '@/lib/directoryPersistence';
 import { ensureHomeDirectoryResolved, useDirectoryStore } from '@/stores/useDirectoryStore';
-import { DesktopHostSwitcherInline } from '@/components/desktop/DesktopHostSwitcher';
+import { DesktopHostSwitcherInline } from '@/components/desktop/DesktopHostSwitcherInline';
 import { Icon } from "@/components/icon/Icon";
 import { useI18n } from '@/lib/i18n';
-import { runtimeFetch } from '@/lib/runtime-fetch';
 import { installAuthSessionFocusWatch, useAuthSessionStore } from '@/lib/runtime-auth-expiry';
 import { AuthExpiredBanner } from './AuthExpiredBanner';
+import { applyDesktopClientToken, captureRuntimeIdentity, installRenewedClientTokenAdoption, isRuntimeIdentityActive } from './desktopClientToken';
 import { getRuntimeBearerTokenSync, getRuntimeExtraHeadersSync } from '@/lib/runtime-auth';
-import { getRuntimeApiBaseUrl, getRuntimeKey, subscribeRuntimeEndpointChanged, switchRuntimeEndpoint } from '@/lib/runtime-switch';
-import { desktopHostsGet, desktopHostsSet, getDesktopHostApiUrl, normalizeHostUrl } from '@/lib/desktopHosts';
-import { failedCheckState, initialGateState, runtimeIdentityMatches, type GateState, type RuntimeIdentity } from './sessionAuthGateState';
+import { subscribeRuntimeEndpointChanged } from '@/lib/runtime-switch';
+import { failedCheckState, initialGateState, type GateState } from './sessionAuthGateState';
+import { AccountSignIn } from './AccountSignIn';
+import {
+  TRUST_DEVICE_STORAGE_KEY,
+  desktopClientAuthMetadata,
+  fetchSessionStatus,
+  issueDesktopClientToken,
+  issueDesktopClientTokenViaShell,
+  readStoredTrustDevice,
+  shouldIssueDesktopClientToken,
+  shouldUseDesktopShellPasswordLogin,
+  submitPassword,
+} from './sessionAuthRequests';
 import {
   authenticateWithPasskey,
   cancelPasskeyCeremony,
@@ -28,217 +39,9 @@ import {
   registerCurrentDevicePasskey,
 } from '@/lib/passkeys';
 
-const STATUS_CHECK_ENDPOINT = '/auth/session';
 const HOME_RESOLUTION_WAIT_MS = 10_000;
 const TRANSIENT_RETRY_MAX_ATTEMPTS = 4;
 const TRANSIENT_RETRY_BASE_DELAY_MS = 1_500;
-const TRUST_DEVICE_STORAGE_KEY = 'openchamber.uiAuth.trustDevice';
-const LOCAL_DESKTOP_CLIENT_KIND = 'desktop-local';
-const LOCAL_DESKTOP_CLIENT_DEDUPE_KEY = 'desktop-local';
-
-const readLocalOrigin = (): string => {
-  if (typeof window === 'undefined') return '';
-  const injected = (window as typeof window & { __OPENCHAMBER_LOCAL_ORIGIN__?: string }).__OPENCHAMBER_LOCAL_ORIGIN__;
-  return typeof injected === 'string' ? injected.trim() : '';
-};
-
-const sameOrigin = (left: string, right: string): boolean => {
-  const normalizedLeft = normalizeHostUrl(left);
-  const normalizedRight = normalizeHostUrl(right);
-  if (!normalizedLeft || !normalizedRight) return false;
-  try {
-    return new URL(normalizedLeft).origin === new URL(normalizedRight).origin;
-  } catch {
-    return false;
-  }
-};
-
-const shouldIssueDesktopClientToken = (): boolean => {
-  return isDesktopShell();
-};
-
-const isLoopbackHostname = (hostname: string): boolean => {
-  const clean = hostname.replace(/^\[|\]$/g, '');
-  return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1';
-};
-
-const isLocalDesktopRuntime = (): boolean => {
-  if (!isDesktopShell()) return false;
-  const localOrigin = readLocalOrigin();
-  if (!localOrigin) return false;
-  const apiBaseUrl = getRuntimeApiBaseUrl();
-  const effectiveTarget = apiBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
-  if (sameOrigin(localOrigin, effectiveTarget)) return true;
-  try {
-    const normalized = normalizeHostUrl(effectiveTarget);
-    return Boolean(normalized && isLoopbackHostname(new URL(normalized).hostname));
-  } catch {
-    return false;
-  }
-};
-
-const desktopClientAuthMetadata = (): { clientKind?: string; dedupeKey?: string } => {
-  if (!isLocalDesktopRuntime()) return {};
-  return {
-    clientKind: LOCAL_DESKTOP_CLIENT_KIND,
-    dedupeKey: LOCAL_DESKTOP_CLIENT_DEDUPE_KEY,
-  };
-};
-
-const fetchSessionStatus = async (): Promise<Response> => {
-  const response = await runtimeFetch(STATUS_CHECK_ENDPOINT, {
-    method: 'GET',
-    credentials: 'include',
-    headers: {
-      Accept: 'application/json',
-    },
-  });
-  return response;
-};
-
-const readStoredTrustDevice = (): boolean => {
-  if (typeof window === 'undefined') {
-    return false;
-  }
-  return window.localStorage.getItem(TRUST_DEVICE_STORAGE_KEY) === 'true';
-};
-
-const submitPassword = async (password: string, trustDevice: boolean): Promise<Response> => {
-  const issueClientToken = shouldIssueDesktopClientToken();
-  const response = await runtimeFetch(STATUS_CHECK_ENDPOINT, {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      password,
-      trustDevice,
-      issueClientToken,
-      clientLabel: 'OpenChamber Desktop',
-      ...desktopClientAuthMetadata(),
-    }),
-  });
-  return response;
-};
-
-const issueDesktopClientToken = async (): Promise<string> => {
-  if (!isDesktopShell()) {
-    return '';
-  }
-
-  const response = await runtimeFetch('/api/client-auth/clients', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({ label: 'OpenChamber Desktop', ...desktopClientAuthMetadata() }),
-  }).catch(() => null);
-  if (!response?.ok) {
-    return '';
-  }
-
-  const payload = await response.json().catch(() => null) as { token?: unknown } | null;
-  return typeof payload?.token === 'string' ? payload.token.trim() : '';
-};
-
-const shouldUseDesktopShellPasswordLogin = (): boolean => {
-  return isDesktopShell() && !isLocalDesktopRuntime();
-};
-
-const captureRuntimeIdentity = (): RuntimeIdentity => ({
-  apiBaseUrl: getRuntimeApiBaseUrl(),
-  runtimeKey: getRuntimeKey(),
-});
-
-const isRuntimeIdentityActive = (identity: RuntimeIdentity): boolean => {
-  return runtimeIdentityMatches(identity, captureRuntimeIdentity());
-};
-
-type DesktopPasswordLoginResult = {
-  token: string;
-  status?: number;
-};
-
-const issueDesktopClientTokenViaShell = async (
-  password: string,
-  trustDevice: boolean,
-  runtime: RuntimeIdentity,
-  requestHeaders: Record<string, string>,
-): Promise<DesktopPasswordLoginResult | null> => {
-  if (!isDesktopShell() || typeof window === 'undefined') {
-    return null;
-  }
-  const response = await invokeDesktop('desktop_remote_password_login', {
-    url: runtime.apiBaseUrl,
-    password,
-    trustDevice,
-    requestHeaders,
-  }).catch(() => null);
-  if (!response || typeof response !== 'object') {
-    return null;
-  }
-  const token = (response as { token?: unknown }).token;
-  const status = (response as { status?: unknown }).status;
-  return {
-    token: typeof token === 'string' ? token.trim() : '',
-    ...(typeof status === 'number' ? { status } : {}),
-  };
-};
-
-const persistDesktopClientToken = async (runtime: RuntimeIdentity, clientToken: string): Promise<boolean> => {
-  if (!isDesktopShell() || !clientToken || !isRuntimeIdentityActive(runtime)) return false;
-  const cfg = await desktopHostsGet().catch(() => null);
-  if (!cfg || !isRuntimeIdentityActive(runtime)) return false;
-  if (cfg.localOrigin && sameOrigin(cfg.localOrigin, runtime.apiBaseUrl)) {
-    await desktopHostsSet({
-      hosts: cfg.hosts,
-      defaultHostId: cfg.defaultHostId,
-      initialHostChoiceCompleted: cfg.initialHostChoiceCompleted,
-      localClientToken: clientToken,
-    }).catch(() => undefined);
-    return isRuntimeIdentityActive(runtime);
-  }
-  let changed = false;
-  const hosts = cfg.hosts.map((host) => {
-    if (!sameOrigin(getDesktopHostApiUrl(host), runtime.apiBaseUrl)) {
-      return host;
-    }
-    if (host.clientToken === clientToken) {
-      return host;
-    }
-    changed = true;
-    return { ...host, clientToken };
-  });
-  if (!changed) return true;
-  if (!isRuntimeIdentityActive(runtime)) return false;
-  await desktopHostsSet({
-    hosts,
-    defaultHostId: cfg.defaultHostId,
-    initialHostChoiceCompleted: cfg.initialHostChoiceCompleted,
-  }).catch(() => undefined);
-  return isRuntimeIdentityActive(runtime);
-};
-
-const applyDesktopClientToken = async (
-  clientToken: string,
-  runtime: RuntimeIdentity,
-  requestHeaders: Record<string, string>,
-): Promise<boolean> => {
-  if (!clientToken || !isRuntimeIdentityActive(runtime)) return false;
-  if (!await persistDesktopClientToken(runtime, clientToken)) return false;
-  if (!isRuntimeIdentityActive(runtime)) return false;
-  switchRuntimeEndpoint({
-    apiBaseUrl: runtime.apiBaseUrl,
-    clientToken,
-    requestHeaders: Object.keys(requestHeaders).length > 0 ? requestHeaders : null,
-    runtimeKey: runtime.runtimeKey,
-  });
-  return true;
-};
 
 export const AuthShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const titlebarDragStyle = React.useMemo<React.CSSProperties>(() => {
@@ -332,6 +135,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
   const [errorMessage, setErrorMessage] = React.useState('');
   const [retryAfter, setRetryAfter] = React.useState<number | undefined>(undefined);
   const [isTunnelLocked, setIsTunnelLocked] = React.useState(false);
+  const [accountLoginStatus, setAccountLoginStatus] = React.useState<{ available?: boolean; ended?: string } | undefined>(undefined);
   const [passkeyStatus, setPasskeyStatus] = React.useState<PasskeyStatus>(defaultPasskeyStatus);
   const [supportsPasskeys, setSupportsPasskeys] = React.useState(false);
   const [isPasskeyBusy, setIsPasskeyBusy] = React.useState(false);
@@ -456,7 +260,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
           return;
         }
         if (response.status === 401) {
-          let data: { tunnelLocked?: boolean; debug?: { hasRefreshToken: boolean; message: string } } = {};
+          let data: { tunnelLocked?: boolean; accountLogin?: { available?: boolean; ended?: string } } = {};
           try {
             data = JSON.parse(responseText);
           } catch {
@@ -464,6 +268,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
           }
           resetTransientRetry();
           setIsTunnelLocked(data.tunnelLocked === true);
+          setAccountLoginStatus(data.accountLogin);
           setPasskeyStatus(latestPasskeyStatus);
           setState('locked');
           setRetryAfter(undefined);
@@ -548,7 +353,9 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
 
   const authSessionState = useAuthSessionStore((store) => store.state);
   React.useEffect(() => {
-    if (!skipAuth) installAuthSessionFocusWatch();
+    if (skipAuth) return;
+    installAuthSessionFocusWatch();
+    installRenewedClientTokenAdoption();
   }, [skipAuth]);
   React.useEffect(() => {
     if (skipAuth) return;
@@ -979,6 +786,8 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
               )}
             </form>
           )}
+
+          <AccountSignIn reported={accountLoginStatus} tunnel={isTunnelLocked} />
 
           {showHostSwitcher && (
             <div className="w-full">

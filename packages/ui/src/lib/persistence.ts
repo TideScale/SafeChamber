@@ -4,6 +4,7 @@ import { loadAppearancePreferences, applyAppearancePreferences } from '@/lib/app
 import { getRegisteredRuntimeAPIs } from '@/contexts/runtimeAPIRegistry';
 import { setStoredMobileKeyboardMode } from '@/lib/mobileKeyboardMode';
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { dispatchSettingsSynced } from '@/lib/settingsSynced';
 import { isCapacitorApp } from '@/lib/platform';
 import { getRuntimeKey, subscribeRuntimeEndpointChanged, subscribeRuntimeEndpointWillChange } from '@/lib/runtime-switch';
 import { useSessionDisplayStore } from '@/stores/useSessionDisplayStore';
@@ -16,7 +17,7 @@ import {
 } from '@/lib/settings/registry';
 import { isReadFromLegacyValue, isSameSettingValue } from '@/lib/settings/settingValue';
 import { parseServerSettingsPayload } from '@/lib/settings/setAsideSettingsFiles';
-import { SETTINGS_SURFACE_QUERY, getSettingsSurface } from '@/lib/settings/surface';
+import { SETTINGS_CLIENT_QUERY, SETTINGS_SURFACE_QUERY, getSettingsSurface, settingsClientId } from '@/lib/settings/surface';
 
 export const applyPersistedHomeDirectoryToWindow = (homeDirectory: string): void => {
   if (typeof window === 'undefined') {
@@ -194,14 +195,6 @@ export interface SettingsSyncedDetail {
   adoptTheme: boolean;
 }
 
-const dispatchSettingsSynced = (settings: DesktopSettings, bootstrap: boolean, adoptTheme = bootstrap): void => {
-  if (typeof window === 'undefined') {
-    return;
-  }
-  window.dispatchEvent(new CustomEvent<SettingsSyncedDetail>('openchamber:settings-synced', {
-    detail: { settings, bootstrap, adoptTheme },
-  }));
-};
 
 type SettingsSaveState = 'idle' | 'saving' | 'error';
 
@@ -258,7 +251,7 @@ const getPersistApi = (): PersistApi | undefined => {
 
 const getRuntimeSettingsAPI = () => getRegisteredRuntimeAPIs()?.settings ?? null;
 
-const settingsEndpointForSurface = (): string => `/api/config/settings?${SETTINGS_SURFACE_QUERY}=${getSettingsSurface()}`;
+const settingsEndpointForSurface = (): string => `/api/config/settings?${SETTINGS_SURFACE_QUERY}=${getSettingsSurface()}&${SETTINGS_CLIENT_QUERY}=${settingsClientId}`;
 
 const applyDesktopUiPreferences = (settings: DesktopSettings): void => {
   applySettingsToStores(settings);

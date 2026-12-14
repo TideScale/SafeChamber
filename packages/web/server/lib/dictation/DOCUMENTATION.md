@@ -11,8 +11,8 @@ live transcript costs O(n^2) work for a result the final decode replaces. The
 composer shows no text while recording and inserts the full transcript on
 stop.
 
-Local TTS (Kokoro and Piper/VITS via sherpa-onnx OfflineTts) runs in the same
-worker process and is exposed as `POST /api/dictation/tts/speak` (JSON
+Local TTS (Kokoro and Piper/VITS via sherpa-onnx OfflineTts, with espeak-ng
+phonemes from `piper-phonemize-node`) runs in the same worker process and is exposed as `POST /api/dictation/tts/speak` (JSON
 `{text, speakerId?, speed?, model?, language?, languageSample?}` → WAV bytes; 503 with
 `reasonCode` while the model is downloading). TTS models live in the same
 catalog/downloader as STT models (`local/model-catalog.js`
@@ -61,8 +61,8 @@ response carries `X-Speech-Model` and `X-Speech-Language`.
     committed segment.
 - `local/` — worker process + client (IPC, idle shutdown TTL), sherpa
   recognizer engine and segment session (one decode per committed segment),
-  model catalog and downloader. The native `sherpa-onnx-node` addon is only
-  ever loaded inside the worker process.
+  model catalog and downloader. The native `sherpa-onnx-node` and
+  `piper-phonemize-node` addons are only ever loaded inside the worker process.
 - `audio.js` — PCM16 helpers: format parsing, peak, per-frame RMS, WAV
   wrapping, streaming linear resampler.
 
@@ -175,7 +175,7 @@ the user is still speaking, so only the tail is left to transcribe on stop.
   registers the source resolver before loading `worker-runtime.js`. Forked
   processes have their own resolver state even when the parent loaded the hook.
 
-- Never load `sherpa-onnx-node` in the main server process.
+- Never load `sherpa-onnx-node` or `piper-phonemize-node` in the main server process.
 - Transcription happens on commit only; sessions never emit non-final
   transcripts. The `partial` messages a client receives are the concatenation
   of already-committed segments, and exist so a dictation that fails partway
@@ -305,19 +305,60 @@ fell from 9.24% to 8.01% on Ukrainian and from 6.85% to 5.50% on English.
 Nemotron 3.5 ASR Streaming, the other candidate, scored 19.5% and 13.5% on the
 same clips.
 
-k2-fsa publishes no sherpa export of Ultra, so the archive is OpenChamber's
-own, in the `asr-models` pre-release: the sherpa v3 export script run on the
-Ultra `.nemo`. Its transcripts match an independent export word for word on
-all 600 clips. A pre-release keeps the desktop updater, which reads the latest
-full release, away from it.
+The archive is OpenChamber's own, in the `asr-models` pre-release: the sherpa
+v3 export script run on the Ultra `.nemo`, with the encoder convolutions kept
+in float32 (next entry). A pre-release keeps the desktop updater, which reads
+the latest full release, away from it.
+
+### Why the Ultra int8 keeps its encoder convolutions in float32
+
+Dynamic int8 quantization gives each weight tensor one scale. The encoder's 24
+depthwise convolutions carry a folded BatchNorm whose per-channel scales are
+far apart, so one scale loses most of their precision; the 5 subsampling
+convolutions suffer the same way. Keeping those 29 small convolutions in
+float32 (k2-fsa/sherpa-onnx#4179) brings int8 within noise of fp16 and fp32
+at int8's size and memory. Measured on 300 FLEURS test clips per language
+through our own recognizer on an M5 Mac with 8 threads (WER in %, RTF under
+background load, so only a rough comparison):
+
+| Build | uk | en | fr | Download | Peak memory | RTF |
+| --- | --- | --- | --- | --- | --- | --- |
+| int8, all convolutions quantized (earlier build) | 8.03 | 5.44 | 6.91 | 487 MB | 2.2–2.5 GB | 0.04–0.06 |
+| int8, convolutions in float32 (shipped) | 6.38 | 4.85 | 6.07 | 487 MB | 2.5–2.6 GB | 0.02–0.05 |
+| fp16 | 6.19 | 4.76 | 6.10 | 1.3 GB | 3.9–4.1 GB | 0.04–0.05 |
+| fp32 | 6.20 | 4.76 | 6.12 | 2.5 GB | 3.0–3.1 GB | 0.03–0.05 |
+
+fp16 is not offered: it doubles the download for no measurable gain, and
+onnxruntime's CPU provider runs it no faster than int8. The int8
+`sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8` that k2-fsa published
+on 2026-11-07 predates #4179 and measures like the earlier build (7.99, 5.31,
+6.89).
 
 To export another model of the Parakeet v3 architecture, run sherpa-onnx's
 `scripts/nemo/parakeet-tdt-0.6b-v3/export_onnx.py` on its `.nemo` in a Python
 3.11 venv with `nemo_toolkit[asr]`, `numpy<2`, `pyarrow<20`, `onnx==1.17.0`
-and `onnxruntime==1.17.1`. The encoder's `url` metadata must contain `tdt`,
-or sherpa-onnx 1.13 refuses the model. Pack it as a `.tar.bz2`, upload it to
-the `asr-models` pre-release, and point the entry's `archiveUrl` in
-`local/model-catalog.js` at it.
+and `onnxruntime==1.17.1`, then quantize the fp32 `encoder.onnx` again with
+`quantize_dynamic(..., nodes_to_exclude=...)` naming every `Conv` node whose
+name contains `/depthwise_conv/` or starts with `/pre_encode/` (29 for v3),
+and copy the encoder's metadata onto the result. The encoder's `url` metadata
+must contain `tdt`, or sherpa-onnx refuses the model. Pack it as a `.tar.bz2`
+whose top directory is a new name, upload it to the `asr-models` pre-release,
+and point the entry's `archiveUrl`, `archiveSha256` and `extractedDir` in
+`local/model-catalog.ts` at it.
+
+### Why a new build of a model gets a new directory and the old one keeps dictating
+
+A rebuilt archive of the same model keeps its model id, so the user's choice
+stays, but gets a new `extractedDir`; the old directory goes into the entry's
+`replacesDirs`. The old build counts as installed, so dictation never waits
+for the new one: the first dictation on the old build starts the new download
+in the background, the worker loads whichever directory the service resolved
+(the engine key includes the directory), and the old directory is deleted
+once the new one is in place, or at the next server start if a running
+engine kept that from working. A failed or checksum-mismatched download
+leaves the old build dictating and is retried at the next server start, like
+the v3 upgrade. Overwriting the old directory in place was rejected: a
+download that failed halfway would leave the user without a model.
 
 The default applies only while the user has not picked a model (the client
 sends an empty `localModel`). Someone who already has v2 installed keeps v2:
@@ -401,11 +442,17 @@ A model removed from the catalog (`RETIRED_LOCAL_MODEL_DIRS`) no longer shows
 in Settings, so its files could not be deleted from there and would stay on
 disk forever.
 
-### Why `sherpa-onnx-node` stays on 1.x
+### Why TTS phonemizes outside sherpa-onnx
 
-The sherpa-onnx 2.0 release removed espeak-ng and piper-phonemize (k2-fsa/sherpa-onnx#4055),
-which the Kokoro and Piper voices of local read-aloud use to turn text into
-phonemes (`files.espeakData`). An upgrade has to bring those voices back first.
+sherpa-onnx 2.0 removed espeak-ng and piper-phonemize (k2-fsa/sherpa-onnx#4055)
+and synthesizes Kokoro and Piper only from phonemes it is handed. 1.x could not
+stay: its recognizer JSON left control characters unescaped, so a NUL in a
+transcript cut the JSON short and lost the whole segment. The worker phonemizes
+with `piper-phonemize-node`, the same maintainers' espeak-ng package, using the
+espeak voice from the model's metadata, and passes `phonemeCodepoints`
+(`local/espeak-phonemizer.ts`, `local/kokoro-frontend.ts`). The espeak-ng data
+is the one bundled with that package, built for its espeak-ng version; the
+`espeak-ng-data` folder in each model archive is no longer read.
 
 ### Why the platform package is resolved from `sherpa-onnx-node`'s own tree
 

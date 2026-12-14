@@ -1,9 +1,19 @@
 import React from 'react';
 
-import { lineKey } from '../lib/turns/timelineRows';
+import type { Part } from '@/lib/opencode/model';
+import { readSessionReportPart } from '@/lib/opencode/session-notices';
+import { AFTER_LAST_PART, groupAllKey, lineKey, type MessageSlice } from '../lib/turns/timelineRows';
 import type { RenderEntry, RenderRow } from './types';
 
-export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry[], liveTailHidden: (turnId: string) => boolean) => {
+const sliceHolds = (parts: readonly Part[], slice: MessageSlice | null, partIndex: number): boolean => {
+    if (!slice) return true;
+    if (slice.from?.partId === AFTER_LAST_PART.partId) return false;
+    const from = slice.from ? parts.findIndex((part) => part.id === slice.from?.partId) : 0;
+    const to = slice.to ? parts.findIndex((part) => part.id === slice.to?.partId) : parts.length;
+    return from <= partIndex && (slice.to?.offset ? partIndex <= to : partIndex < to);
+};
+
+export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry[]) => {
     return React.useMemo(() => {
         const messageIndexes = new Map<string, number>();
         const turnIndexes = new Map<string, number>();
@@ -16,6 +26,7 @@ export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry
         const lineIndexes = new Map<string, number>();
         const all = new Map<string, string>();
         const foldIndexes = new Map<string, number>();
+        const stepRows = new Map<string, Array<{ index: number; slice: MessageSlice | null }>>();
         rows.forEach((row, index) => {
             rowIndexes.set(row.key, index);
             if (row.kind === 'turn-message' && row.slice?.from) rowIndexes.set(`step:${row.messageId}:${row.slice.from.partId}:${row.slice.from.offset}`, index);
@@ -40,9 +51,10 @@ export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry
                 return;
             }
             if (row.kind === 'turn-group') {
-                if (row.open) return;
+                if (row.open && !row.preview) return;
                 for (const messageId of row.messageIds) {
-                    addFoldKey(messageId, row.key);
+                    if (!row.open) addFoldKey(messageId, row.key);
+                    addFoldKey(messageId, groupAllKey(row.key));
                     if (!messageIndexes.has(messageId)) messageIndexes.set(messageId, index);
                 }
                 return;
@@ -55,6 +67,7 @@ export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry
             } else if (row.kind === 'turn-message' && !row.slice?.from) {
                 messageIndexes.set(row.messageId, index);
             }
+            if (row.kind === 'turn-message') stepRows.set(row.messageId, [...(stepRows.get(row.messageId) ?? []), { index, slice: row.slice }]);
         });
         for (const entry of allEntries) {
             if (entry.kind !== 'turn') continue;
@@ -75,8 +88,22 @@ export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry
                 const ownRow = messageIndexes.has(messageId);
                 if (!ownRow && fallback !== undefined) messageIndexes.set(messageId, fallback);
                 all.set(messageId, turnId);
-                const hiddenTail = !ownRow && foldIndexes.has(turnId) && (entry.hasLaterAssistant === true || liveTailHidden(turnId));
+                const hiddenTail = !ownRow && foldIndexes.has(turnId);
                 if (assistantIndex < assistantMessages.length - 1 || hiddenTail) addFoldKey(messageId, turnId);
+                message.parts.forEach((part, partIndex) => {
+                    const report = readSessionReportPart(part);
+                    if (!report) return;
+                    const row = (stepRows.get(messageId) ?? []).find(({ slice }) => sliceHolds(message.parts, slice, partIndex));
+                    all.set(report.id, turnId);
+                    if (row) {
+                        messageIndexes.set(report.id, row.index);
+                        return;
+                    }
+                    const index = messageIndexes.get(messageId);
+                    if (index !== undefined) messageIndexes.set(report.id, index);
+                    for (const key of foldKeys.get(messageId) ?? []) addFoldKey(report.id, key);
+                    if (foldIndexes.has(turnId) && !foldKeys.get(report.id)?.includes(turnId)) addFoldKey(report.id, turnId);
+                });
             });
         }
         return {
@@ -86,5 +113,5 @@ export const useTimelineRowIndexes = (rows: RenderRow[], allEntries: RenderEntry
             foldKeysByMessageId: foldKeys,
             turnByAssistantMessageId: all,
         };
-    }, [allEntries, liveTailHidden, rows]);
+    }, [allEntries, rows]);
 };

@@ -191,21 +191,49 @@ describe('running background jobs', () => {
 
   it('keeps the running jobs of the tree with their owners', async () => {
     const probe = probeAnswering(() => Response.json({ data: [
-      { kind: 'shell', sessionID: 'child', status: 'running', command: 'bun test', time: { started: 7 } },
-      { kind: 'subagent', sessionID: 'root', status: 'completed', time: { started: 1, completed: 2 } },
+      { id: 'sh_1', kind: 'shell', sessionID: 'child', status: 'running', command: 'bun test', time: { started: 7 } },
+      { id: 'job_2', kind: 'subagent', sessionID: 'root', status: 'completed', time: { started: 1, completed: 2 } },
     ] }));
     expect(await probe.fetchRunningBackgroundJobs('root')).toEqual([
-      { kind: 'shell', sessionID: 'child', command: 'bun test', startedAt: 7 },
+      { id: 'sh_1', kind: 'shell', sessionID: 'child', command: 'bun test', startedAt: 7 },
     ]);
   });
 
   it('drops an image job past OpenCode\'s 30-minute image timeout, which nothing generates any more', async () => {
     const now = Date.now();
     const probe = probeAnswering(() => Response.json({ data: [
-      { kind: 'image', sessionID: 'root', status: 'running', time: { started: now - 40 * 60 * 1000 } },
-      { kind: 'image', sessionID: 'root', status: 'running', time: { started: now - 60 * 1000 } },
+      { id: 'img_1', kind: 'image', sessionID: 'root', status: 'running', time: { started: now - 40 * 60 * 1000 } },
+      { id: 'img_2', kind: 'image', sessionID: 'root', status: 'running', time: { started: now - 60 * 1000 } },
     ] }));
     expect((await probe.fetchRunningBackgroundJobs('root')).map((job) => job.startedAt)).toEqual([now - 60 * 1000]);
+  });
+
+  describe('a subagent job OpenCode stored as running', () => {
+    const stored = [
+      { id: 'job_1', kind: 'subagent', sessionID: 'root', childSessionID: 'live', status: 'running', time: { started: 1 } },
+      { id: 'job_2', kind: 'subagent', sessionID: 'root', childSessionID: 'stopped', status: 'running', time: { started: 2 } },
+      { id: 'job_3', kind: 'shell', sessionID: 'stopped', status: 'running', command: 'bun test', time: { started: 3 } },
+    ];
+    const probeWithActive = (active) => createSessionActivityProbe({
+      buildOpenCodeUrl: (route) => `http://opencode.test${route}`,
+      getOpenCodeAuthHeaders: () => ({}),
+      fetchImpl: async (url) => (new URL(url).pathname === '/api/session/active' ? active() : Response.json({ data: stored })),
+    });
+
+    it('counts only while its child session is running', async () => {
+      const probe = probeWithActive(() => Response.json({ data: { live: { type: 'running' } } }));
+      expect((await probe.fetchRunningBackgroundJobs('root')).map((job) => job.childSessionID ?? job.command)).toEqual(['live', 'bun test']);
+      expect((await probe.fetchAllRunningBackgroundJobs()).map((job) => job.childSessionID ?? job.command)).toEqual(['live', 'bun test']);
+    });
+
+    it('stays in the full job list that bound waits read', async () => {
+      const probe = probeWithActive(() => Response.json({ data: { live: { type: 'running' } } }));
+      expect((await probe.fetchBackgroundJobs('root')).map((job) => job.childSessionID ?? job.command)).toEqual(['live', 'stopped', 'bun test']);
+    });
+
+    it('is unknown when the running sessions cannot be read', async () => {
+      expect(await probeWithActive(() => new Response('down', { status: 503 })).fetchRunningBackgroundJobs('root')).toBeNull();
+    });
   });
 
   it('tells an OpenCode without the route from one that could not answer', async () => {

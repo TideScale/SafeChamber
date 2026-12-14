@@ -235,6 +235,10 @@ describe('client CORS headers', () => {
     const headers = preflight('openchamber-ui://app', 'content-type, x-token');
     expect(headers['Access-Control-Allow-Origin']).toBe('openchamber-ui://app');
     expect(headers['Access-Control-Allow-Headers']).toBe('content-type, x-token');
+    const exposed = headers['Access-Control-Expose-Headers'].split(',').map((h) => h.trim().toLowerCase());
+    expect(exposed).toContain('content-length');
+    expect(exposed).toContain('content-encoding');
+    expect(exposed).toContain('x-openchamber-file-type');
   });
 
   test('reflects any valid field-name token, with space or tab around commas', () => {
@@ -244,7 +248,9 @@ describe('client CORS headers', () => {
 
   test('keeps the fixed header list for the mobile origins', () => {
     for (const origin of ['capacitor://localhost', 'https://localhost']) {
-      const headers = preflight(origin, 'x-token');
+      const headers = preflight(origin, 'x-token,x-openchamber-machine-head,x-openchamber-settings-global');
+      expect(headers['Access-Control-Allow-Headers'].toLowerCase()).toContain('x-openchamber-settings-global');
+      expect(headers['Access-Control-Allow-Headers'].toLowerCase()).toContain('x-openchamber-machine-head');
       expect(headers['Access-Control-Allow-Origin']).toBe(origin);
       expect(headers['Access-Control-Allow-Headers']).not.toContain('x-token');
       expect(headers['Access-Control-Allow-Headers']).toContain('Authorization');

@@ -1,5 +1,6 @@
 import { settingsDict } from './he.settings';
 import { linearIssuePickerI18n } from './linear-issue-picker.i18n';
+import { machineWorkI18n } from './machine-work.i18n';
 import { referencePickerI18n } from './reference-picker.i18n';
 import { repositoryDiscussionsI18n } from './repository-discussions.i18n';
 import { sessionMenuHintsI18n } from './session-menu-hints.i18n';
@@ -10,15 +11,22 @@ import { pluginPanelI18n } from './plugin-panel.i18n';
 import { surfacePanelI18n } from './surface-panel.i18n';
 import { fileArtifactsI18n } from './file-artifacts.i18n';
 import { fileContentSearchI18n } from './file-content-search.i18n';
+import { fileDownloadsI18n } from './file-downloads.i18n';
 import { fileEditorAidsI18n } from './file-editor-aids.i18n';
 import { htmlRenderI18n } from './html-render.i18n';
+import { mcpAppsI18n } from './mcp-apps.i18n';
+import { browserAuthI18n } from './browser-auth.i18n';
+import { accountLoginI18n } from './account-login.i18n';
 import { documentToolbarI18n } from './document-toolbar.i18n';
 import { uiBlocksI18n } from './ui-blocks.i18n';
-import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n';
+import { updateDialogCanaryI18n } from './update-dialog-canary.i18n'; import { updateIdleI18n } from './update-idle.i18n'; import { connectLinkHeadersI18n } from './connect-link-headers.i18n'; import { machineUpdateI18n } from './machine-update.i18n';
 import { aboutReleaseNotesI18n } from './about-release-notes.i18n';
+import { themePackageI18n } from './theme-package.i18n';
 import { connectionUnavailableI18n } from './connection-unavailable.i18n';
+import { partLoadFailedI18n } from './part-load-failed.i18n';
 import { updateCheckErrorsI18n } from './update-check-errors.i18n';
 import { secretRequestI18n } from './secret-request.i18n';
+import { folderGoneI18n } from './folder-gone.i18n';
 import { questionsInChatI18n } from './questions-in-chat.i18n';
 import { sessionNoticesI18n } from './session-notices.i18n';
 import { settingsHintsI18n } from './settings-hints.i18n';
@@ -27,27 +35,39 @@ import { webSearchI18n } from './websearch.i18n';
 import { sessionWarmingI18n } from './session-warming.i18n';
 import { sessionCostI18n } from './session-cost.i18n';
 import { connectionHeartbeatI18n } from './connection-heartbeat.i18n';
+import { machineUsageI18n } from './machine-usage.i18n';
+import { openCodeProxyI18n } from './opencode-proxy.i18n';
+import { workStatusAccountsI18n } from './work-status-accounts.i18n';
 import { compactionSettingsI18n } from './compaction-settings.i18n';
+import { usageAccountSourceI18n } from './usage-account-source.i18n';
 import { heapSnapshotI18n } from './heap-snapshot.i18n';
 import { consoleBudgetsI18n } from './console-budgets.i18n';
 import { imageToolI18n } from './image-tool.i18n';
 import { sharePagesI18n } from './share-pages.i18n';
 import { receivedPagesI18n } from './received-pages.i18n';
+import { accountPagesI18n } from './account-pages.i18n';
 import { memoryDreamingI18n } from './memory-dreaming.i18n';
 import { usageToolI18n } from './usage-tool.i18n';
 import { externalOpenCodePluginI18n } from './external-opencode-plugin.i18n';
+import { enterpriseAgentPolicyI18n } from './enterprise-agent-policy.i18n';
 import { openchamberToolsLayoutI18n } from './openchamber-tools-layout.i18n';
 import { openchamberToolOutputI18n } from './openchamber-tool-output.i18n';
 import { opencodeToolOutputI18n } from './opencode-tool-output.i18n';
 import { agentStatusI18n } from './agent-status.i18n';
 import { androidWidgetsI18n } from './android-widgets.i18n';
 import { selectionApprovalI18n } from './selection-approval.i18n';
+import { pendingSteerI18n } from './pending-steer.i18n';
 import { snippetsI18n } from './snippets.i18n';
 import { sidebarWorkI18n } from './sidebar-work.i18n';
+import { machinesInWindowI18n } from './machines-in-window.i18n';
+import { machineDelegationI18n } from './machine-delegation.i18n';
+import { machineSatellitesI18n } from './machine-satellites.i18n';
+import { machinesUnifiedI18n } from './machines-unified.i18n';
 import { sidebarSectionsI18n } from './sidebar-sections.i18n';
 import { worktreeArchiveI18n } from './worktree-archive.i18n';
 import { operatorChildrenI18n } from './operator-children.i18n';
 import { leadI18n } from './lead.i18n';
+import { syncedItemsI18n } from './synced-items.i18n';
 import { omniSearchI18n } from './omni-search.i18n';
 import { overviewI18n } from './overview.i18n';
 import { isolatedSpacesI18n } from './isolated-spaces.i18n';
@@ -58,19 +78,24 @@ import { changeReviewI18n } from './change-review.i18n';
 import { projectActionsI18n } from './project-actions.i18n';
 import { gitIdentityEditorI18n } from './git-identity-editor.i18n';
 import { environmentI18n } from './environment.i18n';
+import { projectRepositoryI18n } from './project-repository.i18n';
 import { providersI18n } from './providers.i18n';
 import { mcpGridI18n } from './mcp-grid.i18n';
 import { pluginsGridI18n } from './plugins-grid.i18n';
 import { integrationsCatalogI18n } from './integrations-catalog.i18n';
 import { diffFindI18n } from './diff-find.i18n';
 import { diffReviewedI18n } from './diff-reviewed.i18n';
+import { gitRepositoriesI18n } from './git-repositories.i18n';
 import { contextWindowI18n } from './context-window.i18n';
+import { usageHistoryI18n } from './usage-history.i18n';
 import { markdownOutlineI18n } from './markdown-outline.i18n';
 import { markdownGithubI18n } from './markdown-github.i18n';
 import { autocompleteScopeI18n } from './autocomplete-scope.i18n';
 import { chatExchangeI18n } from './chat-exchange.i18n';
 import { integrateConflictI18n } from './integrate-conflict.i18n';
 import { workflowsI18n } from './workflows.i18n';
+import { workflowsPanelI18n } from './workflows-panel.i18n';
+import { workflowWebhooksI18n } from './workflow-webhooks.i18n';
 import { subagentsI18n } from './subagents.i18n';
 import { sessionReferencesI18n } from './session-references.i18n';
 import { guestStatusViewI18n } from './guest-status-view.i18n';
@@ -85,6 +110,12 @@ import { tooltipsPanelI18n } from './tooltips-panel.i18n';
 import { tooltipsChatI18n } from './tooltips-chat.i18n';
 
 export const dict = {
+  'agents.builtin.build': 'פיתוח',
+  'agents.builtin.plan': 'תכנון',
+  'agents.builtin.general': 'כללי',
+  'agents.builtin.explore': 'חקירה',
+  'settings.appearance.font.system': 'גופן המערכת',
+  'settings.appearance.font.systemMono': 'גופן המערכת ברוחב קבוע',
   'quota.family.zen': 'מודלי Zen',
   'quota.value.requests': 'בקשות: {count}',
   'quota.value.spent': 'נוצלו {spent}',
@@ -170,7 +201,7 @@ export const dict = {
   'gitView.hydration.identity': 'זהות לשרת הזה',
   'gitView.hydration.authorizationNeeded': 'חלק ממודולי המשנה או מקובצי ה-LFS נמצאים בשרתים ש-OpenChamber עדיין לא מגיע אליהם. יש לבחור זהות לכל אחד מהם ואז להוריד שוב.',
   'gitView.hydration.chooseEndpoint': 'בחר שרת',
-  'gitView.hydration.lfsMissing': 'Git LFS אינו מותקן. יש להתקין את git-lfs ואז להוריד שוב.',
+  'gitView.hydration.lfsMissing': 'יש להתקין Git LFS בשרת לפי הצורך. יש להריץ git lfs install בחשבון המשתמש שמפעיל את OpenChamber ולהוריד שוב.',
   'gitView.hydration.kind.submodule': 'מודול משנה',
   'gitView.hydration.kind.lfs': 'Git LFS',
   'gitView.hydration.status.succeeded': 'הושלם',
@@ -178,7 +209,7 @@ export const dict = {
   'gitView.hydration.status.cancelled': 'בוטל',
   'gitView.hydration.status.authorization-required': 'נדרשת הרשאה',
   'gitView.hydration.status.invalid': 'תצורה לא תקינה',
-  'gitView.hydration.status.client-missing': 'Git LFS אינו מותקן',
+  'gitView.hydration.status.client-missing': 'נדרשת הגדרה של Git LFS',
   'gitView.hydration.status.not-needed': 'לא נדרש',
   'gitView.publish.title': 'פרסום',
   'gitView.publish.commitKept': 'הקומיט בוצע מקומית, אבל הדחיפה שלו לא הסתיימה.',
@@ -254,7 +285,9 @@ export const dict = {
   'common.language.turkish': 'טורקית',
   'common.language.arabic': 'ערבית',
   'common.language.hebrew': 'עברית',
+  'common.language.italian': 'איטלקית',
   'common.language.dutch': 'הולנדית',
+  'common.language.galician': 'גליסיאנית',
   'common.revealPath.finder': 'הצג ב-Finder',
   'common.revealPath.fileExplorer': 'פתח בסייר הקבצים',
   'common.revealPath.fileManager': 'פתח במנהל הקבצים',
@@ -286,9 +319,9 @@ export const dict = {
   'mobile.connect.notice.unreachable': 'לא ניתן היה להגיע אל {label}. יש לוודא שהשרת פועל.',
   'mobile.connect.notice.relayLimit': "הממסר של OpenChamber דחה את החיבור אל {label}: יותר מדי מכשירים או חיבורים מחדש. יש לסגור את OpenChamber במכשיר אחר או להמתין דקה, ואז להקיש על {label} כדי לנסות שוב.",
   'mobile.connect.notice.authExpired': 'הגישה אל {label} פגה או בוטלה. יש להתחבר שוב.',
-  'mobile.connect.recovery.description': 'לא ניתן היה להתחבר לשרת השמור. יש לוודא שהוא פועל, או לבחור מופע אחר.',
+  'mobile.connect.recovery.description': 'לא ניתן היה להתחבר לשרת השמור. יש לוודא שהוא פועל, או לבחור מחשב אחר.',
   'mobile.connect.scanQr': 'סרוק קוד QR',
-  'mobile.connect.welcome.scanHint': 'במחשב, יש לפתוח את «הוספת מכשיר» כדי להציג קוד QR, ואז לסרוק אותו כאן.',
+  'mobile.connect.welcome.scanHint': 'במחשב, פתחו את ״{computer}״ ובחרו ״{phone}״. צרו קוד QR וסרקו אותו כאן.',
   'mobile.connect.advanced': 'מתקדם',
   'mobile.connect.manual.toggle': 'התחבר לפי כתובת',
   'mobile.connect.scan.permissionDenied': 'הגישה למצלמה כבויה. יש להפעיל אותה בהגדרות כדי לסרוק קוד QR.',
@@ -297,7 +330,6 @@ export const dict = {
   'mobile.connect.scan.unsupported': 'סריקת QR זמינה רק באפליקציה המותקנת לנייד.',
   'mobile.connect.firstRun.title': 'הסוכנים שלך, בכל מקום.',
   'mobile.connect.firstRun.description': 'התחברו ל-OpenChamber שפועל במחשב שלכם.',
-  'mobile.connect.firstRun.scanHint': 'מתוך «הוספת מכשיר»',
   'mobile.connect.firstRun.addressHint': 'כתובת ואסימון',
   'mobile.connect.lastConnected': 'חיבור אחרון',
   'mobile.connect.saved.other': 'אחרים',
@@ -310,16 +342,16 @@ export const dict = {
   'mobile.connect.error.relayLimit': "הממסר של OpenChamber דחה את החיבור: יותר מדי מכשירים או חיבורים מחדש. יש לסגור את OpenChamber במכשיר אחר או להמתין דקה, ואז לנסות שוב.",
   'mobile.connect.error.authRequired': 'השרת הזה דורש סיסמה או אסימון לקוח.',
   'mobile.connect.error.passwordFailed': 'לא ניתן היה לבטל את נעילת השרת. יש לבדוק את הסיסמה.',
-  'mobile.instances.addTitle': 'הוסף מופע',
+  'mobile.instances.addTitle': 'הוספת מחשב',
   'mobile.instances.addManual': 'הוסף לפי כתובת',
-  'mobile.instances.editTitle': 'ערוך מופע',
+  'mobile.instances.editTitle': 'עריכת מחשב',
   'mobile.instances.edit': 'ערוך',
   'mobile.instances.delete': 'מחק',
   'mobile.instances.confirmDeleteAria': 'אשר את מחיקת {label}',
   'mobile.instances.cancelEdit': 'ביטול',
   'mobile.instances.label.label': 'שם',
   'mobile.instances.label.placeholder': 'שם תצוגה (לא חובה)',
-  'mobile.instances.saveNew': 'שמור מופע',
+  'mobile.instances.saveNew': 'שמירת מחשב',
   'mobile.instances.status.connectedDirect': 'מחובר · רשת מקומית',
   'mobile.instances.status.connectedRelay': 'מחובר · ממסר פרטי',
   'mobile.instances.saveEdit': 'שמור שינויים',
@@ -341,7 +373,7 @@ export const dict = {
   'mobile.menu.files': 'קבצים',
   'mobile.menu.git': 'Git',
   'mobile.menu.terminal': 'מסוף',
-  'mobile.menu.instances': 'מופעים',
+  'mobile.menu.instances': 'מחשבים',
   'mobile.menu.update': 'עדכון',
   'mobile.menu.settings': 'הגדרות',
   'mobile.sessions.newChatCta': 'צ\'אט חדש ב-{project}',
@@ -386,6 +418,7 @@ export const dict = {
   'mobile.sessions.showMore': 'הצג עוד {count}',
   'mobile.sessions.search.section.archived': 'בארכיון',
   'mobile.sessions.clearSearchAria': 'נקה חיפוש',
+  'mobile.sessions.showAllAria': 'הצג את כל ההפעלות',
   'mobile.header.noProject': 'בחר פרויקט',
   'mobile.header.activeSession': 'הפעלה פעילה',
   'mobile.header.noSession': 'אין הפעלה פעילה',
@@ -434,7 +467,7 @@ export const dict = {
   'layout.rightSidebar.git': 'Git',
   'layout.rightSidebar.files': 'קבצים',
   'layout.rightSidebar.context': 'הקשר',
-  'layout.services.instance': 'מופע',
+  'layout.services.instance': 'מחשב',
   'layout.services.usage': 'שימוש',
   'sessions.sidebar.header.actions.closeSessions': 'סגור הפעלות',
   'sessions.sidebar.header.actions.addProject': 'הוסף פרויקט',
@@ -875,6 +908,7 @@ export const dict = {
   'sessions.sidebar.group.issue.status.open': 'Issue פתוח',
   'sessions.sidebar.group.issue.status.completed': 'הושלם',
   'sessions.sidebar.group.issue.status.notPlanned': 'לא מתוכנן',
+  'sessions.sidebar.group.issue.status.duplicate': 'כפול',
   'sessions.sidebar.group.pr.status.draft': 'טיוטת PR',
   'sessions.sidebar.group.mr.status.draft': 'טיוטת MR',
   'sessions.sidebar.group.pr.status.closed': 'סגור',
@@ -938,11 +972,13 @@ export const dict = {
   'sessions.sidebar.sessionDialogs.worktree.label': 'עץ עבודה',
   'sessions.sidebar.sessionDialogs.worktree.pathUnavailable': 'נתיב עץ העבודה לא זמין.',
   'sessions.sidebar.sessionDialogs.worktree.uncommittedWarning': 'שינויים שלא בוצע להם קומיט יימחקו.',
+  'sessions.sidebar.sessionDialogs.worktree.uncommittedCheckFailedWarning': 'לא ניתן לבדוק אם יש שינויים שלא בוצע להם commit. הם יאבדו.',
   'sessions.sidebar.sessionDialogs.actions.deleteRemoteBranch': 'מחק ענף מרוחק',
   'sessions.sidebar.sessionDialogs.actions.remoteBranchInfoUnavailable': 'המידע על הענף המרוחק לא זמין',
   'sessions.sidebar.sessionDialogs.actions.deleteLocalBranch': 'מחק ענף מקומי',
   'sessions.sidebar.sessionDialogs.actions.deleting': 'מוחק…',
   'sessions.sidebar.sessionDialogs.actions.deleteWorktree': 'מחק עץ עבודה',
+  'sessions.sidebar.sessionDialogs.actions.deleteAnyway': 'למחוק בכל זאת',
   'gitView.branch.branchToMergeInto': 'ענף למיזוג לתוך {branch}',
   'gitView.branch.branchToRebaseOnto': 'ענף לביצוע rebase עליו',
   'gitView.branch.create': 'צור ענף חדש…',
@@ -1189,7 +1225,7 @@ export const dict = {
   'gitView.stashes.actions.pop': 'החל ומחק (pop)',
   'gitView.stashes.actions.stashCurrent': 'שמור את השינויים הנוכחיים ב-stash',
   'gitView.stashes.actions.stashCurrentWithCount': 'שמור {count} קבצים ב-stash',
-  'gitView.stashes.confirm.drop': 'למחוק את {ref}?',
+  'gitView.stashes.confirm.drop': 'למחוק את {name}?',
   'gitView.stashes.description': 'שמירה, שחזור וניקוי של רשומות Git stash במאגר הזה.',
   'gitView.stashes.empty.list': 'עדיין אין רשומות stash.',
   'gitView.stashes.empty.search': 'אין רשומות stash תואמות.',
@@ -1253,7 +1289,7 @@ export const dict = {
   'worktree.bootstrap.toast.failed': 'הגדרת עץ העבודה נכשלה',
   'worktree.bootstrap.toast.failedDescription': 'עץ העבודה נוצר, אבל ההגדרה ברקע לא הסתיימה.',
   'worktree.bootstrap.toast.authorizationRequired': 'ל-OpenChamber אין גישה למאגר או למודולי המשנה שלו. יש להגדיר גישה ב„הגדר מאגר” ולנסות שוב.',
-  'worktree.bootstrap.toast.lfsClientMissing': 'יש להתקין Git LFS בשרת ולנסות שוב את הגדרת עץ העבודה.',
+  'worktree.bootstrap.toast.lfsClientMissing': 'יש להתקין Git LFS בשרת לפי הצורך. יש להריץ git lfs install בשרת בחשבון המשתמש שמפעיל את OpenChamber ולנסות שוב את הגדרת עץ העבודה.',
   'worktree.bootstrap.toast.invalidConfiguration': 'יש לבדוק את תצורת מודולי המשנה ו-Git LFS של המאגר ולנסות שוב.',
   'worktree.bootstrap.toast.repositoryTooManyFiles': 'במאגר יש יותר מדי קבצים.',
   'worktree.bootstrap.toast.branchNameConflict': 'שם הענף מתנגש בענף קיים: אותו שם, או שאחד מקונן בתוך השני. שנו את שם הענף וצרו את עץ העבודה מחדש.',
@@ -1611,6 +1647,7 @@ export const dict = {
   'contextPanel.browser.annotate.commentPlaceholder': 'תאר את השינוי…',
   'contextPanel.browser.annotate.submit': 'צרף',
   'contextPanel.tab.closeTabAria': 'סגור את הכרטיסייה {label}',
+  'contextPanel.tab.menu.openInMainChat': 'פתח בצ\'אט הראשי',
   'contextPanel.tab.menu.close': 'סגור',
   'contextPanel.tab.menu.closeOthers': 'סגור את האחרות',
   'contextPanel.tab.menu.closeToLeft': 'סגור כרטיסיות משמאל',
@@ -1682,6 +1719,7 @@ export const dict = {
   'sidebarFilesTree.toast.revealFailed': 'הצגת הנתיב נכשלה',
   'sidebarFilesTree.toast.filenameRequired': 'יש להזין שם קובץ',
   'sidebarFilesTree.toast.writeNotSupported': 'כתיבה לא נתמכת',
+  'sidebarFilesTree.toast.createNotSupported': 'השרת הזה לא יכול ליצור קבצים בבטחה. עדכנו את OpenChamber בשרת כדי להשתמש בקובץ חדש',
   'sidebarFilesTree.toast.fileCreated': 'הקובץ נוצר',
   'sidebarFilesTree.toast.operationFailed': 'הפעולה נכשלה',
   'sidebarFilesTree.toast.uploaded': 'הקבצים הועלו',
@@ -1857,6 +1895,7 @@ export const dict = {
   'planView.actions.implement': 'יישם',
   'planView.actions.sendToNewSession': 'שלח להפעלה חדשה',
   'planView.actions.sendToNewWorktreeSession': 'שלח להפעלה חדשה בעץ עבודה (worktree)',
+  'planView.actions.runOnSeveralModels': 'הרץ על כמה מודלים',
   'planView.actions.copyPlanContents': 'העתק את תוכן התוכנית',
   'planView.state.loading': 'טוען…',
   'diffView.binary.unavailable': 'אי אפשר להציג את התוכן של הקובץ הזה.',
@@ -1984,7 +2023,8 @@ export const dict = {
   'chat.extensionWait.actions.stop': 'הפסקת המתנה',
   'chat.extensionWait.toast.stopFailed': 'לא ניתן להגיע לשרת כדי להפסיק את ההמתנה. נסה שוב.',
   'chat.draftDirtyNotice.tooltip': "יש שינויים שלא בוצע להם קומיט בענף הזה.\nהפעלה חדשה עלולה להתנגש איתם. כדאי לבצע להם קומיט קודם או להשתמש בעץ עבודה (worktree) אחר.",
-  'chat.draftDirtyNotice.indicatorAria': 'שינויים שלא בוצע להם קומיט בתיקייה הזו',
+  'chat.draftDirtyNotice.label': 'שינויים ללא קומיט',
+  'chat.draftDirtyNotice.shortLabel': 'ללא קומיט',
   'diffView.hunk.label': 'קטעים',
   'diffView.hunk.stage': 'העבר להכנה',
   'diffView.hunk.unstage': 'הוצא מהכנה',
@@ -2082,7 +2122,7 @@ export const dict = {
   'inlineComment.actions.deleteComment': 'מחק הערה',
   'inlineComment.toast.selectSessionToSave': 'יש לבחור הפעלה כדי לשמור את ההערה',
   'inlineComment.toast.noRoom': 'לא ניתן לשמור את ההערה: הערות שלא נשלחו תפסו את כל המקום הזמין. יש לשלוח או למחוק חלק מהן, בהפעלה הזו או באחרת, ולנסות שוב.',
-  'header.services.openWithCurrent': 'פתח מופע, שימוש ו-MCP (נוכחי: {current})',
+  'header.services.openWithCurrent': 'פתח מחשב, שימוש ו-MCP (נוכחי: {current})',
   'header.services.open': 'פתח שירותים, שימוש ו-MCP',
   'header.services.title': 'שירותים',
   'header.services.viewAria': 'הצג שירותים',
@@ -2092,11 +2132,11 @@ export const dict = {
   'header.services.noRateLimits': 'אין מגבלות קצב זמינות.',
   'header.services.noRateLimitsReported': 'לא דווחו מגבלות קצב.',
   'header.services.usageRefreshFailedStale': 'מוצג השימוש שהתקבל קודם. הרענון נכשל: {error}',
-  'header.services.remoteUpdate.title': 'עדכון מופע מרוחק',
+  'header.services.remoteUpdate.title': 'עדכון מחשב',
   'header.services.remoteUpdate.checking': 'מחפש עדכונים…',
-  'header.services.remoteUpdate.upToDate': 'המופע הזה מעודכן.',
-  'header.services.remoteUpdate.available': 'גרסה {version} זמינה עבור המופע הזה.',
-  'header.services.remoteUpdate.error': 'לא ניתן היה לבדוק עדכונים למופע המרוחק',
+  'header.services.remoteUpdate.upToDate': 'המחשב הזה מעודכן.',
+  'header.services.remoteUpdate.available': 'גרסה {version} זמינה עבור המחשב הזה.',
+  'header.services.remoteUpdate.error': 'לא ניתן היה לבדוק עדכונים למחשב המרוחק',
   'header.services.remoteUpdate.actions.open': 'עדכן',
   'header.services.used': 'נוצל',
   'header.services.remaining': 'נותר',
@@ -2125,6 +2165,7 @@ export const dict = {
   'chat.goal.dialog.evaluationModelLabel': 'מודל הערכה',
   'chat.goal.status.active': 'פעיל',
   'chat.goal.status.evaluating': 'מעריך…',
+  'chat.goal.status.waitingForSubagents': 'ממתין לסוכני המשנה…',
   'chat.goal.status.paused': 'מושהה',
   'chat.goal.status.blocked': 'חסום',
   'chat.goal.status.budgetLimited': 'התקציב נוצל',
@@ -2432,6 +2473,8 @@ export const dict = {
   'chat.promptNavigator.aria': 'ניווט בין הנחיות',
   'chat.promptNavigator.currentPrompt': 'ההנחיה הנוכחית',
   'chat.promptNavigator.loadMore': 'טען הנחיות נוספות',
+  'chat.promptNavigator.searchPlaceholder': 'חיפוש הנחיות...',
+  'chat.promptNavigator.emptySearch': 'אין הנחיות תואמות',
   'chat.timeline.relative.justNow': 'עכשיו',
   'chat.timeline.relative.minutesAgo': 'לפני {count} דק\'',
   'chat.timeline.relative.hoursAgo': 'לפני {count} שע\'',
@@ -2474,6 +2517,7 @@ export const dict = {
   'chat.revert.toast.redo': 'בוצע שוב',
   'chat.revert.toast.restored': 'כל ההודעות שוחזרו',
   'chat.revert.toast.filesUnchanged': 'השיחה הוחזרה. הקבצים לא שונו.',
+  'chat.revert.toast.failed': 'לא ניתן לחזור להודעה הזו',
   'chat.toast.opencodeRestartInterrupted.title': 'הצ\'אט נקטע',
   'chat.toast.opencodeRestartInterrupted.description': 'OpenCode הופעל מחדש בזמן שתגובה עדיין רצה. אפשר לשלוח הודעה כדי להמשיך.',
   'chat.toast.opencodeRestartInterrupted.autoResumeDescription': 'OpenCode הופעל מחדש בזמן שתגובה עדיין רצה. השיחה תמשיך אוטומטית; שלחו הודעה אם לא.',
@@ -2590,7 +2634,6 @@ export const dict = {
   'chat.textSelection.toast.addToNotesFailed': 'לא ניתן היה להוסיף להערות',
   'chat.textSelection.toast.addToNotesSuccess': 'הטקסט שנבחר נוסף להערות',
   'chat.textSelection.toast.addToNotesSummaryFailed': 'לא ניתן היה לסכם את הבחירה, הטקסט שנבחר נוסף להערות',
-  'chat.textSelection.actions.addToInput': 'צטט',
   'chat.textSelection.actions.read': 'הקרא',
   'chat.textSelection.actions.stopReading': 'עצור',
   'chat.textSelection.actions.comment': 'הגב',
@@ -2602,7 +2645,6 @@ export const dict = {
   'chat.textSelection.comment.save': 'שמור תגובה',
   'chat.textSelection.comment.attachFailed': 'לא ניתן היה לצרף את התגובה. יש לקצר אותה או להסיר הקשר מצורף אחר, ולנסות שוב.',
   'chat.textSelection.actions.addToNotes': 'הוסף להערות',
-  'chat.textSelection.title.addToCurrentChat': 'הוסף לצ\'אט הנוכחי',
   'chat.textSelection.title.saveInsightToNotes': 'שמור את הטקסט שנבחר בהערות',
   'chat.messageBody.actions.revertAria': 'חזור להודעה זו',
   'chat.messageBody.actions.revert': 'חזור לנקודה זו',
@@ -2640,7 +2682,6 @@ export const dict = {
   'chat.messageBody.actions.startNewSession': 'התחל הפעלה חדשה מתשובה זו',
   'chat.messageBody.actions.startNewMultiRun': 'התחל הרצה מרובה חדשה מתשובה זו',
   'chat.messageBody.actions.branchMenu': 'המשך מתשובה זו',
-  'chat.messageBody.footer.reasoningTooltip': 'הסקה: {effort}',
   'chat.messageBody.forkDialog.instructions.label': 'הוראות',
   'chat.messageBody.forkDialog.instructions.placeholder': 'הוראות להפעלה החדשה…',
   'chat.messageBody.forkDialog.createWorktree': 'צור עץ עבודה (worktree)',
@@ -2666,12 +2707,15 @@ export const dict = {
   'chat.messageBody.toast.generateImageFailed': 'לא ניתן היה ליצור את התמונה',
   'chat.chatInput.actions.commands': 'פקודות',
   'chat.chatInput.actions.attachFiles': 'צרף קבצים',
+  'chat.chatInput.actions.takePhoto': 'צלם תמונה',
   'chat.chatInput.actions.addAttachment': 'הוסף קובץ מצורף',
   'chat.chatInput.actions.modelAgentSettings': 'הגדרות מודל וסוכן',
   'chat.chatInput.actions.sendMessageAria': 'שלח הודעה',
   'chat.chatInput.actions.queueMessageAria': 'הוסף הודעה לתור',
   'chat.chatInput.actions.stopGeneratingAria': 'עצור יצירה',
   'chat.chatInput.placeholder.shell': 'הזן פקודת מעטפת…',
+  'chat.chatInput.agentStatus.nextMessage': 'ההודעה הבאה תישלח אל \u2068{agent}\u2069',
+  'chat.chatInput.agentStatus.selected': 'הסוכן שנבחר: \u2068{agent}\u2069',
   'chat.chatInput.placeholder.chat': 'לתכנן, לבנות או לשאול. @ לאזכור, $ למיומנויות, / לפקודות',
   'chat.chatInput.placeholder.chatCompact': 'לתכנן, לבנות או לשאול',
   'chat.chatInput.placeholder.selectSession': 'יש לבחור או ליצור הפעלה כדי להתחיל בצ\'אט',
@@ -2710,6 +2754,7 @@ export const dict = {
   'chat.chatInput.toast.skillLoadFailed': 'המיומנות "{skill}" לא נטענה משרת ה-MCP שלה. יש לוודא בהגדרות שהשרת מחובר ולשלוח שוב.',
   'chat.chatInput.toast.noModelSelected': 'יש לבחור ספק ומודל לפני השליחה.',
   'chat.chatInput.toast.clipboardAttachFailed': 'לא ניתן היה לצרף תמונה מהלוח',
+  'chat.chatInput.toast.photoAttachFailed': 'לא ניתן היה לקרוא את התמונה',
   'chat.chatInput.toast.clipboardTextAttachFailed': 'לא ניתן היה לצרף את הטקסט שהודבק כקובץ',
   'chat.chatInput.largeTextPaste.title': 'זוהה טקסט ארוך',
   'chat.chatInput.largeTextPaste.attach': 'צרף כקובץ',
@@ -2746,6 +2791,7 @@ export const dict = {
   'chat.chatInput.draftPicker.searchBranches': 'חיפוש ענפים…',
   'chat.chatInput.draftPicker.noProjectsFound': 'לא נמצאו פרויקטים.',
   'chat.chatInput.draftPicker.addProject': 'הוסף פרויקט…',
+  'chat.chatInput.draftPicker.noBranchesFound': 'לא נמצאו ענפים או עצי עבודה.',
   'chat.chatInput.worktrees': 'עצי עבודה',
   'chat.chatInput.worktreeQuick': 'עץ עבודה מהיר',
   'chat.chatInput.worktreeCustom': 'עץ עבודה חדש…',
@@ -3060,14 +3106,14 @@ export const dict = {
   'openInApp.actions.refreshApps': 'רענן יישומים',
   'openInApp.toast.pathCopied': 'הנתיב הועתק ללוח',
   'openInApp.toast.sshOpenFailed': 'לא ניתן לפתוח את {app}. ודאו שהוא מותקן במחשב הזה.',
-  'openInApp.toast.sshInstanceChanged': 'החלון הזה עבר למופע אחר לפני ש-{app} נפתח. נסו שוב.',
-  'openInApp.toast.sshSettingsMismatch': '{app} לא יתחבר כמו המופע הזה: פקודת ה-SSH שלו מגדירה {settings}, ש-{app} לא קורא. העבירו אותן לרשומת המארח ב-~/.ssh/config.',
-  'openInApp.toast.sshUnresolved': 'לא ניתן לקרוא את הגדרות ה-SSH של המופע הזה, לכן {app} לא נפתח. בדקו את פקודת ה-SSH שלו.',
+  'openInApp.toast.sshInstanceChanged': 'החלון הזה עבר למחשב אחר לפני ש-{app} נפתח. נסו שוב.',
+  'openInApp.toast.sshSettingsMismatch': '{app} לא יתחבר כמו המחשב הזה: פקודת ה-SSH שלו מגדירה {settings}, ש-{app} לא קורא. העבירו אותן לרשומת המארח ב-~/.ssh/config.',
+  'openInApp.toast.sshUnresolved': 'לא ניתן לקרוא את הגדרות ה-SSH של המחשב הזה, לכן {app} לא נפתח. בדקו את פקודת ה-SSH שלו.',
   'openInApp.toast.sshUnsupported': '{app} לא יכול לפתוח את הפרויקט הזה דרך SSH.',
   'projectActions.actions.addActionAria': 'הוסף פעולה',
   'projectActions.actions.addAction': 'הוסף פעולה',
   'projectActions.actions.addNewAction': 'הוסף פעולה חדשה',
-  'projectActions.actions.autoDiscover': 'איתור אוטומטי',
+  'projectActions.actions.autoDiscover': "איתור אוטומטי של שרת הפיתוח",
   'projectActions.menu.sharedBadge': 'מאגר',
   'projects.sharedTrust.title': 'להריץ את הפקודות השמורות במאגר זה?',
   'projects.sharedTrust.description': '{path} במאגר זה מגדיר פקודות שרצות במחשב זה. אחרי אישור אחד, OpenChamber ישאל שוב רק כשהן ישתנו.',
@@ -3143,7 +3189,7 @@ export const dict = {
   'sessionAuth.password.placeholder': 'הזנת סיסמה',
   'sessionAuth.toast.passkeyAdded': 'מפתח הגישה נוסף',
   'sessionAuth.toast.passkeySetupCanceled': 'הגדרת מפתח הגישה בוטלה',
-  'desktopHostSwitcher.title': 'מופע',
+  'desktopHostSwitcher.title': 'מחשב',
   'desktopHostSwitcher.description': 'מעבר בין שרת OpenChamber מקומי לשרתים מרוחקים',
   'desktopHostSwitcher.header.current': 'נוכחי',
   'desktopHostSwitcher.header.default': 'ברירת מחדל',
@@ -3159,7 +3205,7 @@ export const dict = {
   'desktopHostSwitcher.status.relayLimit': "הגעת למגבלת הממסר",
   'desktopHostSwitcher.status.unknown': 'לא ידוע',
   'desktopHostSwitcher.status.ping': ' · פינג {ms} אלפיות שנייה',
-  'desktopHostSwitcher.statusAria': 'מצב המופע',
+  'desktopHostSwitcher.statusAria': 'מצב המחשב',
   'desktopHostSwitcher.sshPhase.ready': 'מוכן',
   'desktopHostSwitcher.sshPhase.error': 'שגיאה',
   'desktopHostSwitcher.sshPhase.reconnecting': 'מתחבר מחדש',
@@ -3174,37 +3220,37 @@ export const dict = {
   'desktopHostSwitcher.sshPhase.forwardingPorts': 'מעביר פורטים',
   'desktopHostSwitcher.sshPhase.idle': 'לא פעיל',
   'desktopHostSwitcher.ssh.needInstancesHint': 'צריך מופעי SSH? אפשר לנהל אותם בהגדרות.',
-  'desktopHostSwitcher.ssh.instanceFallback': 'מופע SSH',
+  'desktopHostSwitcher.ssh.instanceFallback': 'מחשב SSH',
   'desktopHostSwitcher.ssh.connectingTo': 'מתחבר אל {host}',
   'desktopHostSwitcher.actions.refresh': 'רענן',
-  'desktopHostSwitcher.actions.refreshInstancesAria': 'רענן מופעים',
+  'desktopHostSwitcher.actions.refreshInstancesAria': 'רענן מחשבים',
   'desktopHostSwitcher.actions.remoteSsh': 'SSH מרוחק',
-  'desktopHostSwitcher.actions.instanceActionsAria': 'פעולות מופע',
+  'desktopHostSwitcher.actions.instanceActionsAria': 'פעולות מחשב',
   'desktopHostSwitcher.actions.edit': 'ערוך',
   'desktopHostSwitcher.actions.delete': 'מחק',
   'desktopHostSwitcher.actions.connect': 'התחבר',
-  'desktopHostSwitcher.actions.defaultInstanceAria': 'מופע ברירת מחדל',
+  'desktopHostSwitcher.actions.defaultInstanceAria': 'מחשב ברירת מחדל',
   'desktopHostSwitcher.actions.setAsDefaultAria': 'הגדר כברירת מחדל',
   'desktopHostSwitcher.actions.setAsDefault': 'הגדר כברירת מחדל',
   'desktopHostSwitcher.actions.openInNewWindowAria': 'פתח בחלון חדש',
   'desktopHostSwitcher.actions.openInNewWindow': 'פתח בחלון חדש',
-  'desktopHostSwitcher.actions.addInstance': 'הוסף מופע',
+  'desktopHostSwitcher.actions.addInstance': 'הוספת מחשב',
   'desktopHostSwitcher.actions.cancel': 'ביטול',
   'desktopHostSwitcher.actions.save': 'שמור',
   'desktopHostSwitcher.actions.add': 'הוסף',
   'desktopHostSwitcher.actions.switchToLocal': 'עבור למקומי',
   'desktopHostSwitcher.actions.retry': 'נסה שוב',
-  'desktopHostSwitcher.actions.switchInstanceAria': 'החלף מופע',
-  'desktopHostSwitcher.actions.switchInstance': 'החלף מופע',
+  'desktopHostSwitcher.actions.switchInstanceAria': 'החלפת מחשב',
+  'desktopHostSwitcher.actions.switchInstance': 'החלפת מחשב',
   'desktopHostSwitcher.actions.switchToAria': 'עבור אל {instance}',
   'desktopHostSwitcher.field.labelPlaceholder': 'תווית',
   'desktopHostSwitcher.field.labelOptionalPlaceholder': 'תווית (אופציונלי)',
   'desktopHostSwitcher.field.urlPlaceholder': 'https://host:port',
-  'desktopHostSwitcher.state.limitedOnPage': 'מחליף המופעים מוגבל בדף זה. אפשר לעבור למקומי כדי לחזור לפעולה.',
+  'desktopHostSwitcher.state.limitedOnPage': 'מחליף המחשבים מוגבל בדף זה. אפשר לעבור למקומי כדי לחזור לפעולה.',
   'desktopHostSwitcher.state.loading': 'טוען…',
-  'desktopHostSwitcher.state.instanceUnreachable': 'המופע לא נגיש',
-  'desktopHostSwitcher.edit.title': 'עריכת מופע',
-  'desktopHostSwitcher.add.title': 'הוספת מופע',
+  'desktopHostSwitcher.state.instanceUnreachable': 'המחשב לא זמין',
+  'desktopHostSwitcher.edit.title': 'עריכת מחשב',
+  'desktopHostSwitcher.add.title': 'הוספת מחשב',
   'desktopHostSwitcher.error.failedToSave': 'השמירה נכשלה',
   'desktopHostSwitcher.error.failedToLoad': 'הטעינה נכשלה',
   'desktopHostSwitcher.error.invalidUrl': 'כתובת URL לא תקינה (חייבת להיות http/https)',
@@ -3214,18 +3260,19 @@ export const dict = {
   'desktopHostSwitcher.error.failedToOpenNewWindow': 'פתיחת חלון חדש נכשלה',
   'desktopHostSwitcher.instance.local': 'מקומי',
   'tray.instance.local': 'OpenChamber מקומי',
-  'tray.instance.fallback': 'מופע',
-  'desktopHostSwitcher.instance.fallback': 'מופע',
-  'desktopHostSwitcher.startup.title': 'מופע ה-SSH של ברירת המחדל אינו זמין',
+  'tray.instance.fallback': 'מחשב',
+  'desktopHostSwitcher.instance.fallback': 'מחשב',
+  'desktopHostSwitcher.startup.title': 'מחשב ה-SSH של ברירת המחדל אינו זמין',
   'desktopHostSwitcher.startup.connectingTo': 'מתחבר אל {host}…',
-  'desktopHostSwitcher.startup.failed': 'החיבור למופע ה-SSH של ברירת המחדל נכשל.',
-  'desktopHostSwitcher.toast.sshConnected': "מופע ה-SSH \"{host}\" מחובר",
-  'desktopHostSwitcher.toast.sshFailedToConnect': "החיבור למופע ה-SSH \"{host}\" נכשל",
-  'desktopHostSwitcher.toast.instanceUnreachable': "המופע \"{host}\" לא נגיש",
+  'desktopHostSwitcher.startup.failed': 'החיבור למחשב ה-SSH של ברירת המחדל נכשל.',
+  'desktopHostSwitcher.toast.sshConnected': "מחשב ה-SSH \"{host}\" מחובר",
+  'desktopHostSwitcher.toast.sshFailedToConnect': "החיבור למחשב ה-SSH \"{host}\" נכשל",
+  'desktopHostSwitcher.toast.instanceUnreachable': "המחשב \"{host}\" לא זמין",
   'desktopHostSwitcher.toast.relayLimit': "הממסר של OpenChamber דחה את החיבור אל \"{host}\": יותר מדי מכשירים או חיבורים מחדש. יש לסגור את OpenChamber במכשיר אחר או להמתין דקה, ואז לנסות שוב.",
   'relayConnection.limitReached.title': "הממסר של OpenChamber דחה את החיבור",
-  'relayConnection.limitReached.description': "יותר מדי מכשירים או חיבורים מחדש למופע הזה. יש לסגור את OpenChamber במכשיר אחר או להמתין דקה, ואז לנסות שוב.",
+  'relayConnection.limitReached.description': "יותר מדי מכשירים או חיבורים מחדש למחשב הזה. יש לסגור את OpenChamber במכשיר אחר או להמתין דקה, ואז לנסות שוב.",
   'relayConnection.limitReached.retry': "לנסות שוב",
+  'miniChat.window.title': "מיני-צ'אט",
   'miniChat.header.newSession': 'הפעלה חדשה',
   'miniChat.header.session': 'הפעלה',
   'miniChat.header.defaultAgent': 'סוכן ברירת מחדל',
@@ -3356,7 +3403,7 @@ export const dict = {
   'onboarding.remoteConnection.actions.chooseDifferentServer': 'בחר שרת אחר',
   'onboarding.remoteConnection.actions.useLocalInstead': 'השתמש במקומי במקום',
   'onboarding.remoteConnection.probe.authMessage': 'השרת דורש אימות. עדיין אפשר להתחבר, אבל ייתכן שיהיה צורך לספק פרטי התחברות.',
-  'onboarding.remoteConnection.probe.updateRecommendedMessage': 'במופע הזה פועלת גרסה אחרת של OpenChamber. אפשר להתחבר, אבל אם משהו לא עובד, יש לעדכן את שתי האפליקציות.',
+  'onboarding.remoteConnection.probe.updateRecommendedMessage': 'במחשב הזה פועלת גרסה אחרת של OpenChamber. אפשר להתחבר, אבל אם משהו לא עובד, יש לעדכן את שתי האפליקציות.',
   'onboarding.remoteConnection.probe.incompatibleMessage': 'בשרת פועל OpenChamber, אבל הוא לא תואם לגרסה הזו של האפליקציה. יש לעדכן את OpenChamber בשרת ולנסות שוב.',
   'onboarding.remoteConnection.probe.wrongServiceMessage': 'השרת הגיב, אבל OpenChamber לא פועל בו. יש לוודא שהכתובת מפנה לשרת OpenChamber.',
   'onboarding.remoteConnection.probe.unreachableMessage': 'אין גישה לשרת. יש לבדוק את חיבור הרשת ואת כתובת השרת.',
@@ -3429,6 +3476,8 @@ export const dict = {
   'updateDialog.status.waitingForServer': 'ממתין לשרת…',
   'updateDialog.status.autoReloadHint': 'הדף ייטען מחדש אוטומטית כשהעדכון יסתיים.',
   'updateDialog.fallback.updateViaTerminal': 'או לעדכן דרך המסוף:',
+  'updateDialog.fallback.runAsRoot': 'יש להריץ בשרת בתור root:',
+  'updateDialog.error.npmPermissionDenied': 'אין הרשאת כתיבה אל {directory}.',
   'updateDialog.desktopHostInstall': 'OpenChamber {version} זמין. יש לעדכן אותו במחשב שבו הוא פועל.',
   'updateDialog.openCodeTooOld': 'OpenChamber {version} דורש OpenCode {required}. בשרת הזה מותקנת גרסה {current}. יש לעדכן קודם את OpenCode.',
   'updateDialog.actions.copyCommand': 'העתק פקודה',
@@ -3442,6 +3491,7 @@ export const dict = {
   'updateDialog.actions.openMobileUpdate': 'פתח את העדכון',
   'updateDialog.status.updating': 'מעדכן…',
   'updateDialog.error.updateFailed': 'העדכון נכשל',
+  'updateDialog.error.installFailed': 'העדכון נכשל. OpenChamber {version} עדיין פועל.',
   'updateDialog.error.takingLonger': 'העדכון נמשך יותר מהצפוי. אפשר לחכות קצת ולרענן, או להריץ: openchamber update',
   'updateDialog.error.signatureRejected': 'העדכון שהורד נדחה: חתימת הקוד שלו לא תואמת להתקנה הזו. בדרך כלל זה אומר שהעותק הפועל לא הותקן מגרסה רשמית חתומה. יש להתקין את OpenChamber מגרסה רשמית ולעדכן שוב.',
   'updateDialog.error.updaterDisabled': 'מנגנון העדכון נעצר אחרי התקנה שנכשלה. יש לצאת מ-OpenChamber, לפתוח אותו שוב ולנסות לעדכן שוב.',
@@ -3570,13 +3620,15 @@ export const dict = {
   'common.duration.secondsCompact': '{seconds} שנ׳',
   'common.duration.minutesSecondsCompact': '{minutes} דק׳ {seconds} שנ׳',
   'common.duration.hoursMinutesCompact': '{hours} שע׳ {minutes} דק׳',
+  'common.duration.daysHoursCompact': '{days} ימ׳ {hours} שע׳',
   'contextFileOpen.failure.tooLarge': '{name} גדול מדי לפתיחה',
   'contextFileOpen.failure.tooLargeDetail': 'יותר מ-{count} שורות · {size}',
   'contextFileOpen.failure.tooLargeSize': 'גדול מ-{limit} · {size}',
   'contextFileOpen.failure.missing': '{name} לא נמצא',
   'contextFileOpen.failure.unreadable': 'לא ניתן לפתוח את {name}',
   'quota.window.5h': '5 שעות',
-  'quota.window.7d': 'מגבלת 7 ימים',
+  'quota.reset.inDuration': 'בעוד {duration}',
+  'quota.reset.lessThanMinute': 'פחות מדקה',
   'quota.window.extraUsage': 'שימוש נוסף',
   'quota.window.weekly': 'שבועי',
   'quota.window.daily': 'יומי',
@@ -3647,6 +3699,21 @@ export const dict = {
   'chat.workStatus.action.openMr': 'פתח בקשת מיזוג',
   'chat.workStatus.action.openSubagent': 'פתח את {name}',
   'chat.workStatus.section.usage': 'שימוש',
+  'chat.workStatus.usage.limitReset.session': 'איפוסי 5 שעות זמינים',
+  'chat.workStatus.usage.limitReset.weekly': 'איפוסים שבועיים זמינים',
+  'chat.workStatus.usage.limitReset.model': 'איפוסי {model} זמינים',
+  'chat.workStatus.usage.limitReset.general': 'איפוסי מגבלה זמינים',
+  'chat.workStatus.usage.limitReset.until': 'עד {date}',
+  'chat.workStatus.usage.limitReset.use': 'שימוש באיפוס עכשיו',
+  'chat.workStatus.usage.limitReset.confirm.title': 'להשתמש באיפוס מגבלה?',
+  'chat.workStatus.usage.limitReset.confirm.session': '{provider} מחזיר מיד את מגבלת 5 השעות למלאה. הפעולה מנצלת איפוס אחד ואי אפשר לבטל אותה.',
+  'chat.workStatus.usage.limitReset.confirm.weekly': '{provider} מחזיר מיד את המגבלה השבועית למלאה. הפעולה מנצלת איפוס אחד ואי אפשר לבטל אותה.',
+  'chat.workStatus.usage.limitReset.confirm.model': '{provider} מחזיר את השימוש השבועי שנוצל על {model}. הפעולה מנצלת איפוס אחד ואי אפשר לבטל אותה.',
+  'chat.workStatus.usage.limitReset.confirm.general': '{provider} מחזיר מיד את המגבלות למלאות. הפעולה מנצלת איפוס אחד ואי אפשר לבטל אותה.',
+  'chat.workStatus.usage.limitReset.confirm.action': 'שימוש באיפוס',
+  'chat.workStatus.usage.limitReset.used': 'נעשה שימוש באיפוס מגבלה',
+  'chat.workStatus.usage.limitReset.useFailed': 'לא ניתן היה להשתמש באיפוס המגבלה',
+  'chat.workStatus.usage.limitReset.unconfirmed': 'לא ניתן היה לאמת את איפוס המגבלה',
   'chat.workStatus.section.telemetry': 'נתוני התור',
   'chat.workStatus.telemetry.previousTurn': 'התור הקודם',
   'chat.workStatus.telemetry.previousTurnRate': 'התור הקודם · {rate}',
@@ -3743,6 +3810,7 @@ export const dict = {
   'chat.formDock.linkInfo': 'יש לפתוח את הקישור ואז להמשיך.',
   'chat.permissionCard.title': 'נדרשת הרשאה',
   'chat.permissionCard.summary.externalDirectory': 'גישה לקבצים מחוץ לפרויקט',
+  'chat.permissionCard.summary.anyFolderOutsideProject': "כל תיקייה מחוץ לפרויקט",
   'chat.permissionCard.summary.read': 'קריאת קובץ',
   'chat.permissionCard.summary.edit': 'עריכת קבצים',
   'chat.permissionCard.summary.shell': 'הרצת פקודה',
@@ -3773,6 +3841,10 @@ export const dict = {
   'chat.dispatchedSession.completedUntitled': 'ההפעלה הסתיימה',
   'chat.dispatchedSession.failedUntitled': 'ההפעלה נכשלה',
   'chat.dispatchedSession.cancelledUntitled': 'ההפעלה נעצרה',
+  'chat.dispatchedSession.waiting': 'ההפעלה ממתינה: {title}',
+  'chat.dispatchedSession.waitingUntitled': 'ההפעלה ממתינה',
+  'chat.dispatchedSession.needsDecision': 'ההפעלה צריכה החלטה: {title}',
+  'chat.dispatchedSession.needsDecisionUntitled': 'ההפעלה צריכה החלטה',
   'chat.dispatchedSession.showAnswer': 'הצג תשובה',
   'chat.dispatchedSession.hideAnswer': 'הסתר תשובה',
   'chat.dispatchedSession.open': 'פתח הפעלה',
@@ -3781,7 +3853,7 @@ export const dict = {
   'chat.fileOpenRequest.toast.openSession': 'פתח הפעלה',
   'chat.revertPopover.staged': 'בוטלו: {count}',
   'chat.workStatus.mcp.needsAuthHint': 'אפשר להתחבר לשרת ה-MCP הזה דרך הגדרות → MCP.',
-  'header.services.tooltip.currentInstance': 'המופע הנוכחי: {current} ({toggle})',
+  'header.services.tooltip.currentInstance': 'המחשב הנוכחי: {current} ({toggle})',
   'header.workStatusPanel.showOverlay': 'הצג את מצב העבודה מעל הצ\'אט',
   'settings.mcp.page.connection.title': 'איך להגיע אליו',
   'settings.mcp.page.connection.description': 'יש להדביק את הפקודה שמפעילה אותו, או את הקישור לשרת מתארח.',
@@ -3854,6 +3926,8 @@ export const dict = {
   'multirun.overview.keep.confirmSingle': 'לשמור את {name}? ההרצה האחרת תועבר לארכיון ועץ העבודה שלה יוסר. עדיין יהיה אפשר לשחזר את העבודה שלה.',
   'multirun.overview.keep.done': '{name} נשמר',
   'multirun.overview.keep.failed': 'לא ניתן היה לנקות את ההרצות האחרות.',
+  'multirun.overview.keep.inUsePlural': '{name} נשמר. {count} עצי עבודה נשארים: עדיין פתוחים בהם צ׳אטים.',
+  'multirun.overview.keep.inUseSingle': '{name} נשמר. עץ העבודה של {other} נשאר: עדיין פתוח בו צ׳אט.',
   'multirun.overview.keep.partialPlural': '{name} נשמר. לא ניתן היה לנקות {count} הרצות, והן נשארו כפי שהיו.',
   'multirun.overview.keep.partialSingle': '{name} נשמר. לא ניתן היה לנקות הרצה אחת, והיא נשארה כפי שהייתה.',
   'multirun.overview.keep.working': 'מנקה…',
@@ -3946,6 +4020,8 @@ export const dict = {
   'sessions.scheduledTasks.editor.useDefaults.hint': 'כל הרצה לוקחת את מודל ברירת המחדל, רמת החשיבה והסוכן מ„הגדרות ← הפעלות” (או מברירות המחדל של הפרויקט) ברגע שהיא מתחילה.',
   'sessions.scheduledTasks.editor.worktree.label': 'הפעלת כל הרצה ב-worktree חדש',
   'sessions.scheduledTasks.editor.worktree.hint': 'כל הרצה מקבלת worktree וענף משלה.',
+  'sessions.scheduledTasks.editor.check.label': 'להריץ רק אם',
+  'sessions.scheduledTasks.editor.check.hint': 'מריץ את הפקודה הזו בתיקיית הפרויקט לפני כל הרצה. אם היא לא מדפיסה דבר או מסתיימת עם קוד יציאה 1, ההרצה מדולגת. אחרת הפלט שלה מתווסף להנחיה.',
   'sessions.scheduledTasks.editor.worktree.baseBranch.label': 'ענף מקור',
   'sessions.scheduledTasks.editor.worktree.cleanup.label': 'ניקוי ה-worktree לאחר ההרצה',
   'sessions.scheduledTasks.editor.worktree.cleanup.hint': 'ה-worktree והענף שלו מוסרים עם סיום ההרצה.',
@@ -3966,7 +4042,7 @@ export const dict = {
   'chat.trustPaused.action': 'לבדוק ולסמוך',
   'chat.worktreeSetup.running': 'מכין את עץ העבודה: מריץ את פקודות ההכנה של הפרויקט…',
   'chat.draft.creatingSession': 'יוצר הפעלה…',
-  'desktopHostSwitcher.startup.fellBackToLocal': 'החיבור אליו לא נפתח, ולכן OpenChamber הופעל על המופע המקומי. אפשר להתחבר אליו ממחליף המופעים כשהוא יהיה זמין.',
+  'desktopHostSwitcher.startup.fellBackToLocal': 'החיבור אליו לא נפתח, ולכן OpenChamber הופעל על המחשב המקומי. אפשר להתחבר אליו ממחליף המחשבים כשהוא יהיה זמין.',
   'desktopSafeStart.title': 'OpenChamber קרס שוב ושוב',
   'desktopSafeStart.description': 'החלוניות נסגרו והתיקיות כווצו.',
   'chat.chatInput.contextPreview.cancelEdit': 'בטל עריכה',
@@ -3978,7 +4054,9 @@ export const dict = {
   'chat.modelControls.agentFavoriteAdd': 'הוסף למועדפים. כשיש מועדפים, Tab עובר רק ביניהם',
   ...settingsDict,
   ...selectionApprovalI18n.he,
+  ...pendingSteerI18n.he,
   ...linearIssuePickerI18n.he,
+  ...machineWorkI18n.he,
   ...referencePickerI18n.he,
   ...repositoryDiscussionsI18n.he,
   ...sessionMenuHintsI18n.he,
@@ -3989,15 +4067,22 @@ export const dict = {
   ...surfacePanelI18n.he,
   ...fileArtifactsI18n.he,
   ...fileContentSearchI18n.he,
+  ...fileDownloadsI18n.he,
   ...fileEditorAidsI18n.he,
   ...htmlRenderI18n.he,
+  ...mcpAppsI18n.he,
+  ...browserAuthI18n.he,
+  ...accountLoginI18n.he,
   ...documentToolbarI18n.he,
   ...uiBlocksI18n.he,
-  ...updateDialogCanaryI18n.he, ...updateIdleI18n.he,
+  ...updateDialogCanaryI18n.he, ...updateIdleI18n.he, ...connectLinkHeadersI18n.he, ...machineUpdateI18n.he,
   ...aboutReleaseNotesI18n.he,
+  ...themePackageI18n.he,
   ...connectionUnavailableI18n.he,
+  ...partLoadFailedI18n.he,
   ...updateCheckErrorsI18n.he,
   ...secretRequestI18n.he,
+  ...folderGoneI18n.he,
   ...questionsInChatI18n.he,
   ...sessionNoticesI18n.he,
   ...settingsHintsI18n.he,
@@ -4006,15 +4091,21 @@ export const dict = {
   ...sessionWarmingI18n.he,
   ...sessionCostI18n.he,
   ...connectionHeartbeatI18n.he,
+  ...machineUsageI18n.he,
+  ...openCodeProxyI18n.he,
+  ...workStatusAccountsI18n.he,
   ...compactionSettingsI18n.he,
+  ...usageAccountSourceI18n.he,
   ...heapSnapshotI18n.he,
   ...consoleBudgetsI18n.he,
   ...imageToolI18n.he,
   ...sharePagesI18n.he,
   ...receivedPagesI18n.he,
+  ...accountPagesI18n.he,
   ...memoryDreamingI18n.he,
   ...usageToolI18n.he,
   ...externalOpenCodePluginI18n.he,
+  ...enterpriseAgentPolicyI18n.he,
   ...openchamberToolsLayoutI18n.he,
   ...openchamberToolOutputI18n.he,
   ...opencodeToolOutputI18n.he,
@@ -4022,10 +4113,15 @@ export const dict = {
   ...androidWidgetsI18n.he,
   ...snippetsI18n.he,
   ...sidebarWorkI18n.he,
+  ...machinesInWindowI18n.he,
+  ...machineDelegationI18n.he,
+  ...machineSatellitesI18n.he,
+  ...machinesUnifiedI18n.he,
   ...sidebarSectionsI18n.he,
   ...worktreeArchiveI18n.he,
   ...operatorChildrenI18n.he,
   ...leadI18n.he,
+  ...syncedItemsI18n.he,
   ...omniSearchI18n.he,
   ...overviewI18n.he,
   ...isolatedSpacesI18n.he,
@@ -4036,19 +4132,24 @@ export const dict = {
   ...projectActionsI18n.he,
   ...gitIdentityEditorI18n.he,
   ...environmentI18n.he,
+  ...projectRepositoryI18n.he,
   ...providersI18n.he,
   ...mcpGridI18n.he,
   ...pluginsGridI18n.he,
   ...integrationsCatalogI18n['he'],
   ...diffFindI18n['he'],
   ...diffReviewedI18n['he'],
+  ...gitRepositoriesI18n['he'],
   ...contextWindowI18n['he'],
+  ...usageHistoryI18n['he'],
   ...markdownOutlineI18n['he'],
   ...markdownGithubI18n['he'],
   ...autocompleteScopeI18n['he'],
   ...chatExchangeI18n['he'],
   ...integrateConflictI18n['he'],
   ...workflowsI18n['he'],
+  ...workflowsPanelI18n['he'],
+  ...workflowWebhooksI18n['he'],
   ...subagentsI18n['he'],
   ...sessionReferencesI18n['he'],
   ...guestStatusViewI18n['he'],
@@ -4077,6 +4178,9 @@ export const dict = {
   'settings.openchamber.visual.field.fileTreeSide': 'צד עץ הקבצים',
   'settings.openchamber.visual.option.fileTreeSide.left': 'ימין',
   'settings.openchamber.visual.option.fileTreeSide.right': 'שמאל',
+  'settings.openchamber.visual.field.panelRailPosition': 'מיקום סרגל החלוניות',
+  'settings.openchamber.visual.option.panelRailPosition.right': 'שמאל',
+  'settings.openchamber.visual.option.panelRailPosition.bottom': 'למטה',
   'gitView.publish.pushTo': 'דחיפה אל…',
   'spaces.create.access.login': 'שימוש בהתחברות שלי ל-{name}',
   'spaces.create.access.loginNoEnd': 'ההתחברות הזו לא פגה. כדי לבטל אותה יש למחוק את המרחב.',

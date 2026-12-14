@@ -6,7 +6,7 @@ import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useGuestActions } from '@/hooks/useGuestSurfaces';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
-import { useDraftSpaceTarget } from '@/lib/spaces/useDraftSpaceTarget';
+import { useDraftRemoteTarget } from '@/lib/locations/useDraftRemoteTarget';
 import { panelContentDirectory } from '@/lib/spaces/space-creation-requests';
 import { SpacePreparing } from '@/components/session/spaces/SpacePreparing';
 import { useFilesViewTabsStore } from '@/stores/useFilesViewTabsStore';
@@ -38,12 +38,13 @@ import { useFileTreeListing } from './sidebarFilesTree/useFileTreeListing';
 import { useFileTreeOpening } from './sidebarFilesTree/useFileTreeOpening';
 import { useFileTreeToggle } from './sidebarFilesTree/useFileTreeToggle';
 import { useVirtualFileTree } from './sidebarFilesTree/useVirtualFileTree';
+import { traitsOf } from '@/lib/locations/traits';
 
 
 export const SidebarFilesTree: React.FC<{ visible?: boolean }> = ({ visible = true }) => {
   const runtimeKey = useGitStore((state) => state.runtimeKey);
   const panelDirectory = useEffectiveDirectory() ?? '';
-  const draftSpace = useDraftSpaceTarget();
+  const draftSpace = useDraftRemoteTarget();
   const directory = panelContentDirectory(draftSpace, panelDirectory) ?? '';
   if (draftSpace?.kind === 'preparing') return <SpacePreparing />;
   return <SidebarFilesTreeContent key={JSON.stringify([runtimeKey, directory])} visible={visible} currentDirectory={directory} panelDirectory={panelDirectory} />;
@@ -155,7 +156,7 @@ const SidebarFilesTreeContent: React.FC<{ visible: boolean; currentDirectory: st
   const canCreateFolder = Boolean(files.createDirectory);
   const canRename = Boolean(files.rename);
   const canDelete = Boolean(files.delete);
-  const canReveal = Boolean(files.revealPath);
+  const canReveal = Boolean(files.revealPath) && !traitsOf(root).foreignDisk;
 
   const fileRowPermissions = React.useMemo(
     () => ({ canRename, canCreateFile, canCreateFolder, canDelete, canReveal }),
@@ -227,7 +228,7 @@ const SidebarFilesTreeContent: React.FC<{ visible: boolean; currentDirectory: st
 
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="flex h-9 shrink-0 items-center gap-1 border-t border-edge-muted px-2">
+      <div className="flex h-9 shrink-0 items-center gap-1 px-2">
         <FileTreeSearchField
           canSearchContents={canSearchContents}
           contentSearchActive={contentSearchActive}

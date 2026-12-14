@@ -559,7 +559,7 @@ export function toProviderEntity<Raw>(raw: Raw): ProviderEntity {
   const { headers: legacyHeaders, body: legacyBody, ...legacySettings } = legacyOptions;
   const settings = { ...legacySettings };
   if (isRecord(source.settings)) Object.assign(settings, source.settings);
-  const baseURL = trimmedString(readConfigField(source.settings, 'baseURL')) ?? trimmedString(source.api) ?? trimmedString(legacySettings.baseURL);
+  const baseURL = trimmedString(readConfigField(source.settings, 'baseURL')) ?? trimmedString(legacySettings.baseURL) ?? trimmedString(source.api);
   if (baseURL) settings.baseURL = baseURL;
   const models = isRecord(source.models)
     ? Object.fromEntries(Object.entries(source.models).map(([id, model]) => [id, toProviderModelEntity(model)]))
@@ -725,10 +725,12 @@ export function writeCompactionSettings(config: ReadableConfig, update: Compacti
   return JSON.stringify([config.compaction, config.experimental]) !== before;
 }
 
-export function writeMcpSkillsEnabled(config: ReadableConfig, enabled: boolean) {
+export type ExperimentalConfigFlag = 'mcp_skills' | 'mcp_apps';
+
+export function writeExperimentalFlag(config: ReadableConfig, flag: ExperimentalConfigFlag, enabled: boolean) {
   const experimental = nestedRecord(config, 'experimental');
-  if (experimental.mcp_skills === enabled) return false;
-  experimental.mcp_skills = enabled;
+  if (experimental[flag] === enabled) return false;
+  experimental[flag] = enabled;
   config.experimental = experimental;
   return true;
 }

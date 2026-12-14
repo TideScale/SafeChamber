@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  allowedPermissionMode,
+  areDevicesBlocked,
+  areRemoteMachinesBlocked,
+  areRemoteMachineFilesBlocked,
+  areWebhooksBlocked,
   isCredentialListRequest,
   isEnterpriseMode,
   isNetworkAccessBlocked,
@@ -9,6 +14,7 @@ import {
   publicEnterprisePolicy,
   readEnterprisePolicy,
   watchEnterprisePolicy,
+  withAgentPolicy,
 } from './enterprise-mode.js';
 
 const missing = () => {
@@ -60,10 +66,19 @@ describe('enterprise policy', () => {
       relayUrl: null,
       jev: null,
       allowNetworkAccess: false,
+      allowWebhooks: false,
+      remoteMachines: true,
+      remoteMachineFiles: true,
       allowedExtensions: [],
       allowLocalExtensions: false,
       opencodeBinary: null,
       hideBuiltinSkillCatalogs: false,
+      desktopBackgroundServer: true,
+      permissionModes: null,
+      permissionDefaultMode: null,
+      workflows: { enabled: true, autoApprove: null, webhooksReadOnly: false },
+      accountSync: true,
+      accountSyncSecrets: true,
     });
   });
 
@@ -79,7 +94,7 @@ describe('enterprise policy', () => {
         enterpriseMode: true,
         organization: 'Acme',
         relayUrl: 'wss://relay.acme.test/ws',
-        jev: { url: 'https://llm.acme.test/v1', model: 'acme-jev', apiKey: 'k' },
+        jev: { url: 'https://llm.acme.test/v1', model: 'acme-jev', apiKey: 'k', format: 'decisions' },
       }),
     }));
     expect(policy).toEqual({
@@ -88,12 +103,48 @@ describe('enterprise policy', () => {
       organization: 'Acme',
       policyError: null,
       relayUrl: 'wss://relay.acme.test/ws',
-      jev: { url: 'https://llm.acme.test/v1', model: 'acme-jev', apiKey: 'k' },
+      jev: { url: 'https://llm.acme.test/v1', model: 'acme-jev', apiKey: 'k', format: 'decisions' },
       allowNetworkAccess: false,
+      allowWebhooks: false,
+      remoteMachines: false,
+      remoteMachineFiles: false,
       allowedExtensions: [],
       allowLocalExtensions: false,
       opencodeBinary: null,
       hideBuiltinSkillCatalogs: false,
+      desktopBackgroundServer: true,
+      permissionModes: null,
+      permissionDefaultMode: null,
+      workflows: { enabled: true, autoApprove: null, webhooksReadOnly: false },
+      accountSync: false,
+      accountSyncSecrets: false,
+    });
+  });
+
+  describe('account sync', () => {
+    it('is on outside enterprise mode and off inside it unless the policy allows it', () => {
+      expect(readEnterprisePolicy(machine({})).accountSync).toBe(true);
+      expect(readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }))).toMatchObject({ accountSync: false, accountSyncSecrets: false });
+      expect(readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "accountSync": true}' }))).toMatchObject({ accountSync: true, accountSyncSecrets: false });
+      expect(readEnterprisePolicy(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1', OPENCHAMBER_ALLOW_ACCOUNT_SYNC: '1' } }))).toMatchObject({ accountSync: true, accountSyncSecrets: false });
+      expect(readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "accountSync": true}' }, { env: { OPENCHAMBER_ALLOW_ACCOUNT_SYNC_SECRETS: '1' } }))).toMatchObject({ accountSync: true, accountSyncSecrets: false });
+    });
+
+    it('is off when the policy file is broken', () => {
+      expect(readEnterprisePolicy(machine({ [LINUX_POLICY]: '{not json' }))).toMatchObject({ accountSync: false, accountSyncSecrets: false });
+    });
+  });
+
+  describe('the desktop background server', () => {
+    it('is allowed unless the policy file turns it off, with or without enterprise mode', () => {
+      expect(readEnterprisePolicy(machine({})).desktopBackgroundServer).toBe(true);
+      expect(readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"desktopBackgroundServer": false}' })).desktopBackgroundServer).toBe(false);
+      expect(readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' })).desktopBackgroundServer).toBe(true);
+    });
+
+    it('is never taken from the environment, and a broken file turns it off', () => {
+      expect(readEnterprisePolicy(machine({}, { env: { OPENCHAMBER_DESKTOP_BACKGROUND_SERVER: '0' } })).desktopBackgroundServer).toBe(true);
+      expect(readEnterprisePolicy(machine({ [LINUX_POLICY]: '{not json' })).desktopBackgroundServer).toBe(false);
     });
   });
 
@@ -112,6 +163,54 @@ describe('enterprise policy', () => {
 
     it('hides them when the file is broken', () => {
       expect(readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"hideBuiltinSkillCatalogs": "yes"}' })).hideBuiltinSkillCatalogs).toBe(true);
+    });
+  });
+
+  describe('agent limits', () => {
+    const LOCKED = '{"organization": "Acme", "permissionModes": ["safety"], "permissionDefaultMode": "safety", "workflows": {"enabled": true, "autoApprove": "never", "webhooksReadOnly": true}}';
+
+    it('come from the file with or without enterprise mode, Ask always among the allowed modes, and are shown to clients', () => {
+      const options = machine({ [LINUX_POLICY]: LOCKED });
+      expect(readEnterprisePolicy(options)).toMatchObject({
+        enterpriseMode: false,
+        permissionModes: ['ask', 'safety'],
+        permissionDefaultMode: 'safety',
+        workflows: { enabled: true, autoApprove: 'never', webhooksReadOnly: true },
+      });
+      expect(publicEnterprisePolicy(options)).toMatchObject({ permissionModes: ['ask', 'safety'], permissionDefaultMode: 'safety', workflows: { autoApprove: 'never' } });
+    });
+
+    it('fall back to the most restrictive values when the file is broken, including a default outside the allowed modes', () => {
+      for (const text of ['{"permissionModes": ["ask"], "permissionDefaultMode": "auto"}', '{"permissionModes": []}', '{"workflows": {"autoApprove": "sometimes"}}', '{"jev": {"model": "x"}}']) {
+        expect(readEnterprisePolicy(machine({ [LINUX_POLICY]: text }))).toMatchObject({
+          permissionModes: ['ask'],
+          permissionDefaultMode: 'ask',
+          workflows: { enabled: false, autoApprove: 'never', webhooksReadOnly: true },
+        });
+      }
+    });
+
+    it('override the stored settings readers see, and leave them alone without a policy', () => {
+      const stored = { permissionDefaultMode: 'auto', agentWorkflowToolEnabled: true, agentWorkflowAutoApprove: true, agentWorkflowAutoApproveLeads: false, other: 1 };
+      expect(withAgentPolicy(stored, readEnterprisePolicy(machine({})))).toEqual(stored);
+      expect(withAgentPolicy(stored, readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"permissionModes": ["ask", "safety"], "workflows": {"enabled": false, "autoApprove": "leads"}}' })))).toEqual({
+        permissionDefaultMode: 'ask',
+        agentWorkflowToolEnabled: false,
+        agentWorkflowAutoApprove: false,
+        agentWorkflowAutoApproveLeads: true,
+        other: 1,
+      });
+      expect(withAgentPolicy({}, readEnterprisePolicy(machine({ [LINUX_POLICY]: LOCKED })))).toEqual({
+        permissionDefaultMode: 'safety',
+        agentWorkflowAutoApprove: false,
+        agentWorkflowAutoApproveLeads: false,
+      });
+    });
+
+    it('run a mode outside the allowed set as Ask', () => {
+      expect(allowedPermissionMode('auto', ['ask', 'safety'])).toBe('ask');
+      expect(allowedPermissionMode('safety', ['ask', 'safety'])).toBe('safety');
+      expect(allowedPermissionMode('auto', null)).toBe('auto');
     });
   });
 
@@ -173,6 +272,62 @@ describe('enterprise policy', () => {
       .toEqual(['https://github.com/me/ext', 'https://github.com/me/other']);
   });
 
+  describe('other machines', () => {
+    it('are allowed outside enterprise mode, off in enterprise mode unless allowed, and off wherever the policy file says so', () => {
+      expect(areRemoteMachinesBlocked(machine({}))).toBe(false);
+      expect(areRemoteMachinesBlocked(machine({ [LINUX_POLICY]: '{"remoteMachines": false}' }))).toBe(true);
+      expect(areRemoteMachinesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }))).toBe(true);
+      expect(areRemoteMachinesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "remoteMachines": true}' }))).toBe(false);
+      expect(areRemoteMachinesBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1' } }))).toBe(true);
+      expect(areRemoteMachinesBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1', OPENCHAMBER_ALLOW_REMOTE_MACHINES: '1' } }))).toBe(false);
+      expect(areRemoteMachinesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }, { env: { OPENCHAMBER_ALLOW_REMOTE_MACHINES: '1' } }))).toBe(true);
+    });
+
+    it('stay off when the policy file is broken', () => {
+      expect(areRemoteMachinesBlocked(machine({ [LINUX_POLICY]: '{"remoteMachines": true' }))).toBe(true);
+    });
+
+    it('take project files only where the machines are allowed and the policy does not forbid files', () => {
+      expect(areRemoteMachineFilesBlocked(machine({}))).toBe(false);
+      expect(areRemoteMachineFilesBlocked(machine({ [LINUX_POLICY]: '{"remoteMachineFiles": false}' }))).toBe(true);
+      expect(areRemoteMachineFilesBlocked(machine({ [LINUX_POLICY]: '{"remoteMachines": false, "remoteMachineFiles": true}' }))).toBe(true);
+      expect(areRemoteMachineFilesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "remoteMachines": true}' }))).toBe(true);
+      expect(areRemoteMachineFilesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "remoteMachines": true, "remoteMachineFiles": true}' }))).toBe(false);
+      expect(areRemoteMachineFilesBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1', OPENCHAMBER_ALLOW_REMOTE_MACHINES: '1' } }))).toBe(true);
+      expect(areRemoteMachineFilesBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1', OPENCHAMBER_ALLOW_REMOTE_MACHINES: '1', OPENCHAMBER_ALLOW_REMOTE_MACHINE_FILES: '1' } }))).toBe(false);
+      expect(areRemoteMachineFilesBlocked(machine({ [LINUX_POLICY]: '{"remoteMachineFiles": true' }))).toBe(true);
+    });
+  });
+
+  describe('phones and other devices', () => {
+    it('have no way in only in enterprise mode with neither network access nor a usable relay pin', () => {
+      expect(areDevicesBlocked(machine({}))).toBe(false);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }))).toBe(true);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "allowNetworkAccess": true}' }))).toBe(false);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "relayUrl": "wss://relay.acme.test/ws"}' }))).toBe(false);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "relayUrl": "https://relay.acme.test"}' }))).toBe(true);
+      expect(areDevicesBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1' } }))).toBe(true);
+      expect(areDevicesBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1', OPENCHAMBER_RELAY_URL: 'wss://relay.acme.test/ws' } }))).toBe(false);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }, { env: { OPENCHAMBER_ALLOW_NETWORK_ACCESS: '1' } }))).toBe(true);
+      expect(areDevicesBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "allowNetworkAccess": true' }))).toBe(true);
+    });
+  });
+
+  describe('webhooks', () => {
+    it('are blocked in enterprise mode unless the policy file or, without a governing file, the environment allows them', () => {
+      expect(areWebhooksBlocked(machine({}))).toBe(false);
+      expect(areWebhooksBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }))).toBe(true);
+      expect(areWebhooksBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "allowWebhooks": true}' }))).toBe(false);
+      expect(areWebhooksBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1' } }))).toBe(true);
+      expect(areWebhooksBlocked(machine({}, { env: { OPENCHAMBER_ENTERPRISE_MODE: '1', OPENCHAMBER_ALLOW_WEBHOOKS: '1' } }))).toBe(false);
+      expect(areWebhooksBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }, { env: { OPENCHAMBER_ALLOW_WEBHOOKS: '1' } }))).toBe(true);
+    });
+
+    it('stay blocked when the policy file is broken', () => {
+      expect(areWebhooksBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true, "allowWebhooks": true' }))).toBe(true);
+    });
+  });
+
   describe('network access', () => {
     it('is blocked in enterprise mode unless allowed', () => {
       expect(isNetworkAccessBlocked(machine({ [LINUX_POLICY]: '{"enterpriseMode": true}' }))).toBe(true);
@@ -211,14 +366,15 @@ describe('enterprise policy', () => {
       OPENCHAMBER_RELAY_URL: 'wss://env-relay.test/ws',
       OPENCHAMBER_JEV_URL: 'https://env-jev.test',
       OPENCHAMBER_JEV_MODEL: 'env-model',
+      OPENCHAMBER_JEV_FORMAT: 'decisions',
     };
     const fileRelayOnly = readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"relayUrl": "wss://file-relay.test/ws"}' }, { env }));
     expect(fileRelayOnly.relayUrl).toBe('wss://file-relay.test/ws');
-    expect(fileRelayOnly.jev).toEqual({ url: 'https://env-jev.test', model: 'env-model', apiKey: null });
+    expect(fileRelayOnly.jev).toEqual({ url: 'https://env-jev.test', model: 'env-model', apiKey: null, format: 'decisions' });
 
     const fileJev = readEnterprisePolicy(machine({ [LINUX_POLICY]: '{"jev": {"url": "https://file-jev.test"}}' }, { env }));
     // The file's endpoint comes whole: the environment's model does not mix into it.
-    expect(fileJev.jev).toEqual({ url: 'https://file-jev.test', model: null, apiKey: null });
+    expect(fileJev.jev).toEqual({ url: 'https://file-jev.test', model: null, apiKey: null, format: null });
   });
 
   it.each([
@@ -227,6 +383,8 @@ describe('enterprise policy', () => {
     ['a non-boolean switch', '{"enterpriseMode": "yes"}'],
     ['a non-string relay', '{"relayUrl": 42}'],
     ['a Jev model without a URL', '{"jev": {"model": "m"}}'],
+    ['a Jev format without a URL', '{"jev": {"format": "decisions"}}'],
+    ['a non-string Jev format', '{"jev": {"url": "https://x.test", "format": 42}}'],
   ])('keeps enterprise mode on and pins nothing when the file is %s', (_label, content) => {
     const policy = readEnterprisePolicy(machine(
       { [LINUX_POLICY]: content },
@@ -260,7 +418,10 @@ describe('enterprise policy', () => {
     const policy = publicEnterprisePolicy(machine({
       [LINUX_POLICY]: '{"enterpriseMode": true, "organization": "Acme", "jev": {"url": "https://x.test", "apiKey": "secret"}}',
     }));
-    expect(policy).toEqual({ enterpriseMode: true, source: 'policy-file', organization: 'Acme', policyError: null, networkAccessBlocked: true, opencodeBinary: null });
+    expect(policy).toEqual({
+      enterpriseMode: true, source: 'policy-file', organization: 'Acme', policyError: null, networkAccessBlocked: true, devicesBlocked: true, opencodeBinary: null,
+      permissionModes: null, permissionDefaultMode: null, workflows: { enabled: true, autoApprove: null, webhooksReadOnly: false }, remoteMachines: false, remoteMachineFiles: false,
+    });
   });
 
   describe('file location', () => {

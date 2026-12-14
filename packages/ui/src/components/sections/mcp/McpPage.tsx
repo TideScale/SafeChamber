@@ -1,4 +1,6 @@
+import { parseShellCommand } from './parseShellCommand';
 import React from 'react';
+import { captureDraftGuard } from '@/lib/settings/draft-guard';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -29,7 +31,8 @@ import { useMcpSavedOAuthReconnect } from '@/hooks/useMcpSavedOAuthReconnect';
 import { StatusBadge } from './McpRuntimeStatusBadge';
 import { MCP_DRAFT_OAUTH_UNSET, normalizeMcpServerName, readCarriedOAuth, type McpOAuthCarried } from './mcpDraft';
 import { useIntegrationPolicyState } from '@/components/sections/shared/useIntegrationPolicyBlock';
-import { useSettingsDirectory } from '@/hooks/useSettingsDirectory';
+import { hasSettingsCheckout, useSettingsDirectory } from '@/hooks/useSettingsDirectory';
+import { nodeIdOfLocation } from '@/lib/locations/location';
 import { cn } from '@/lib/utils';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
 import { SettingsBackButton } from '@/components/sections/shared/SettingsCards';
@@ -68,9 +71,9 @@ import {
 } from '@/components/ui/select';
 import { Icon } from "@/components/icon/Icon";
 import { SortableTabsStrip, type SortableTabsStripItem } from '@/components/ui/sortable-tabs-strip';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type I18nKey } from '@/lib/i18n';
 import type { McpServerStatus } from '@/lib/opencode/model';
-import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
+import { CommandTextarea } from './McpCommandTextarea';
 
 const msField = (value: number | undefined): string =>
   value === undefined ? '' : String(value);
@@ -98,120 +101,8 @@ const isAbsoluteHttpUrl = (value: string): boolean => {
   }
 };
 
-const readMcpStatusName = (server: McpServerStatus | undefined): string | undefined => server?.status.status;
-
 const readMcpStatusError = (server: McpServerStatus | undefined): string | undefined =>
   server?.status.status === 'failed' || server?.status.status === 'needs_auth' ? server.status.error : undefined;
-
-interface CommandTextareaProps {
-  value: string[];
-  onChange: (v: string[]) => void;
-  preview: (count: number) => string;
-  onDetectUrl?: (url: string) => void;
-}
-
-function parseShellCommand(raw: string): string[] {
-  const args: string[] = [];
-  let current = '';
-  let inSingle = false;
-  let inDouble = false;
-
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === "'" && !inDouble) { inSingle = !inSingle; continue; }
-    if (ch === '"' && !inSingle) { inDouble = !inDouble; continue; }
-    if ((ch === ' ' || ch === '\t') && !inSingle && !inDouble) {
-      if (current) { args.push(current); current = ''; }
-      continue;
-    }
-    current += ch;
-  }
-  if (current) args.push(current);
-  return args;
-}
-
-const CommandTextarea: React.FC<CommandTextareaProps> = ({
-  value,
-  onChange,
-  preview,
-  onDetectUrl,
-}) => {
-  const [text, setText] = React.useState(() => value.join('\n'));
-
-  const prevValueRef = React.useRef(value);
-  React.useEffect(() => {
-    if (JSON.stringify(prevValueRef.current) !== JSON.stringify(value)) {
-      prevValueRef.current = value;
-      setText(value.join('\n'));
-    }
-  }, [value]);
-
-  const commit = (raw: string) => {
-    const lines = raw.split('\n').filter((l) => l.trim().length > 0);
-    if (onDetectUrl && lines.length === 1 && /^https?:\/\/\S+$/i.test(lines[0].trim())) {
-      onDetectUrl(lines[0].trim());
-      return;
-    }
-    onChange(lines);
-  };
-
-  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const raw = event.clipboardData.getData('text');
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.includes('\n') || !/\s/.test(trimmed)) return;
-    const target = event.currentTarget;
-    if (target.selectionStart !== 0 || target.selectionEnd !== target.value.length) return;
-    event.preventDefault();
-    const lines = parseShellCommand(trimmed);
-    setText(lines.join('\n'));
-    onChange(lines);
-  };
-
-  return (
-    <div className="space-y-2" data-bwignore="true" data-1p-ignore="true" data-lpignore="true">
-      <Textarea
-        onPaste={handlePaste}
-        value={text}
-        onChange={(e) => {
-          setText(e.target.value);
-          commit(e.target.value);
-        }}
-        onBlur={() => {
-          const cleaned = text
-            .split('\n')
-            .map((l) => l.trimEnd())
-            .join('\n');
-          setText(cleaned);
-          commit(cleaned);
-        }}
-        placeholder={
-          'npx\n-y\n@modelcontextprotocol/server-postgres\npostgresql://user:pass@host/db'
-        }
-        rows={Math.max(4, value.length + 1)}
-        className="font-mono typography-meta min-h-[80px]"
-        spellCheck={false}
-      />
-
-      {value.length > 0 && (
-        <details className="group">
-          <summary className="typography-micro text-muted-foreground cursor-pointer select-none hover:text-foreground">
-            {preview(value.length)}
-          </summary>
-          <ScrollableOverlay outerClassName="overlay-scrollbar-wrapper--no-gutter mt-1 rounded-md bg-[var(--surface-elevated)]" fillContainer={false} className="px-3 py-2">
-            <code className="typography-micro text-foreground/80 whitespace-pre">
-              {value.map((a, i) => (
-                <span key={i} className="block">
-                  <span className="text-muted-foreground select-none me-2">[{i}]</span>
-                  {a}
-                </span>
-              ))}
-            </code>
-          </ScrollableOverlay>
-        </details>
-      )}
-    </div>
-  );
-};
 
 interface EnvEntry { key: string; value: string; }
 
@@ -434,7 +325,7 @@ const shouldShowFullStatusCard = (status: string | undefined): boolean =>
 
 const getStatusDescription = (
   status: string | undefined,
-  t: (key: string, params?: Record<string, unknown>) => string,
+  t: (key: I18nKey) => string,
   error?: string
 ): string => {
   switch (status) {
@@ -462,10 +353,6 @@ const buildMcpRuntimeActionKey = (name: string | null, directory?: string | null
 
 export const McpPage: React.FC = () => {
   const { t } = useI18n();
-  const tUnsafe = React.useCallback(
-    (key: string, params?: Record<string, unknown>) => t(key as never, params as never),
-    [t]
-  );
   const {
     selectedMcpName,
     mcpDraft,
@@ -840,10 +727,10 @@ export const McpPage: React.FC = () => {
       oauthAuthServerMetadataUrl: mcpType === 'remote' ? oauthAuthServerMetadataUrl : '', enabled,
     })) return AUTOSAVE_UNCHANGED;
 
-    if (mcpType === 'local' && command.filter(Boolean).length === 0) {
+    if (!nodeIdOfLocation(currentDirectory) && mcpType === 'local' && command.filter(Boolean).length === 0) {
       return autosaveFailed(t('settings.mcp.page.toast.localCommandRequired'));
     }
-    if (mcpType === 'remote' && !url.trim()) {
+    if (!nodeIdOfLocation(currentDirectory) && mcpType === 'remote' && !url.trim()) {
       return autosaveFailed(t('settings.mcp.page.toast.remoteUrlRequired'));
     }
     if (mcpType === 'remote' && authServerMetadataUrlError) {
@@ -887,11 +774,14 @@ export const McpPage: React.FC = () => {
     }
 
     setIsCreating(true);
+    const { runtimeActive, draftActive } = captureDraftGuard(mcpDraft, () => useMcpConfigStore.getState().mcpDraft);
     try {
       const result = await createMcp(buildDraft(name), currentDirectory);
+      if (!draftActive()) return;
       setMcpDraft(null);
       setSelectedMcp(name);
       await refreshStatus({ directory: currentDirectory, silent: true });
+      if (!runtimeActive()) return;
       if (result.reloadFailed) {
         toast.warning(result.message || t('settings.mcp.page.toast.serverCreatedReloadFailed'), {
           description: result.warning || t('settings.mcp.page.toast.retryRefreshHint'),
@@ -900,6 +790,7 @@ export const McpPage: React.FC = () => {
         toast.success(result.message || t('settings.mcp.page.toast.serverCreatedReloading'));
       }
     } catch (err) {
+      if (!runtimeActive()) return;
       toast.error(err instanceof Error ? err.message : t('settings.mcp.page.toast.unexpectedError'));
     } finally {
       setIsCreating(false);
@@ -929,7 +820,7 @@ export const McpPage: React.FC = () => {
   };
 
   const runtimeStatus = selectedMcpName ? mcpStatus[selectedMcpName] : undefined;
-  const runtimeStatusName = readMcpStatusName(runtimeStatus);
+  const runtimeStatusName = runtimeStatus?.status.status;
   const blocked = selectedMcpName ? isBlocked(`mcp:${selectedMcpName}`) : false;
   // external: #5934 Connected MCP transports can still require OAuth tool authorization.
   const oauthConfigured = selectedServer?.type === 'remote' && selectedServer.oauth !== false;
@@ -967,7 +858,7 @@ export const McpPage: React.FC = () => {
     skipReconnect();
     setIsConnecting(true);
     try {
-      const isConnected = readMcpStatusName(mcpStatus[selectedMcpName]) === 'connected';
+      const isConnected = mcpStatus[selectedMcpName]?.status.status === 'connected';
       if (isConnected) {
         await disconnectMcp(selectedMcpName, currentDirectory);
         toast.success(t('settings.mcp.page.toast.disconnected'));
@@ -975,7 +866,7 @@ export const McpPage: React.FC = () => {
         await connectMcp(selectedMcpName, currentDirectory);
         await refreshStatus({ directory: currentDirectory, silent: true });
         const nextStatus = useMcpStore.getState().getStatusForDirectory(currentDirectory)[selectedMcpName];
-        const nextStatusName = readMcpStatusName(nextStatus);
+        const nextStatusName = nextStatus?.status.status;
         if (nextStatusName === 'connected') {
           toast.success(t('settings.mcp.page.toast.connected'));
         } else if (nextStatusName === 'needs_auth') {
@@ -1033,7 +924,7 @@ export const McpPage: React.FC = () => {
     setIsTestingConnection(true);
     try {
       const result = await testConnectionMcp(selectedMcpName, currentDirectory);
-      const nextStatusName = readMcpStatusName(result.status);
+      const nextStatusName = result.status?.status.status;
 
       if (result.warning) {
         toast.warning(result.warning);
@@ -1073,7 +964,7 @@ export const McpPage: React.FC = () => {
     && effectiveStatusName !== 'blocked';
   const signInAgainRun = signInAgain?.server === selectedMcpName ? signInAgain.run : 0;
 
-  const runtimeDescription = getStatusDescription(effectiveStatusName, tUnsafe, effectiveStatusError);
+  const runtimeDescription = getStatusDescription(effectiveStatusName, t, effectiveStatusError);
   const getStatusLabel = (status: string) => {
     switch (status) {
       case 'connected':
@@ -1264,7 +1155,7 @@ export const McpPage: React.FC = () => {
                           <span>{t('settings.mcp.page.scope.everywhere')}</span>
                         </div>
                       </SelectItem>
-                      <SelectItem value="project">
+                      <SelectItem value="project" disabled={!hasSettingsCheckout(currentDirectory)}>
                         <div className="flex items-center gap-2">
                           <Icon name="folder" className="h-3.5 w-3.5" />
                           <span>{t('settings.mcp.page.scope.thisProject')}</span>

@@ -1,5 +1,5 @@
 import { isHiddenUserMessage } from '../../message/hiddenUserMessage';
-import { isActivityRowDrawn, segmentActivity, visibleMessageParts, type ActivitySegment } from './activityGroups';
+import { isActivityRowDrawn, liveSegmentOf, segmentActivity, visibleMessageParts, type ActivitySegment, isUnshownLiveText } from './activityGroups';
 import { answerChunkCuts } from './answerChunks';
 import { getLiveFinalMessage, getShownPages, hasLiveActivity } from './liveActivity';
 import type { TimelineEntry } from './timelineEntries';
@@ -24,23 +24,19 @@ type GroupRef = { key: string; messageIds: string[] };
 export type TimelineRow =
     | { kind: 'ungrouped'; key: string; entry: UngroupedEntry }
     | ({ kind: 'turn-head'; key: string } & TurnRowFields)
-    | ({ kind: 'turn-fold'; key: string } & TurnRowFields)
-    | ({ kind: 'turn-pages'; key: string } & TurnRowFields)
+    | ({ kind: 'turn-fold'; key: string; hiddenItems?: number; live: boolean } & TurnRowFields)
     | ({ kind: 'turn-line'; key: string; open: boolean; unread: boolean; wake: boolean; groups: GroupRef[] } & TurnRowFields)
     | ({ kind: 'earlier-lines'; key: string; exchangeId: string; hiddenTurnIds: string[]; open: boolean; groups: GroupRef[] } & TurnRowFields)
-    | ({ kind: 'turn-group'; key: string; parts: Part[]; messageIds: string[]; open: boolean } & TurnRowFields)
+    | ({ kind: 'turn-group'; key: string; parts: Part[]; messageIds: string[]; open: boolean; preview: boolean; more: GroupMore | null } & TurnRowFields)
     | ({
         kind: 'turn-message';
         key: string;
         messageId: string;
         slice: MessageSlice | null;
-        final: boolean;
     } & TurnRowFields);
 
 type TurnRowFields = {
     entry: TurnEntry;
-    underFold: boolean;
-    finalMessageId: string | undefined;
     gapBelow: boolean;
     sessionPrompt: boolean;
     depth: number;
@@ -53,12 +49,12 @@ export type SupersededTurns = {
 };
 
 export type TimelineRowsOptions = {
-    collapsedActivity: boolean;
-    groupedActivity?: boolean;
+    isTurnHeld?: (turnId: string) => boolean;
     working?: boolean;
     superseded?: SupersededTurns;
     expandedTurns: ReadonlyMap<string, boolean>;
     showReasoningTraces: boolean;
+    keepNotes?: boolean;
 };
 
 const isMessageCompleted = (message: ChatMessageEntry): boolean => (
@@ -89,61 +85,84 @@ const sliceKey = (cut: TextCut) => `${cut.partId}:${cut.offset}`;
 
 const LIVE_GROUP_ROWS = 7;
 
-const liveGroupPartIds = (segment: ActivitySegment, doneMessageIds: ReadonlySet<string>): ReadonlySet<string> => (
-    new Set(segment.parts.filter((part) => isActivityRowDrawn(part, doneMessageIds.has(part.messageID))).slice(-LIVE_GROUP_ROWS).map((part) => part.id))
-);
+export type GroupMore = { hidden: number; open: boolean };
+
+export const groupAllKey = (groupKey: string): string => `all:${groupKey}`;
+
+type GroupView = 'closed' | 'preview' | 'all';
+
+const groupView = (key: string, expansion: ReadonlyMap<string, boolean>, deep: boolean, running: boolean): GroupView => {
+    const open = expansion.get(key);
+    if (!running) return open ?? deep ? 'all' : 'closed';
+    if (open === false) return 'closed';
+    return expansion.get(groupAllKey(key)) ?? deep ? 'all' : 'preview';
+};
 
 export const AFTER_LAST_PART: TextCut = { partId: 'after-last-part', offset: 0 };
 
-type Piece = { from?: TextCut; to?: TextCut; segment: ActivitySegment | undefined; partIds: string[] };
+type Piece = { from?: TextCut; to?: TextCut; segment: ActivitySegment | undefined; partIds: string[]; text: boolean };
 
-const messagePieces = (message: ChatMessageEntry, segmentByPart: ReadonlyMap<string, ActivitySegment>, showReasoningTraces: boolean): Piece[] => {
-    const parts = visibleMessageParts(message, showReasoningTraces);
+const messagePieces = (message: ChatMessageEntry, segmentByPart: ReadonlyMap<string, ActivitySegment>, showReasoningTraces: boolean, splitNotes: boolean, holdUnshownText: boolean): Piece[] => {
+    const parts = visibleMessageParts(message, showReasoningTraces).filter((part) => !(holdUnshownText && isUnshownLiveText(part, message)));
     const innerCuts = messageCuts(message, showReasoningTraces);
     const pieces: Piece[] = [];
     parts.forEach((part, index) => {
         const segment = segmentByPart.get(part.id);
         const previous = pieces.at(-1);
         const cutHere = innerCuts.some((cut) => cut.partId === part.id && cut.offset === 0);
-        const sameLine = previous !== undefined && (previous.segment === segment || (!previous.segment?.phase && !segment?.phase));
+        const text = part.type === 'text';
+        const sameKind = !splitNotes || segment?.grouped === true || previous?.text === text;
+        const sameLine = previous !== undefined && sameKind && (previous.segment === segment || (!previous.segment?.phase && !segment?.phase));
         if (!sameLine || cutHere) {
             const from = index === 0 ? undefined : { partId: part.id, offset: 0 };
             if (previous) previous.to = from;
-            pieces.push({ from, segment, partIds: [] });
+            pieces.push({ from, segment, partIds: [], text });
         }
         pieces.at(-1)?.partIds.push(part.id);
         for (const cut of innerCuts) {
             if (cut.partId !== part.id || cut.offset === 0) continue;
             const open = pieces.at(-1);
             if (open) open.to = cut;
-            pieces.push({ from: cut, segment, partIds: [part.id] });
+            pieces.push({ from: cut, segment, partIds: [part.id], text });
         }
     });
-    return pieces.length > 0 ? pieces : [{ segment: undefined, partIds: [] }];
+    return pieces.length > 0 ? pieces : [{ segment: undefined, partIds: [], text: false }];
 };
 
-const groupedRows = (entry: TurnEntry, options: TimelineRowsOptions, fields: TurnRowFields): TimelineRow[] => {
+const isWorkInView = (entry: TurnEntry): boolean => entry.isLastTurn || entry.carriesOn === true;
+
+type GroupedRows = { rows: TimelineRow[]; partIdsByRow: Map<TimelineRow, readonly string[]> };
+
+const groupedRows = (entry: TurnEntry, options: TimelineRowsOptions, fields: TurnRowFields): GroupedRows => {
     const { assistantMessages } = entry.turn;
-    const live = entry.isLastTurn && options.working === true && !getLiveFinalMessage(assistantMessages);
+    const partIdsByRow = new Map<TimelineRow, readonly string[]>();
+    const live = isWorkInView(entry) && options.working === true && !getLiveFinalMessage(assistantMessages);
     const segments = segmentActivity(assistantMessages, options.showReasoningTraces, live);
     const segmentByPart = new Map(segments.flatMap((segment) => segment.parts.map((part) => [part.id, segment] as const)));
-    const lastSegment = segments.at(-1);
-    const livePartIds = live && lastSegment ? liveGroupPartIds(lastSegment, new Set(assistantMessages.filter(isMessageCompleted).map((message) => message.info.id))) : new Set<string>();
+    const lastSegment = live ? liveSegmentOf(segments) : undefined;
+    const doneMessageIds = new Set(assistantMessages.filter(isMessageCompleted).map((message) => message.info.id));
+    const liveRows = lastSegment?.parts.filter((part) => isActivityRowDrawn(part, doneMessageIds.has(part.messageID))) ?? [];
+    const livePartIds = new Set(liveRows.slice(-LIVE_GROUP_ROWS).map((part) => part.id));
+    const hiddenLiveRows = Math.max(0, liveRows.length - LIVE_GROUP_ROWS);
     const started = new Set<string>();
     const rows: TimelineRow[] = [];
+    const { turnId } = entry.turn;
+    const deep = options.expandedTurns.get(turnId) === true && options.expandedTurns.get(deepExpansionKey(turnId)) === true;
     assistantMessages.forEach((message, messageIndex) => {
         const messageId = message.info.id;
         const isLast = messageIndex === assistantMessages.length - 1;
-        const pieces = messagePieces(message, segmentByPart, options.showReasoningTraces);
+        const pieces = messagePieces(message, segmentByPart, options.showReasoningTraces, options.keepNotes === true, live && isLast);
         const emitted: Array<{ row: Extract<TimelineRow, { kind: 'turn-message' }>; piece: Pick<Piece, 'from' | 'to'>; keyFrom?: TextCut }> = [];
         pieces.forEach((piece, index) => {
             const { segment } = piece;
-            const open = segment?.grouped ? options.expandedTurns.get(segment.key) === true : true;
+            const view = segment?.grouped ? groupView(segment.key, options.expandedTurns, deep, segment === lastSegment) : 'all';
+            const open = view === 'all';
             if (segment?.grouped && !started.has(segment.key)) {
                 started.add(segment.key);
-                rows.push({ kind: 'turn-group', ...fields, key: segment.key, parts: segment.parts, messageIds: segment.messageIds, open });
+                const more = segment === lastSegment && view !== 'closed' && hiddenLiveRows > 0 ? { hidden: hiddenLiveRows, open } : null;
+                rows.push({ kind: 'turn-group', ...fields, key: segment.key, parts: segment.parts, messageIds: segment.messageIds, open: view !== 'closed', preview: view === 'preview', more });
             }
-            const running = live && segment !== undefined && segment === lastSegment && piece.partIds.some((id) => livePartIds.has(id));
+            const running = view === 'preview' && piece.partIds.some((id) => livePartIds.has(id));
             const firstLive = running && !open ? piece.partIds.findIndex((id) => livePartIds.has(id)) : 0;
             const endsTurn = isLast && index === pieces.length - 1 && (live || message.info.role !== 'assistant' || message.info.error !== undefined || message.info.finish === 'stop');
             if (!open && !running && !endsTurn) return;
@@ -154,10 +173,10 @@ const groupedRows = (entry: TurnEntry, options: TimelineRowsOptions, fields: Tur
                 key: `step:${messageId}`,
                 messageId,
                 slice: null,
-                final: false,
             };
             const shownFrom = firstLive > 0 ? { partId: piece.partIds[firstLive], offset: 0 } : piece.from;
             emitted.push(open || running ? { row, piece: { from: shownFrom, to: piece.to }, keyFrom: piece.from } : { row, piece: { from: AFTER_LAST_PART }, keyFrom: AFTER_LAST_PART });
+            partIdsByRow.set(row, piece.partIds);
             rows.push(row);
         });
         emitted.forEach(({ row, piece: { from, to }, keyFrom }, index) => {
@@ -166,59 +185,67 @@ const groupedRows = (entry: TurnEntry, options: TimelineRowsOptions, fields: Tur
             row.slice = { from, to, index, count: emitted.length };
         });
     });
-    return rows;
+    return { rows, partIdsByRow };
 };
 
-const turnRows = (entry: TurnEntry, options: TimelineRowsOptions): TimelineRow[] => {
+const WORK_ITEMS = 6;
+
+export const deepExpansionKey = (turnId: string): string => `deep:${turnId}`;
+
+const unifiedRows = (entry: TurnEntry, options: TimelineRowsOptions, fields: TurnRowFields, heldKeys: readonly string[]): TimelineRow[] => {
     const { turn } = entry;
-    const underFold = options.collapsedActivity && hasLiveActivity(turn, options.showReasoningTraces);
-    const finalMessage = underFold ? getLiveFinalMessage(turn.assistantMessages) : undefined;
-    const expanded = options.expandedTurns.get(turn.turnId) === true;
-    const sessionPrompt = options.superseded?.plan.sessionPrompts.has(turn.turnId) === true;
-    const fields = { entry, underFold, sessionPrompt, finalMessageId: finalMessage?.info.id, gapBelow: false, depth: 0 };
-    const rows: TimelineRow[] = [{ kind: 'turn-head', key: entry.key, ...fields }];
-    const addMessage = (message: ChatMessageEntry, final = false) => {
-        const messageId = message.info.id;
-        const cuts = messageCuts(message, options.showReasoningTraces);
-        if (cuts.length === 0) {
-            rows.push({ kind: 'turn-message', key: `step:${messageId}`, ...fields, messageId, slice: null, final });
+    const { rows: work, partIdsByRow } = groupedRows(entry, options, fields);
+    if (!hasLiveActivity(turn, options.showReasoningTraces)) return work;
+    const final = getLiveFinalMessage(turn.assistantMessages);
+    const live = entry.isLastTurn && options.working === true && !final;
+    const fold: Extract<TimelineRow, { kind: 'turn-fold' }> = { kind: 'turn-fold', key: `fold:${turn.turnId}`, live, ...fields };
+    const expansion = options.expandedTurns.get(turn.turnId);
+    if (expansion === true) return [fold, ...work];
+    const shownPartIds = new Set(getShownPages(turn.assistantMessages, final).map((part) => part.id));
+    const noteIds = options.keepNotes
+        ? new Set(turn.assistantMessages.flatMap((message) => message.parts.flatMap((part) => (part.type === 'text' ? [part.id] : []))))
+        : null;
+    let notes = 0;
+    const isPinned = (row: TimelineRow, index: number): boolean => {
+        if (row.kind !== 'turn-message') return false;
+        if (final ? row.messageId === final.info.id : index === work.length - 1 && row.depth === 0) return true;
+        const partIds = partIdsByRow.get(row) ?? [];
+        if (partIds.some((id) => shownPartIds.has(id))) return true;
+        const note = noteIds !== null && row.depth === 0 && partIds.length > 0 && partIds.every((id) => noteIds.has(id));
+        if (note) notes += 1;
+        return note;
+    };
+    const pinned = work.map(isPinned);
+    const items: number[] = [];
+    let item = -1;
+    work.forEach((row, index) => {
+        if (pinned[index]) {
+            items.push(-1);
             return;
         }
-        cuts.forEach((cut, index) => {
-            const from = index === 0 ? undefined : cuts[index - 1];
-            rows.push({
-                kind: 'turn-message',
-                key: from ? `step:${messageId}:${sliceKey(from)}` : `step:${messageId}`,
-                ...fields,
-                messageId,
-                slice: from ? { from, to: cut, index, count: cuts.length + 1 } : { to: cut, index, count: cuts.length + 1 },
-                final,
-            });
-        });
-        const last = cuts[cuts.length - 1];
-        rows.push({ kind: 'turn-message', key: `step:${messageId}:${sliceKey(last)}`, ...fields, messageId, slice: { from: last, index: cuts.length, count: cuts.length + 1 }, final });
-    };
+        if (row.kind === 'ungrouped' || row.depth === 0) item += 1;
+        items.push(item);
+    });
+    if (expansion === undefined && item + notes <= 0) return work;
+    const heldIndex = work.findIndex((row, index) => items[index] >= 0 && heldKeys.includes(row.key));
+    const heldItem = heldIndex >= 0 && items[heldIndex] >= 0 ? items[heldIndex] : item + 1;
+    const firstShown = Math.min(heldItem, expansion === undefined && isWorkInView(entry) && !final ? item + 1 - WORK_ITEMS : item + 1);
+    const shown = work.filter((_, index) => pinned[index] || items[index] >= firstShown);
+    if (firstShown > 0 && firstShown <= item) fold.hiddenItems = firstShown;
+    return [fold, ...shown];
+};
 
-    if (options.groupedActivity) {
-        rows.push(...groupedRows(entry, options, fields));
-    } else if (underFold) {
-        const activityMessages = finalMessage ? turn.assistantMessages.filter((message) => message !== finalMessage) : turn.assistantMessages;
-        rows.push({ kind: 'turn-fold', key: `fold:${turn.turnId}`, ...fields });
-        if (expanded) {
-            const pages = finalMessage ? [] : getShownPages(turn.assistantMessages);
-            const lastPageMessageId = pages[pages.length - 1]?.messageID;
-            const split = lastPageMessageId ? activityMessages.findIndex((message) => message.info.id === lastPageMessageId) + 1 : 0;
-            activityMessages.slice(0, split > 0 ? split : activityMessages.length).forEach((message) => addMessage(message));
-            if (pages.length > 0) rows.push({ kind: 'turn-pages', key: `pages:${turn.turnId}`, ...fields });
-            if (split > 0) activityMessages.slice(split).forEach((message) => addMessage(message));
-        }
-        if (finalMessage) addMessage(finalMessage, true);
-    } else {
-        turn.assistantMessages.forEach((message) => addMessage(message));
-    }
-
+const turnRows = (entry: TurnEntry, options: TimelineRowsOptions, heldKeys: readonly string[] = []): TimelineRow[] => {
+    const sessionPrompt = options.superseded?.plan.sessionPrompts.has(entry.turn.turnId) === true;
+    const fields = { entry, sessionPrompt, gapBelow: false, depth: 0 };
+    const rows: TimelineRow[] = [{ kind: 'turn-head', key: entry.key, ...fields }, ...unifiedRows(entry, options, fields, heldKeys)];
     const last = rows[rows.length - 1];
-    if (last.kind !== 'ungrouped' && !isHiddenUserMessage(entry.nextEntryFirstMessage)) rows[rows.length - 1] = { ...last, gapBelow: true };
+    const next = entry.nextEntryFirstMessage;
+    const lastMessage = last.kind === 'turn-message' ? entry.turn.assistantMessages.find((message) => message.info.id === last.messageId) : undefined;
+    const endsWithLine = last.kind === 'turn-group' || last.kind === 'turn-fold' || (last.kind === 'turn-head' && entry.turn.userMessage.info.role !== 'user')
+        || (lastMessage !== undefined && lastMessage.info.role === 'assistant' && lastMessage.info.error === undefined && visibleMessageParts(lastMessage, options.showReasoningTraces).length === 0);
+    const lineFollows = next !== undefined && (next.info.role !== 'user' || options.superseded?.plan.sessionPrompts.has(next.info.id) === true);
+    if (last.kind !== 'ungrouped' && !isHiddenUserMessage(next) && !(endsWithLine && lineFollows)) rows[rows.length - 1] = { ...last, gapBelow: true };
     return rows;
 };
 
@@ -235,9 +262,9 @@ const sameItems = <T,>(previous: readonly T[], next: readonly T[]): boolean => (
 const isSameRow = (previous: TimelineRow, next: TimelineRow): boolean => {
     if (previous.kind !== next.kind || previous.entry !== next.entry) return false;
     if (previous.kind === 'ungrouped' || next.kind === 'ungrouped') return true;
-    if (previous.depth !== next.depth || previous.gapBelow !== next.gapBelow || previous.underFold !== next.underFold || previous.sessionPrompt !== next.sessionPrompt || previous.finalMessageId !== next.finalMessageId) return false;
+    if (previous.depth !== next.depth || previous.gapBelow !== next.gapBelow || previous.sessionPrompt !== next.sessionPrompt) return false;
     if (previous.kind === 'turn-message' && next.kind === 'turn-message') {
-        return previous.messageId === next.messageId && previous.final === next.final && isSameSlice(previous.slice, next.slice);
+        return previous.messageId === next.messageId && isSameSlice(previous.slice, next.slice);
     }
     if (previous.kind === 'turn-line' && next.kind === 'turn-line') {
         return previous.open === next.open && previous.unread === next.unread && previous.wake === next.wake;
@@ -245,8 +272,11 @@ const isSameRow = (previous: TimelineRow, next: TimelineRow): boolean => {
     if (previous.kind === 'earlier-lines' && next.kind === 'earlier-lines') {
         return previous.open === next.open && sameItems(previous.hiddenTurnIds, next.hiddenTurnIds);
     }
+    if (previous.kind === 'turn-fold' && next.kind === 'turn-fold') return previous.hiddenItems === next.hiddenItems && previous.live === next.live;
     if (previous.kind === 'turn-group' && next.kind === 'turn-group') {
-        return previous.open === next.open && sameItems(previous.parts, next.parts);
+        return previous.open === next.open && previous.preview === next.preview
+            && previous.more?.hidden === next.more?.hidden && previous.more?.open === next.more?.open
+            && sameItems(previous.parts, next.parts);
     }
     return true;
 };
@@ -273,8 +303,7 @@ const lineRows = (entry: TurnEntry, rows: TimelineRow[], options: TimelineRowsOp
     const line = superseded.plan.superseded.get(turnId);
     const head = rows[0];
     if (!line || !head || head.kind === 'ungrouped') return rows;
-    const { underFold, finalMessageId, sessionPrompt } = head;
-    const fields: TurnRowFields = { entry, underFold, finalMessageId, sessionPrompt, gapBelow: false, depth: 0 };
+    const fields: TurnRowFields = { entry, sessionPrompt: head.sessionPrompt, gapBelow: false, depth: 0 };
     const { wake } = line;
     const groups = rows.flatMap((row) => (row.kind === 'turn-group' && !row.open ? [{ key: row.key, messageIds: row.messageIds }] : []));
     const hiddenTurnIds = hidden.get(line.exchangeId);
@@ -309,8 +338,13 @@ export const buildTimelineRows = (
     const { superseded } = options;
     const hidden = superseded ? hiddenLines(superseded) : new Map<string, string[]>();
     const hiddenGroups = new Map<string, GroupRef[]>();
+    const heldKeys = (entry: TurnEntry): string[] => {
+        const { turnId } = entry.turn;
+        if (options.isTurnHeld?.(turnId) !== true) return [];
+        return previous.flatMap((row) => (row.kind !== 'ungrouped' && row.kind !== 'turn-head' && row.kind !== 'turn-fold' && row.entry.turn.turnId === turnId ? [row.key] : []));
+    };
     for (const entry of entries) {
-        let built: TimelineRow[] = entry.kind === 'turn' ? turnRows(entry, options) : [{ kind: 'ungrouped', key: entry.key, entry }];
+        let built: TimelineRow[] = entry.kind === 'turn' ? turnRows(entry, options, heldKeys(entry)) : [{ kind: 'ungrouped', key: entry.key, entry }];
         if (superseded && entry.kind === 'turn' && superseded.folded.has(entry.turn.turnId)) built = lineRows(entry, built, options, superseded, hidden, hiddenGroups);
         for (const row of built) {
             const reusable = previousByKey.get(row.key);

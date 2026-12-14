@@ -3,14 +3,17 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { randomUUID } from 'crypto';
-import { getProviderSources, getStoredProviderConfig, readConfig, readConfigLayers, upsertProviderConfig } from './opencodeConfig';
+import { getProviderSources, getStoredProviderConfig, readConfigLayers, upsertProviderConfig } from './opencodeConfig';
 import { providerRemovePayloadSchema, removeProviderFromAllLayers } from './providerRemoval';
 import { readInheritedProviderCanonical } from '../../web/server/lib/opencode/inherited-canonical.js';
+import { createArchivedSessionShellStop } from '../../web/server/lib/openchamber-sessions/archived-session-shells.js';
 import { getProviderAuth } from './opencodeAuth';
+import { handleRenewProviderAccountBridge } from './providerRenewBridge';
 import { OpenCode } from '@opencode/client';
 import { asSessionId, asSessionIdList, asSessionMetadata, asTimestamp, parseJson, type JsonValue, type SessionArchiveOnOpenCode, type SessionMetadataOnOpenCode, type SessionStateStore } from './openchamberSessionState';
 import type { OpenCodeManager } from './opencode';
 import { activateQuotaGiftReset, fetchQuotaForProvider, listConfiguredQuotaProviders, type QuotaGiftResetType } from './quotaProviders';
+import { handleQuotaLimitResetsBridge } from './bridge-quota-limit-resets';
 import { credentialStatus, deleteCredential, importCursorCredential, normalizeCredential, readCredential, validateCredential, writeCredential, type ManagedProvider } from './quotaCredentials';
 import { getSessionActivitySnapshot } from './sessionActivityWatcher';
 import { sessionNotificationSchema } from './sessionNotifications';
@@ -21,7 +24,7 @@ import { fileSidesFromFullPatch, isFileDeletionPatch, reconstructOriginalContent
 import type { BridgeContext, BridgeResponse } from './bridge';
 import { ENTERPRISE_MODE_ERROR, isEnterpriseMode, publicEnterprisePolicy } from '../../web/server/lib/enterprise-mode.js';
 import { isDoNotTrackSet, isUsageReportingAllowed } from '../../web/server/lib/usage-reporting.js';
-import { discoverProviderModels } from './model-discovery';
+import { discoverProviderModels, getProviderDiscoveryEndpoint } from './model-discovery';
 import { openCodeTrust } from './opencodeTrust';
 import {
   ALLOWED_VSCODE_COMMANDS,
@@ -30,14 +33,6 @@ import {
   decideExternalUrl,
   externalUrlPayloadSchema,
 } from './bridge-vscode-policy';
-
-const readStoredProviderBaseURL = (providerID: string): string | undefined => {
-  const provider = readConfig().provider;
-  if (!provider || typeof provider !== 'object') return undefined;
-  const entry = (provider as Record<string, { options?: { baseURL?: unknown } } | undefined>)[providerID];
-  const baseURL = entry?.options?.baseURL;
-  return typeof baseURL === 'string' ? baseURL : undefined;
-};
 
 const isSessionNotFound = (error: Error): boolean => error.name === 'SessionNotFoundError';
 
@@ -49,10 +44,35 @@ const openCodeClientFor = (manager: OpenCodeManager | undefined, directory?: str
   return OpenCode.make({ baseUrl: apiUrl.replace(/\/+$/, ''), headers });
 };
 
+const archivedShellStops = new WeakMap<OpenCodeManager, ReturnType<typeof createArchivedSessionShellStop>>();
+const archivedShellStopFor = (manager: OpenCodeManager) => {
+  const stop = archivedShellStops.get(manager) ?? createArchivedSessionShellStop((directory) => openCodeClientFor(manager, directory));
+  archivedShellStops.set(manager, stop);
+  return stop;
+};
+
 const sessionArchiveOnOpenCode = (manager: OpenCodeManager | undefined): SessionArchiveOnOpenCode => {
   const client = openCodeClientFor(manager);
   return {
     setArchived: (sessionID, archived) => client.session.update({ sessionID, archived }),
+    stopShells: (sessionID) => { if (manager) void archivedShellStopFor(manager).stop(sessionID); },
+    readArchivedAt: async (sessionID) => {
+      try {
+        return (await client.session.get({ sessionID })).time?.archived ?? null;
+      } catch (error) {
+        if (error instanceof Error && isSessionNotFound(error)) return undefined;
+        throw error;
+      }
+    },
+    remove: async (sessionID, directory) => {
+      try {
+        await openCodeClientFor(manager, directory).session.remove({ sessionID });
+        return 'removed';
+      } catch (error) {
+        if (error instanceof Error && isSessionNotFound(error)) return 'missing';
+        throw error;
+      }
+    },
   };
 };
 
@@ -208,6 +228,11 @@ export async function handleSystemBridgeMessage(
         const errorMessage = error instanceof Error ? error.message : String(error);
         return { id, type, success: false, error: errorMessage };
       }
+    }
+
+    case 'api:opencode/health': {
+      const healthy = await ctx?.manager?.probeHealth() ?? false;
+      return { id, type, success: true, data: { healthy } };
     }
 
     case 'api:opencode/version': {
@@ -427,6 +452,21 @@ export async function handleSystemBridgeMessage(
       }
     }
 
+    case 'api:sessions/delete-if-archived': {
+      const body = (payload || {}) as { sessionId?: JsonValue; archivedBefore?: JsonValue; directory?: JsonValue };
+      const sessionId = asSessionId(body.sessionId);
+      if (!sessionId) return { id, type, success: false, error: 'a session id is required' };
+      const archivedBefore = asTimestamp(body.archivedBefore);
+      if (archivedBefore === null) return { id, type, success: false, error: 'archivedBefore must be a positive integer timestamp' };
+      if (body.directory !== undefined && typeof body.directory !== 'string') return { id, type, success: false, error: 'directory must be a string' };
+      const directory = body.directory?.trim() || undefined;
+      try {
+        return { id, type, success: true, data: { outcome: await deps.sessionState.deleteIfArchivedBefore(sessionId, archivedBefore, directory, sessionArchiveOnOpenCode(ctx?.manager)) } };
+      } catch (error) {
+        return { id, type, success: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
     case 'api:sessions/metadata:get': {
       const sessionId = asSessionId(((payload || {}) as { sessionId?: JsonValue }).sessionId);
       if (!sessionId) return { id, type, success: false, error: 'a session id is required' };
@@ -571,12 +611,20 @@ export async function handleSystemBridgeMessage(
         const storedApiKey = storedAuth?.type === 'api' && typeof storedAuth.key === 'string'
           ? storedAuth.key
           : null;
-        const storedBaseURL = providerID ? readStoredProviderBaseURL(providerID) : undefined;
-        return { id, type, success: true, data: await discoverProviderModels(payload, { storedApiKey, storedBaseURL }) };
+        const directory = payload && typeof payload === 'object' && 'directory' in payload && typeof payload.directory === 'string'
+          ? payload.directory : undefined;
+        const storedBaseURL = providerID ? getProviderDiscoveryEndpoint(providerID) : undefined;
+        const checkoutBaseURL = directory && providerID ? getProviderDiscoveryEndpoint(providerID, directory) : storedBaseURL;
+        return { id, type, success: true, data: await discoverProviderModels(payload, {
+          storedApiKey: storedBaseURL && checkoutBaseURL === storedBaseURL ? storedApiKey : null, storedBaseURL: checkoutBaseURL, storedKeyIsLiteral: true,
+        }) };
       } catch (error) {
         return { id, type, success: false, error: error instanceof Error ? error.message : String(error) };
       }
     }
+
+    case 'api:provider:renew-account':
+      return handleRenewProviderAccountBridge(id, type, payload);
 
     case 'api:quota:providers': {
       try {
@@ -632,6 +680,7 @@ export async function handleSystemBridgeMessage(
       }
     }
 
+    case 'api:quota:limitResets:get': return handleQuotaLimitResetsBridge(id, type, payload);
     case 'api:quota:giftReset:use': {
       // SAFETY: bridge payloads are untrusted JSON from the webview; the cast
       // only reads the expected fields, and activateQuotaGiftReset re-validates

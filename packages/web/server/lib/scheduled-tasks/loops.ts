@@ -6,16 +6,18 @@ import os from 'os';
 import path from 'path';
 import { parseMdFile, writeMdFile } from '../opencode/markdown-files.js';
 import { getAncestors, findWorktreeRoot } from '../opencode/config-files.js';
-import { MAX_TASK_NAME_LENGTH } from '../projects/task-text-limits.js';
+import { MAX_TASK_CHECK_LENGTH, MAX_TASK_NAME_LENGTH } from '../projects/task-text-limits.js';
 import { directoryReachability } from '../directory-reachability/index.js';
 import { controlErrorFields } from '../openchamber-control/error.js';
-import { isBoolean } from '../shared/object-guards.js';
+import { isBoolean, isString } from '../shared/object-guards.js';
+import type { JsonObject } from '../shared/json-values.js';
+import { approvePersonalLoop, personalLoopNeedsApproval, personalLoopWasImported } from './personal-loop-files.js';
 
 export interface LoopDefinition {
   name: string;
   enabled: boolean;
   schedule: { kind: 'cron'; cron: string; timezone?: string };
-  execution: { prompt: string; providerID: string; modelID: string; agent?: string };
+  execution: { prompt: string; providerID: string; modelID: string; agent?: string; check?: string };
 }
 
 export interface LoopFile {
@@ -26,6 +28,8 @@ export interface LoopFile {
 export interface DiscoveredLoop extends LoopFile {
   definition: LoopDefinition | null;
   fingerprint?: string;
+  accountImportId?: string;
+  held?: boolean;
 }
 
 const isLoopFrontmatter = (value: unknown): value is {
@@ -34,6 +38,7 @@ const isLoopFrontmatter = (value: unknown): value is {
   model?: unknown;
   timezone?: unknown;
   agent?: unknown;
+  check?: unknown;
   enabled?: unknown;
 } => Boolean(value && typeof value === 'object');
 
@@ -95,6 +100,16 @@ export const parseLoopDefinition = (filePath: string): LoopDefinition | null => 
     return null;
   }
 
+  if (frontmatter.check !== undefined && frontmatter.check !== null && !isString(frontmatter.check)) {
+    console.warn(`[loops] skipped ${filePath}: frontmatter "check" must be a shell command string`);
+    return null;
+  }
+  const check = asNonEmptyString(frontmatter.check)?.trim();
+  if (check && check.length > MAX_TASK_CHECK_LENGTH) {
+    console.warn(`[loops] skipped ${filePath}: frontmatter "check" exceeds ${MAX_TASK_CHECK_LENGTH} characters`);
+    return null;
+  }
+
   const timezone = asNonEmptyString(frontmatter.timezone);
   const agent = asNonEmptyString(frontmatter.agent);
   const schedule: LoopDefinition['schedule'] = { kind: 'cron', cron };
@@ -105,6 +120,7 @@ export const parseLoopDefinition = (filePath: string): LoopDefinition | null => 
     modelID: providerModel.modelId,
   };
   if (agent) execution.agent = agent;
+  if (check) execution.check = check;
 
   return {
     name,
@@ -118,12 +134,19 @@ export const loopFingerprint = (definition: LoopDefinition) => createHash('sha25
   .update(JSON.stringify({ name: definition.name, schedule: definition.schedule, execution: definition.execution }))
   .digest('hex');
 
+export const isLoopCheckApproved = (loopFile: string, check: string, approvals: JsonObject) => {
+  if (path.dirname(path.resolve(loopFile)) === USER_LOOP_ROOT()) return !personalLoopNeedsApproval(loopFile);
+  const definition = parseLoopDefinition(loopFile);
+  return definition !== null && definition.execution.check === check && approvals[loopFile] === loopFingerprint(definition);
+};
+
 export const setLoopFileEnabled = (filePath: string, enabled: boolean) => {
   if (!parseLoopDefinition(filePath)) {
     return false;
   }
   const { frontmatter, body } = parseMdFile(filePath);
   writeMdFile(filePath, { ...(frontmatter ?? {}), enabled: Boolean(enabled) }, body);
+  if (enabled && path.dirname(path.resolve(filePath)) === USER_LOOP_ROOT()) approvePersonalLoop(filePath);
   return true;
 };
 
@@ -166,14 +189,23 @@ export const discoverLoops = (projectPath: string | null | undefined) => {
   for (const { filePath, scope } of discoverLoopFiles(projectPath)) {
     const definition = parseLoopDefinition(filePath);
     if (!definition) {
-      loops.push({ scope, filePath, definition: null });
+      const held = scope === 'user' && personalLoopWasImported(filePath) && personalLoopNeedsApproval(filePath);
+      loops.push({ scope, filePath, definition: null, held });
+      continue;
+    }
+    const accountImported = scope === 'user' && personalLoopWasImported(filePath);
+    if (accountImported && personalLoopNeedsApproval(filePath)) definition.enabled = false;
+    const loop: DiscoveredLoop = { scope, filePath, definition, fingerprint: loopFingerprint(definition) };
+    if (accountImported) {
+      loop.accountImportId = `loop:account:${createHash('sha256').update(path.basename(filePath)).digest('hex')}`;
+      loops.push(loop);
       continue;
     }
     const existing = byName.get(definition.name);
     if (existing && (existing.scope === 'project' || scope === 'user')) {
       continue;
     }
-    byName.set(definition.name, { scope, filePath, definition, fingerprint: loopFingerprint(definition) });
+    byName.set(definition.name, loop);
   }
   for (const entry of byName.values()) {
     loops.push(entry);

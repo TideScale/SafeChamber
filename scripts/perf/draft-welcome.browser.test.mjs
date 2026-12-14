@@ -29,11 +29,12 @@ async function createDraftFixture() {
     const labels = [params.get('project'), 'Notes'];
     const projects = labels.map((label, i) => ({ id: String(i), label, path: '/project-' + i, addedAt: 1, lastOpenedAt: 1 }));
     useUIStore.getState().setDraftStartersVisible(false);
+    useUIStore.setState({ isMobile: params.get('mobile') === '1' });
     useProjectsStore.setState({ projects, activeProjectId: projects[0].id });
     useSessionUIStore.getState().openNewSessionDraft({ selectedProjectId: projects[0].id, lead: params.get('lead') === '1' });
     window.chooseProject = (i) => useSessionUIStore.getState().setNewSessionDraftTarget({ projectId: projects[i].id, directoryOverride: projects[i].path });
     // The desktop heading above the composer renders the same name through renderDraftTitle.
-    const desktopHeading = <h1 className="text-3xl">{renderDraftTitle('Where do we start in ' + labels[0] + '?', labels[0])}</h1>;
+    const desktopHeading = <h1 className="text-3xl">{renderDraftTitle('Where do we start in {project}?', labels[0])}</h1>;
     createRoot(document.getElementById('root')).render(<I18nProvider>{params.get('view') === 'desktop' ? desktopHeading : <DraftWelcome />}</I18nProvider>);
   `);
   // The plain draft heading picks a random line; pin it to one that ends in words.

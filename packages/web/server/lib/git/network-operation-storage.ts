@@ -7,6 +7,7 @@ import os from 'node:os';
 import { constants as fsConstants } from 'node:fs';
 import { withSourceControlFileLock } from '../source-control/file-lock.js';
 import { isLoopbackHost } from './loopback-http.js';
+import { isPrivateNetworkHost } from '../source-control/private-network-host.js';
 import type { JsonObject, JsonValue } from '../shared/json-values.js';
 import type {
   BuildNetworkRecordInput, NetworkOperationOwner, NetworkOperationState, NetworkOperationStoreOptions,
@@ -159,14 +160,14 @@ const redactDisplayEndpoint = (value: JsonValue | undefined) => {
 const isSafeDisplayEndpoint = (value: unknown): value is string => {
   if (!isString(value) || value.length > 4096 || /[\0\r\n]/.test(value)) return false;
   if (!value.includes('://')) {
-    const match = value.match(/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?:([^\s:\\]+)$/);
+    const match = value.match(/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?:([^\s:\\]+)$/);
     return Boolean(match && !/[?#]/.test(value) && !occupied(match[1]).startsWith('-')
       && occupied(match[1]).split('/').every((part) => part && part !== '.' && part !== '..'));
   }
   try {
     const endpoint = new URL(value);
     const pathname = decodeURIComponent(endpoint.pathname);
-    return (['https:', 'ssh:'].includes(endpoint.protocol) || (endpoint.protocol === 'http:' && isLoopbackHost(endpoint.hostname)))
+    return (['https:', 'ssh:'].includes(endpoint.protocol) || (endpoint.protocol === 'http:' && (isLoopbackHost(endpoint.hostname) || isPrivateNetworkHost(endpoint.hostname))))
       && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash
       && Boolean(endpoint.hostname && endpoint.pathname && endpoint.pathname !== '/')
       && /^[\x20-\x5b\x5d-\x7e\u0080-\uffff]*$/.test(pathname)

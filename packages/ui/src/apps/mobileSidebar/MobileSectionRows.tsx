@@ -1,4 +1,6 @@
 import React from 'react';
+import { FolderFailureText } from '@/components/session/sidebar/list/FolderFailureText';
+import { useResumeOpenCodeFolder } from '@/components/projects/useOpenCodeTrustPause';
 import { Icon } from '@/components/icon/Icon';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
@@ -8,6 +10,7 @@ import { ACTIVITY_TITLE_KEY, isBuiltinActivityKey } from '@/components/session/s
 import type { SessionSidebarRow } from '@/components/session/sidebar/sessionSidebarRowModel';
 import { CollapsedSessionActivityIndicator } from '@/components/session/sidebar/sessions/collapsedActivityIndicator';
 import { FileTreeChevron } from '@/components/views/files/FileTreeRowParts';
+import { ProjectMachineMark } from '@/components/session/sidebar/works/MachineStatus';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { formatProjectLabel } from '@/components/session/sidebar/utils';
@@ -100,7 +103,7 @@ export const MobileProjectHeader: React.FC<{
   onToggle: () => void;
   onNewSession: () => void;
   onNewLead: () => void;
-  onRemove: () => void;
+  onRemove?: () => void;
 }> = ({ row, label, isRepo, active, onToggle, onNewSession, onNewLead, onRemove }) => {
   const { t } = useI18n();
   const actions = useMobileSidebarActions();
@@ -109,10 +112,10 @@ export const MobileProjectHeader: React.FC<{
   const setRevealed = (next: boolean) => useMobileSidebarRowsStore.getState().setRevealed(row.key, next);
   return (
     <MobileSwipeActionsRow
-      actionsWidth={2 * ROW_ACTION_SLOT_WIDTH}
-      revealed={revealed}
+      actionsWidth={onRemove ? 2 * ROW_ACTION_SLOT_WIDTH : 0}
+      revealed={onRemove ? revealed : false}
       onRevealedChange={setRevealed}
-      actions={<>
+      actions={onRemove ? <>
         <MobileSwipeAction
           icon="delete-bin"
           tone="destructive"
@@ -138,7 +141,7 @@ export const MobileProjectHeader: React.FC<{
             actions.openProjectEdit(project.id);
           }}
         />
-      </>}
+      </> : null}
     >
       <div data-active-project={active || undefined} className="flex min-h-10 w-full items-center">
         <button
@@ -152,7 +155,10 @@ export const MobileProjectHeader: React.FC<{
           style={{ touchAction: 'manipulation' }}
         >
           <MobileProjectIcon project={project} size="xs" />
-          <span className="block min-w-0 flex-1 truncate ps-1 typography-ui-label font-medium text-foreground">{label}</span>
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 ps-1">
+            <span className="min-w-0 truncate typography-ui-label font-medium text-foreground">{label}</span>
+            <ProjectMachineMark directory={project.normalizedPath} />
+          </span>
           {row.collapsed && row.collapsedNodes && row.collapsedNodes.length > 0 ? (
             <CollapsedSessionActivityIndicator nodes={row.collapsedNodes} />
           ) : null}
@@ -238,19 +244,24 @@ export const MobileStatusRow: React.FC<{
   onGrantAccess: () => void;
 }> = ({ row, indent, onRetry, onGrantAccess }) => {
   const { t } = useI18n();
-  const label = row.status.state === 'permission-denied'
+  const resumeFolder = useResumeOpenCodeFolder();
+  const pausedDirectory = row.status.state === 'trust-paused' ? row.status.directory : null;
+  const label = row.status.state === 'trust-paused'
+    ? t('sessions.sidebar.group.empty.trustPaused')
+    : row.status.state === 'permission-denied'
     ? t('sessions.sidebar.group.empty.permissionDenied')
     : row.status.state === 'load-failed'
-      ? t('sessions.sidebar.group.empty.loadFailed')
+      ? <FolderFailureText directory={row.status.directory} fallbackKey="sessions.sidebar.group.empty.loadFailed" />
       : row.status.state === 'initialization-failed'
-        ? t('sessions.sidebar.group.empty.initializationFailed')
+        ? <FolderFailureText directory={row.status.directory} fallbackKey="sessions.sidebar.group.empty.initializationFailed" />
         : t('sessions.sidebar.group.empty.loadingSessions');
   return (
     <div className="flex min-h-9 flex-wrap items-center gap-2 py-1 pe-3 typography-micro text-muted-foreground" style={{ paddingInlineStart: indent }}>
       {row.status.state === 'loading' ? <Spinner className="size-3" /> : null}
       <span>{label}</span>
       {row.status.canGrantAccess ? <Button variant="link" size="xs" className="h-auto p-0 typography-micro" onClick={onGrantAccess}>{t('sessions.sidebar.group.empty.grantAccess')}</Button> : null}
-      {row.status.state !== 'loading' ? <Button variant="link" size="xs" className="h-auto p-0 typography-micro" onClick={onRetry}>{t('sessions.sidebar.group.empty.retry')}</Button> : null}
+      {pausedDirectory ? <Button variant="link" size="xs" className="h-auto p-0 typography-micro" onClick={() => void resumeFolder(pausedDirectory)}>{t('sessions.sidebar.group.empty.reviewTrust')}</Button> : null}
+      {row.status.state !== 'loading' && !pausedDirectory ? <Button variant="link" size="xs" className="h-auto p-0 typography-micro" onClick={onRetry}>{t('sessions.sidebar.group.empty.retry')}</Button> : null}
     </div>
   );
 };

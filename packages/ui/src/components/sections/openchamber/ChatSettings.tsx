@@ -40,12 +40,6 @@ import { chatSettingsTabAnchors, useChatSettingsTabStore, type ChatSettingsTab }
 
 type ChipOption<T extends string> = { id: T; labelKey: I18nKey };
 
-const ACTIVITY_RENDER_MODE_OPTIONS: ChipOption<'collapsed' | 'grouped' | 'summary'>[] = [
-  { id: 'collapsed', labelKey: 'settings.openchamber.visual.option.activityRenderMode.collapsed.label' },
-  { id: 'grouped', labelKey: 'settings.openchamber.visual.option.activityRenderMode.grouped.label' },
-  { id: 'summary', labelKey: 'settings.openchamber.visual.option.activityRenderMode.summary.label' },
-];
-
 const USER_MESSAGE_RENDERING_OPTIONS: ChipOption<'markdown' | 'plain'>[] = [
   { id: 'markdown', labelKey: 'settings.openchamber.visual.option.userMessageRendering.markdown.label' },
   { id: 'plain', labelKey: 'settings.openchamber.visual.option.userMessageRendering.plain.label' },
@@ -65,6 +59,7 @@ const DIFF_LAYOUT_OPTIONS: ChipOption<'dynamic' | 'inline' | 'side-by-side'>[] =
 const CHAT_WIDTH_OPTIONS: ChipOption<ChatWidth>[] = [
   { id: 'default', labelKey: 'settings.openchamber.visual.option.chatWidth.default.label' },
   { id: 'wider', labelKey: 'settings.openchamber.visual.option.chatWidth.wider.label' },
+  { id: 'full', labelKey: 'settings.openchamber.visual.option.chatWidth.full.label' },
 ];
 
 const FOLLOW_UP_BEHAVIOR_OPTIONS: ChipOption<FollowUpBehavior>[] = [
@@ -129,24 +124,22 @@ const SelectionApprovalField: React.FC = () => {
 const MessagesTab: React.FC = () => {
   const { t } = useI18n();
   const isVSCode = isVSCodeRuntime();
-  const activityRenderMode = useUIStore((state) => state.activityRenderMode);
-  const setActivityRenderMode = useUIStore((state) => state.setActivityRenderMode);
   const showReasoningTraces = useUIStore((state) => state.showReasoningTraces);
   const setShowReasoningTraces = useUIStore((state) => state.setShowReasoningTraces);
   const collapsibleThinkingBlocks = useUIStore((state) => state.collapsibleThinkingBlocks);
   const setCollapsibleThinkingBlocks = useUIStore((state) => state.setCollapsibleThinkingBlocks);
   const expandReasoningWhileStreaming = useUIStore((state) => state.expandReasoningWhileStreaming);
   const setExpandReasoningWhileStreaming = useUIStore((state) => state.setExpandReasoningWhileStreaming);
-  const showLiveActivityPreview = useUIStore((state) => state.showLiveActivityPreview);
-  const setShowLiveActivityPreview = useUIStore((state) => state.setShowLiveActivityPreview);
   const showToolFileIcons = useUIStore((state) => state.showToolFileIcons);
   const setShowToolFileIcons = useUIStore((state) => state.setShowToolFileIcons);
   const keepEarlierReplies = useUIStore((state) => state.keepEarlierReplies);
   const setKeepEarlierReplies = useUIStore((state) => state.setKeepEarlierReplies);
+  const keepStepNotes = useUIStore((state) => state.keepStepNotes);
+  const setKeepStepNotes = useUIStore((state) => state.setKeepStepNotes);
+  const expandAllSteps = useUIStore((state) => state.expandAllSteps);
+  const setExpandAllSteps = useUIStore((state) => state.setExpandAllSteps);
   const showTurnChangedFiles = useUIStore((state) => state.showTurnChangedFiles);
   const setShowTurnChangedFiles = useUIStore((state) => state.setShowTurnChangedFiles);
-  const streamingAutoFollowEnabled = useUIStore((state) => state.streamingAutoFollowEnabled);
-  const setStreamingAutoFollowEnabled = useUIStore((state) => state.setStreamingAutoFollowEnabled);
   const chatWidth = useUIStore((state) => state.chatWidth);
   const setChatWidth = useUIStore((state) => state.setChatWidth);
   const promptNavigatorEnabled = useUIStore((state) => state.promptNavigatorEnabled);
@@ -169,42 +162,15 @@ const MessagesTab: React.FC = () => {
   const setTableCellWrap = useUIStore((state) => state.setTableCellWrap);
   const copyMessagesAsPlainText = useUIStore((state) => state.copyMessagesAsPlainText);
   const setCopyMessagesAsPlainText = useUIStore((state) => state.setCopyMessagesAsPlainText);
-  const activityOptions = useChipOptions(ACTIVITY_RENDER_MODE_OPTIONS);
   const userMessageOptions = useChipOptions(USER_MESSAGE_RENDERING_OPTIONS);
   const mermaidOptions = useChipOptions(MERMAID_RENDERING_OPTIONS);
   const diffLayoutOptions = useChipOptions(DIFF_LAYOUT_OPTIONS);
   const chatWidthOptions = useChipOptions(CHAT_WIDTH_OPTIONS);
 
-  const handleActivityRenderModeChange = (mode: 'collapsed' | 'grouped' | 'summary') => {
-    setActivityRenderMode(mode);
-    void updateDesktopSettings({ activityRenderMode: mode, chatRenderMode: 'live', keepEarlierReplies });
-  };
-
   return (
     <>
       <SettingsSection title={t('settings.layout.chat.section.activity')} contentClassName="space-y-3">
-        <SettingsFieldRow label={t('settings.openchamber.visual.section.activityDefault')} settingsItem="chat.activity-default">
-          <SettingsChipGroup
-            value={activityRenderMode}
-            options={activityOptions}
-            onChange={handleActivityRenderModeChange}
-            aria-label={t('settings.openchamber.visual.section.activityDefaultAria')}
-          />
-        </SettingsFieldRow>
         <div className={SETTINGS_OPTION_STACK_CLASS} data-settings-item="chat.reasoning">
-          {activityRenderMode === 'collapsed' ? (
-            <SettingsCheckboxRow
-              checked={showLiveActivityPreview}
-              onChange={(enabled) => {
-                setShowLiveActivityPreview(enabled);
-                void updateDesktopSettings({ showLiveActivityPreview: enabled });
-              }}
-              label={t('settings.openchamber.visual.field.showLiveActivityPreview')}
-              ariaLabel={t('settings.openchamber.visual.field.showLiveActivityPreview')}
-              info={t('settings.openchamber.visual.field.showLiveActivityPreviewInfo')}
-              settingsItem="chat.live-activity-preview"
-            />
-          ) : null}
           <SettingsCheckboxRow
             checked={showReasoningTraces}
             onChange={setShowReasoningTraces}
@@ -253,6 +219,28 @@ const MessagesTab: React.FC = () => {
             settingsItem="chat.keep-earlier-replies"
           />
           <SettingsCheckboxRow
+            checked={keepStepNotes}
+            onChange={(enabled) => {
+              setKeepStepNotes(enabled);
+              void updateDesktopSettings({ keepStepNotes: enabled });
+            }}
+            label={t('settings.openchamber.visual.field.keepStepNotes')}
+            ariaLabel={t('settings.openchamber.visual.field.keepStepNotes')}
+            info={t('settings.openchamber.visual.field.keepStepNotesInfo')}
+            settingsItem="chat.keep-step-notes"
+          />
+          <SettingsCheckboxRow
+            checked={expandAllSteps}
+            onChange={(enabled) => {
+              setExpandAllSteps(enabled);
+              void updateDesktopSettings({ expandAllSteps: enabled });
+            }}
+            label={t('settings.openchamber.visual.field.expandAllSteps')}
+            ariaLabel={t('settings.openchamber.visual.field.expandAllSteps')}
+            info={t('settings.openchamber.visual.field.expandAllStepsInfo')}
+            settingsItem="chat.expand-all-steps"
+          />
+          <SettingsCheckboxRow
             checked={showTurnChangedFiles}
             onChange={(enabled) => {
               setShowTurnChangedFiles(enabled);
@@ -283,14 +271,6 @@ const MessagesTab: React.FC = () => {
           />
         </SettingsFieldRow>
         <div className={SETTINGS_OPTION_STACK_CLASS}>
-          <SettingsCheckboxRow
-            checked={streamingAutoFollowEnabled}
-            onChange={setStreamingAutoFollowEnabled}
-            label={t('settings.openchamber.visual.field.streamingAutoFollow')}
-            ariaLabel={t('settings.openchamber.visual.field.streamingAutoFollowAria')}
-            info={t('settings.openchamber.visual.field.streamingAutoFollowInfo')}
-            settingsItem="chat.streaming-auto-follow"
-          />
           <SettingsCheckboxRow
             checked={collapsibleUserMessages}
             onChange={(enabled) => {
@@ -422,6 +402,8 @@ const ComposerTab: React.FC = () => {
   const setAllowPromptingSubagentSessions = useUIStore((state) => state.setAllowPromptingSubagentSessions);
   const savePastedImagesAsFiles = useUIStore((state) => state.savePastedImagesAsFiles);
   const setSavePastedImagesAsFiles = useUIStore((state) => state.setSavePastedImagesAsFiles);
+  const snippetPickerEnabled = useUIStore((state) => state.snippetPickerEnabled);
+  const setSnippetPickerEnabled = useUIStore((state) => state.setSnippetPickerEnabled);
   const keepModelOnAgentSwitch = useUIStore((state) => state.keepModelOnAgentSwitch);
   const setKeepModelOnAgentSwitch = useUIStore((state) => state.setKeepModelOnAgentSwitch);
   const inputSpellcheckEnabled = useUIStore((state) => state.inputSpellcheckEnabled);
@@ -561,6 +543,14 @@ const ComposerTab: React.FC = () => {
             ariaLabel={t('settings.openchamber.visual.field.savePastedImagesAsFiles')}
             info={t('settings.openchamber.visual.field.savePastedImagesAsFilesInfo')}
             settingsItem="chat.save-pasted-images"
+          />
+          <SettingsCheckboxRow
+            checked={snippetPickerEnabled}
+            onChange={setSnippetPickerEnabled}
+            label={t('settings.openchamber.visual.field.snippetPickerEnabled')}
+            ariaLabel={t('settings.openchamber.visual.field.snippetPickerEnabled')}
+            info={t('settings.openchamber.visual.field.snippetPickerEnabledInfo')}
+            settingsItem="chat.snippet-picker"
           />
         </div>
       </SettingsSection>

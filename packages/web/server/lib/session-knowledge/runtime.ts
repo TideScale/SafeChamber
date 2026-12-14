@@ -14,10 +14,16 @@ import type {
   SessionPins,
 } from './contracts.js';
 import { hasMessage, isNonEmptyString, isOpenChamberMetadata, isSessionMetadata, isStoredPins } from './guards.js';
+import { z } from 'zod';
+import type { PinCopy } from './contracts.js';
+
 import { UI_BLOCKS_GUIDANCE } from './ui-blocks-guidance.js';
 import { LEAD_GUIDANCE, leadBriefEntry } from '../session-lead/guidance.js';
 import { readLead } from '../session-lead/metadata.js';
+import { createKeyedSerializer } from '../fs/text-write.js';
+import { isActionDenied } from '../opencode/permission-rules.js';
 
+const pinCopies = z.array(z.object({ kind: z.enum(['note', 'plan']), id: z.string(), body: z.string(), title: z.string() }));
 const PINS_METADATA_KEY = 'project_context_pins';
 
 export const KNOWLEDGE_ENTRY_KEYS = {
@@ -38,6 +44,13 @@ const TOOL_ENTRY_KEYS = [
   KNOWLEDGE_ENTRY_KEYS.lead,
   KNOWLEDGE_ENTRY_KEYS.leadBrief,
 ] as const;
+
+const CONTROL_TOOL = 'openchamber';
+const MEMORY_TOOL = 'openchamber_memory';
+const RENDER_TOOL = 'openchamber_render';
+const SECRET_TOOL = 'openchamber_secret';
+const WORKFLOW_TOOL = 'openchamber_workflow';
+const ACTIONS_TOOL = 'openchamber_actions';
 
 const KNOWLEDGE_MAX_LENGTH = 8000;
 
@@ -96,7 +109,9 @@ export const DISPATCH_GUIDANCE = "To hand work to another session, call tools.op
   + " session.create starts a new session, session.send gives a task to an existing one (session.list finds it by title)."
   + " A session the user wants for themselves, to follow and talk to, is theirs: create it without ownWork. A session you start"
   + " to get part of the work done and collect its answer, also when the user told you to hand that work off, takes"
-  + " ownWork: true: it nests under you, the user does not talk to it, and its answer comes back to you. Smaller pieces"
+  + " ownWork: true: it nests under you, the user does not talk to it, and its answer comes back to you."
+  + " Nesting and ownership come only from session.create with ownWork: true. To get back the answer to a turn you"
+  + " give through session.send or session.fork, pass returnResult: true with the prompt. Smaller pieces"
   + " of your own task go to your subagent tool.";
 
 export const WAKE_REPLY_GUIDANCE = "When a background result or another session wakes you, the chat folds your earlier replies to the same user message into one line each."
@@ -169,7 +184,7 @@ export const measureMemoryIndex = ({ global, project }: Pick<MemoryIndex, 'globa
   return { budget: KNOWLEDGE_MAX_LENGTH, used: block.length, omitted };
 };
 
-const buildPinnedBlock = ({ notes, plans }: Pick<KnowledgeInput, 'notes' | 'plans'>) => {
+const buildPinnedBlock = ({ notes, plans }: { notes: KnowledgeNote[]; plans: KnowledgePlan[] }) => {
   const sections = [];
   if (notes.length > 0) {
     const rendered = notes
@@ -214,13 +229,21 @@ export const PROJECT_ACTIONS_GUIDANCE = "This project has actions, the commands 
   + " When you need the app running, list them with actions.list and start one with actions.run (tools.openchamber_actions inside execute; if execute is unavailable, call openchamber_actions directly)"
   + " instead of starting it yourself in a shell: the user sees your run in the actions menu and does not start a second copy.";
 
+export const MACHINES_GUIDANCE = 'Other machines can take work from you; machines.list names them, with their free slots and this project\'s folders there.'
+  + ' session.create, models.search and the actions that take target accept { kind: "node", node: "<id or name from machines.list>" };'
+  + ' session.create also takes { kind: "auto" }, the machine with the most free slots, this computer included, and answers with the machine and its workDirectory there.'
+  + ' Name files relative to the project in the prompt. A machine without the project gets it from the project menu → Use on a machine….';
+
+export const WORKFLOW_MACHINES_GUIDANCE = "In a workflow, agent() takes target: { kind: 'node', node: '<name from machines.list>' } or { kind: 'auto' }, which can also pick this computer."
+  + " An agent on another machine uses that machine's default model and needs the project there; use project-relative paths in its prompt and omit target with forkFrom.";
+
 const directToolNames = ({ rendering, secrets, workflows }: Pick<GuidanceOptions, 'rendering' | 'secrets' | 'workflows'>) => [
-  rendering ? 'openchamber_render' : '',
-  secrets ? 'openchamber_secret' : '',
-  workflows ? 'openchamber_workflow' : '',
+  rendering ? RENDER_TOOL : '',
+  secrets ? SECRET_TOOL : '',
+  workflows ? WORKFLOW_TOOL : '',
 ].filter(Boolean);
 
-const buildGuidance = ({ linking, naming, rendering, secrets, workflows, projectActions, lead = false }: GuidanceOptions) => {
+const buildGuidance = ({ linking, naming, rendering, secrets, workflows, projectActions, machines = false, lead = false }: GuidanceOptions) => {
   const directTools = directToolNames({ rendering, secrets, workflows });
   return [
     linking ? SESSION_LINK_GUIDANCE : '',
@@ -232,17 +255,19 @@ const buildGuidance = ({ linking, naming, rendering, secrets, workflows, project
     rendering ? REPLY_COMMAND_GUIDANCE : '',
     secrets ? SECRET_REQUEST_GUIDANCE : '',
     workflows && !lead ? WORKFLOW_GUIDANCE : '',
+    machines && linking ? MACHINES_GUIDANCE : '',
+    machines && workflows ? WORKFLOW_MACHINES_GUIDANCE : '',
     projectActions ? PROJECT_ACTIONS_GUIDANCE : '',
     directTools.length > 0 ? directToolsGuidance(directTools) : '',
   ].filter(Boolean).join('\n\n');
 };
 
-export const buildKnowledgeEntries = ({ notes, plans, memory, linking = false, naming = false, rendering = false, secrets = false, workflows = false, projectActions = false, checkout = null, responseStyleInstruction, extensions, lead }: KnowledgeInput) => {
+export const buildKnowledgeEntries = ({ notes, plans, memory, linking = false, naming = false, rendering = false, secrets = false, workflows = false, projectActions = false, machines = false, checkout = null, responseStyleInstruction, extensions, lead }: KnowledgeInput) => {
   const entries: KnowledgeEntries = {
-    [KNOWLEDGE_ENTRY_KEYS.pinned]: truncate(buildPinnedBlock({ notes, plans })),
     [KNOWLEDGE_ENTRY_KEYS.memory]: truncate(buildMemoryBlock(memory)),
-    [KNOWLEDGE_ENTRY_KEYS.guidance]: buildGuidance({ linking, naming, rendering, secrets, workflows, projectActions, lead: linking && Boolean(lead) }),
+    [KNOWLEDGE_ENTRY_KEYS.guidance]: buildGuidance({ linking, naming, rendering, secrets, workflows, projectActions, machines, lead: linking && Boolean(lead) }),
   };
+  if (notes && plans) entries[KNOWLEDGE_ENTRY_KEYS.pinned] = truncate(buildPinnedBlock({ notes, plans }));
   if (responseStyleInstruction !== undefined) {
     entries[KNOWLEDGE_ENTRY_KEYS.responseStyle] = (responseStyleInstruction ?? '').trim();
   }
@@ -266,6 +291,7 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
     resolveProjectId,
     isAgentMemoryEnabled,
     isToolHost = async () => true,
+    readAgentRules = async () => [],
     isMemoryToolAvailable,
     isSessionLinkingAvailable = null,
     isWorkNamingAvailable = async () => false,
@@ -275,6 +301,7 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
     isSecretRequestAvailable = async () => false,
     isWorkflowAvailable = async () => false,
     hasProjectActions = async () => false,
+    isMachineWorkAvailable = async () => false,
     readExtensionInstructions = async () => '',
     readLeadBrief = null,
     readSessionMetadata = null,
@@ -298,7 +325,8 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
     const metadata = isSessionMetadata(session?.metadata) ? session.metadata : {};
     const openchamber = isOpenChamberMetadata(metadata.openchamber) ? metadata.openchamber : {};
     const pins = isStoredPins(openchamber[PINS_METADATA_KEY]) ? openchamber[PINS_METADATA_KEY] : {};
-    return {
+    const copies = pinCopies.safeParse(pins.copies);
+    const result: SessionPins = {
       notes: Array.isArray(pins.notes)
         ? [...new Set(pins.notes.filter(isNonEmptyString).map((entry) => entry.trim()))]
         : [],
@@ -306,14 +334,19 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
         ? [...new Set(pins.plans.filter(isNonEmptyString).map((entry) => entry.trim()))]
         : [],
     };
+    if (copies.success) result.copies = copies.data;
+    return result;
   };
 
-  const collect = async (directory: string, pins: SessionPins = { notes: [], plans: [] }) => {
+  const collect = async (directory: string, pins: SessionPins | null = { notes: [], plans: [] }, send?: { sessionId: string; nextAgent?: string | undefined }) => {
     const projectId = directory ? await resolveProjectId(directory) : '';
 
-    let notes: KnowledgeNote[] = [];
-    let plans: KnowledgePlan[] = [];
-    if (projectId) {
+    let notes: KnowledgeNote[] | undefined = [];
+    let plans: KnowledgePlan[] | undefined = [];
+    if (!pins) {
+      notes = undefined;
+      plans = undefined;
+    } else if (projectId && (pins.notes.length > 0 || pins.plans.length > 0)) {
       try {
         const context = await projectContextRuntime.readContext(projectId);
         const noteIds = new Set(pins.notes);
@@ -329,16 +362,24 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
           }
         }));
       } catch {
-        notes = [];
-        plans = [];
+        notes = undefined;
+        plans = undefined;
       }
     }
 
-    const toolHost = await Promise.resolve(isToolHost(directory)).catch(() => null);
-    const hasTools = toolHost === true;
+    for (const copy of pins?.copies ?? []) {
+      if (copy.kind === 'note') notes?.push({ ...copy, createdAt: 0 });
+      else plans?.push(copy);
+    }
+    const hostHasTools = await Promise.resolve(isToolHost(directory)).catch(() => null);
+    const agentRules = hostHasTools === true && send
+      ? await readAgentRules(send.sessionId, directory, send.nextAgent).catch(() => null)
+      : [];
+    const toolHost = agentRules ? hostHasTools : null;
+    const has = (tool: string) => toolHost === true && agentRules !== null && !isActionDenied(agentRules, tool);
 
     let memory: MemoryIndex = { global: [], project: [], enabled: false, complete: false };
-    const memoryEnabled = hasTools && (isMemoryToolAvailable
+    const memoryEnabled = has(MEMORY_TOOL) && (isMemoryToolAvailable
       ? await isMemoryToolAvailable().catch(() => false)
       : true);
     if (memoryEnabled) {
@@ -356,7 +397,7 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
       }
     }
 
-    const linking = hasTools && isSessionLinkingAvailable
+    const linking = has(CONTROL_TOOL) && isSessionLinkingAvailable
       ? await Promise.resolve(isSessionLinkingAvailable()).catch(() => false)
       : false;
     const naming = linking && Boolean(directory)
@@ -369,12 +410,13 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
       : false;
     const checkout = branch !== null ? { directory, branch, placeholder } : null;
 
-    const rendering = hasTools && await Promise.resolve(isPageRenderingAvailable()).catch(() => false);
-    const secrets = hasTools && await Promise.resolve(isSecretRequestAvailable()).catch(() => false);
-    const workflows = hasTools && await Promise.resolve(isWorkflowAvailable()).catch(() => false);
-    const projectActions = hasTools && Boolean(directory) && await Promise.resolve(hasProjectActions(directory)).catch(() => false);
+    const rendering = has(RENDER_TOOL) && await Promise.resolve(isPageRenderingAvailable()).catch(() => false);
+    const secrets = has(SECRET_TOOL) && await Promise.resolve(isSecretRequestAvailable()).catch(() => false);
+    const workflows = has(WORKFLOW_TOOL) && await Promise.resolve(isWorkflowAvailable()).catch(() => false);
+    const projectActions = has(ACTIONS_TOOL) && Boolean(directory) && await Promise.resolve(hasProjectActions(directory)).catch(() => false);
+    const machines = (linking || workflows) && await Promise.resolve(isMachineWorkAvailable()).catch(() => false);
 
-    return { notes, plans, memory, linking, naming, rendering, secrets, workflows, projectActions, checkout, toolHost };
+    return { notes, plans, memory, linking, naming, rendering, secrets, workflows, projectActions, machines, checkout, toolHost };
   };
 
   const collectSummary = async (directory: string, pins: SessionPins = { notes: [], plans: [] }): Promise<KnowledgeSummary> => {
@@ -418,14 +460,20 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
 
   const collectSummaryForSession = async (sessionId: string, directory: string) => {
     const session = await readStoredSession(sessionId).catch(() => null);
-    return collectSummary(directory, readPins(session));
+    const pins = readPins(session);
+    const summary = await collectSummary(directory, pins);
+    for (const copy of pins.copies ?? []) {
+      if (copy.kind === 'note') summary.notes.push({ id: copy.id, body: copy.body });
+      else summary.plans.push({ id: copy.id, title: copy.title });
+    }
+    return summary;
   };
 
-  const syncOnce = async (sessionId: string, directory: string, responseStyleInstruction?: string | null) => {
+  const syncOnce = async (sessionId: string, directory: string, responseStyleInstruction?: string | null, nextAgent?: string) => {
     if (!instructionEntries || !sessionId) return false;
     try {
       const session = await readStoredSession(sessionId).catch(() => null);
-      const { toolHost, ...collected } = await collect(directory, readPins(session));
+      const { toolHost, ...collected } = await collect(directory, session ? readPins(session) : null, { sessionId, nextAgent });
       const entries: Partial<KnowledgeEntries> = buildKnowledgeEntries({
         ...collected,
         responseStyleInstruction,
@@ -461,30 +509,38 @@ export const createSessionKnowledgeRuntime = (dependencies: SessionKnowledgeDepe
   };
 
   const syncTails = new Map<string, Promise<boolean>>();
-  const sync = (sessionId: string, directory: string, responseStyleInstruction?: string | null) => {
+  const sync = (sessionId: string, directory: string, responseStyleInstruction?: string | null, nextAgent?: string) => {
     if (!sessionId) return Promise.resolve(false);
     const previous = syncTails.get(sessionId) ?? Promise.resolve(false);
     const current = previous
       .catch(() => false)
-      .then(() => syncOnce(sessionId, directory, responseStyleInstruction));
+      .then(() => syncOnce(sessionId, directory, responseStyleInstruction, nextAgent));
     syncTails.set(sessionId, current);
     return current.finally(() => {
       if (syncTails.get(sessionId) === current) syncTails.delete(sessionId);
     });
   };
 
-  const setPin = async (sessionId: string, directory: string, kind: 'note' | 'plan', id: string, pinned: boolean): Promise<SessionPins> => {
+  const serializePin = createKeyedSerializer();
+  const setPin = (sessionId: string, directory: string, kind: 'note' | 'plan', id: string, pinned: boolean, copy?: Pick<PinCopy, 'body' | 'title'>): Promise<SessionPins> => serializePin(sessionId, async () => {
     const { persistSessionMetadata } = requireMetadataStore();
     const pins = readPins(await readStoredSession(sessionId));
     const key = kind === 'note' ? 'notes' : 'plans';
     const next = new Set(pins[key]);
-    if (pinned) next.add(id);
+    if (pinned && !copy) next.add(id);
     else next.delete(id);
+    const copies = pins.copies?.filter((item) => item.id !== id || item.kind !== kind) ?? [];
+    if (pinned && copy) copies.push({ ...copy, id, kind });
+    const stored = { ...pins, [key]: [...next] };
+    if (copies.length || pins.copies) stored.copies = copies;
     await persistSessionMetadata(sessionId, directory, {
-      openchamber: { [PINS_METADATA_KEY]: { ...pins, [key]: [...next] } },
+      openchamber: { [PINS_METADATA_KEY]: stored },
     });
-    return { ...pins, [key]: [...next] };
-  };
+    return {
+      notes: [...stored.notes, ...copies.filter((item) => item.kind === 'note').map((item) => item.id)],
+      plans: [...stored.plans, ...copies.filter((item) => item.kind === 'plan').map((item) => item.id)],
+    };
+  });
 
   return {
     collect,

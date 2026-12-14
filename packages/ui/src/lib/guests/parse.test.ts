@@ -13,6 +13,26 @@ const readGuests = (json: string) => {
 };
 
 describe('parseGuestCatalogJson', () => {
+  test('preserves tool input declarations and drops invalid input options without losing the result card', () => {
+    const guest = { id: 'recipe', name: 'Recipes', icon: 'code-box', capabilities: { requested: [], granted: [] } };
+    const card = { match: 'recipe_run', output: 'card', card: { title: '{output.title}' } };
+    const input = { inputCode: { field: ' script ', language: 'javascript' }, hideInputPreview: true };
+    const [valid, invalid] = readGuests(JSON.stringify({ guests: [
+      { ...guest, tools: [{ ...card, ...input }] },
+      { ...guest, id: 'recipe-older-client', tools: [
+        { ...card, inputCode: { fields: ['script'], language: 'javascript' }, hideInputPreview: 'yes' },
+        { ...card, match: 'recipe_legacy', inputCode: { field: '__proto__', language: 'javascript' }, hideInputPreview: true },
+      ] },
+    ] })) ?? [];
+    expect(valid?.tools).toEqual([{ ...card, ...input }]);
+    expect(invalid?.tools?.[0]?.inputCode).toBeUndefined();
+    expect(invalid?.tools?.[0]?.hideInputPreview).toBeUndefined();
+    expect(invalid?.tools?.[0]?.card).toEqual(card.card);
+    expect(invalid?.tools?.[1]?.inputCode).toBeUndefined();
+    expect(invalid?.tools?.[1]?.hideInputPreview).toBe(true);
+    expect(invalid?.tools?.[1]?.card).toEqual(card.card);
+  });
+
   test('a block keeps whether its frame answers', () => {
     const block = { name: 'Card', description: 'Asks', args: ['title'], entry: 'card.html', answers: true };
     const guest = { id: 'hello', name: 'Hello', icon: 'window', capabilities: { requested: [], granted: [] }, source: 'path', blocks: [block] };
@@ -41,6 +61,15 @@ describe('parseGuestCatalogJson', () => {
     const unreadable = readGuests(JSON.stringify({ guests: [{ ...guest, providerLogos: { acme: '../acme.svg' } }] }))?.[0];
     expect(unreadable?.id).toBe('hello');
     expect(unreadable?.providerLogos).toBeUndefined();
+  });
+
+  test('a row keeps its URL schemes, and a reserved scheme costs only the list', () => {
+    const guest = { id: 'hello', name: 'Hello', icon: 'window', capabilities: { requested: ['urlSchemes'], granted: ['urlSchemes'] }, source: 'path' };
+    expect(readGuests(JSON.stringify({ guests: [{ ...guest, urlSchemes: ['slack', 'zoommtg'] }] }))?.[0]?.urlSchemes).toEqual(['slack', 'zoommtg']);
+
+    const reserved = readGuests(JSON.stringify({ guests: [{ ...guest, urlSchemes: ['slack', 'javascript'] }] }))?.[0];
+    expect(reserved?.id).toBe('hello');
+    expect(reserved?.urlSchemes).toBeUndefined();
   });
 
   test('one row it cannot read keeps the others and is listed by name', () => {

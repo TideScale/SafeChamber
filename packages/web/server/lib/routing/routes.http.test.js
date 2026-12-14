@@ -24,7 +24,6 @@ const createApp = ({ routeSend, autoSessions = new Set() } = {}) => {
       return {};
     }),
     describe: async () => ({ available: true, autoReady: true, tokenPresent: true, jevSource: 'typesafe', config: null, builtins: [] }),
-    heldPermissions: () => [],
     updateConfig: vi.fn(async () => ({ available: true })),
     setToken: vi.fn(async () => ({ available: true, tokenPresent: true })),
     clearToken: vi.fn(async () => ({ available: true, tokenPresent: false })),
@@ -234,17 +233,17 @@ describe('routing routes', () => {
     await request(app).put('/api/routing/classifier').send({ source: [] }).expect(200);
     expect(runtime.setClassifierSource).toHaveBeenCalledWith([]);
     await request(app).put('/api/routing/classifier/custom').send({ url: 42, model: false }).expect(200);
-    expect(runtime.setCustomEndpoint).toHaveBeenCalledWith({ url: 42, model: false, key: undefined });
+    expect(runtime.setCustomEndpoint).toHaveBeenCalledWith({ url: 42, model: false, key: undefined, format: undefined });
     await request(app).post('/api/routing/classifier/test').send({ custom: 'invalid' }).expect(200);
-    expect(runtime.testClassifier).toHaveBeenCalledWith({ url: undefined, model: undefined, key: undefined });
+    expect(runtime.testClassifier).toHaveBeenCalledWith({ url: undefined, model: undefined, key: undefined, format: undefined }, false);
     await request(app).post('/api/routing/classifier/test').send({ custom: null }).expect(200);
-    expect(runtime.testClassifier).toHaveBeenLastCalledWith(undefined);
+    expect(runtime.testClassifier).toHaveBeenLastCalledWith(undefined, false);
   });
 
   it('serves state, saves config and manages the token', async () => {
     const { app, runtime } = createApp();
     const state = await request(app).get('/api/routing').expect(200);
-    expect(state.body).toMatchObject({ available: true, autoReady: true, heldPermissions: [] });
+    expect(state.body).toMatchObject({ available: true, autoReady: true });
     await request(app).put('/api/routing').send({ config: { enabled: true } }).expect(200);
     expect(runtime.updateConfig).toHaveBeenCalledWith({ enabled: true });
     await request(app).put('/api/routing/token').send({ token: 'ts-key' }).expect(200);
@@ -253,8 +252,8 @@ describe('routing routes', () => {
     expect(runtime.clearToken).toHaveBeenCalled();
     await request(app).put('/api/routing/classifier').send({ source: 'zen-key' }).expect(200);
     expect(runtime.setClassifierSource).toHaveBeenCalledWith('zen-key');
-    await request(app).put('/api/routing/classifier/custom').send({ url: 'https://jev.example.com/v1', model: 'jev-latest', key: 'k', extra: true }).expect(200);
-    expect(runtime.setCustomEndpoint).toHaveBeenCalledWith({ url: 'https://jev.example.com/v1', model: 'jev-latest', key: 'k' });
+    await request(app).put('/api/routing/classifier/custom').send({ url: 'https://jev.example.com/v1', model: 'jev-latest', key: 'k', format: 'decisions', extra: true }).expect(200);
+    expect(runtime.setCustomEndpoint).toHaveBeenCalledWith({ url: 'https://jev.example.com/v1', model: 'jev-latest', key: 'k', format: 'decisions' });
     await request(app).delete('/api/routing/classifier/custom').expect(200);
     expect(runtime.clearCustomEndpoint).toHaveBeenCalled();
     await request(app).put('/api/routing/classifier/gemini').send({ key: 'g-key', extra: true }).expect(200);

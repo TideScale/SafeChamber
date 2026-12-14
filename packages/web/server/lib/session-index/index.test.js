@@ -58,9 +58,9 @@ describe('session index', () => {
     });
     await index.rebuild();
     expect(Object.fromEntries(childLinksOf(index, (id) => id === 'hiddenLater'))).toEqual({
-      sub: { parentID: 'root', kind: null, archived: false },
-      worker: { parentID: 'root', kind: 'operator-child', archived: false },
-      gone: { parentID: 'root', kind: null, archived: true },
+      sub: { parentID: 'root', directory: '/repo', kind: null, archived: false },
+      worker: { parentID: 'root', directory: '/repo', kind: 'operator-child', archived: false },
+      gone: { parentID: 'root', directory: '/repo', kind: null, archived: true },
     });
   });
 
@@ -192,5 +192,21 @@ describe('session index', () => {
     }));
     expect(await index.rebuild()).toBe(false);
     expect(index.state()).toBe('stale');
+  });
+
+  it('notifies onStale when a by-id refresh fails on a ready index', async () => {
+    let staleCount = 0;
+    const index = createSessionIndex({
+      listPage: async () => ({ data: [record('a')], next: null }),
+      getSession: async () => { throw new Error('temporary failure'); },
+      readArchiveOverlay: async () => null,
+      onStale: () => { staleCount += 1; },
+      refreshDelayMs: 60_000,
+    });
+    expect(await index.rebuild()).toBe(true);
+    index.observe({ type: 'session.renamed', data: { sessionID: 'a' } });
+    await index.settle();
+    expect(index.state()).toBe('stale');
+    expect(staleCount).toBe(1);
   });
 });

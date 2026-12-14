@@ -68,6 +68,7 @@ export interface StoredPlan {
   file: string;
   title: string;
   createdAt: number;
+  updatedAt?: number;
   pinned: boolean;
   shared?: boolean;
 }
@@ -101,7 +102,12 @@ export interface ProjectContext extends NotesTodos {
   plans: PublicPlan[];
   notesTodosStore: string;
   sharedPlansDir: string | null;
+  sharedPlansError?: string | undefined;
 }
+
+export type SharedPlansListing = { dir: string | null; plans: PublicPlan[]; error?: string | undefined };
+
+export const sharedPlansUnavailable = (error: Error): SharedPlansListing => ({ dir: null, plans: [], error: error.message });
 
 export interface ReadPlan {
   id: string;
@@ -149,6 +155,7 @@ export interface StoredPlanInput {
   path?: unknown;
   title?: unknown;
   createdAt?: unknown;
+  updatedAt?: unknown;
   pinned?: unknown;
   shared?: unknown;
 }
@@ -181,11 +188,13 @@ export interface StorageSwitch {
 }
 
 export interface ProjectContextDependencies {
-  fsPromises: Pick<typeof fs, 'readFile' | 'writeFile' | 'mkdir' | 'rename' | 'rm' | 'readdir' | 'stat' | 'access' | 'copyFile'>;
+  fsPromises: Pick<typeof fs, 'readFile' | 'writeFile' | 'mkdir' | 'rename' | 'rm' | 'readdir' | 'stat' | 'access' | 'copyFile' | 'open' | 'lstat'>;
   path: Pick<typeof path, 'join' | 'dirname' | 'basename'>;
   projectsDirPath: string;
   createId?: () => string;
   resolveSharedPlansDir?: (projectId: string) => Promise<string | null>;
   resolveNotesTodosFile?: (projectId: string) => Promise<string | null>;
   onChanged?: ((projectId: string) => void) | undefined;
+  storageIdOf?: (projectId: string) => string;
+  isStorageShared?: (projectId: string) => boolean;
 }

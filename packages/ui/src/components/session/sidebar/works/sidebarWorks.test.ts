@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import type { Session } from '@/lib/opencode/model';
 import type { SessionGroup, SessionNode } from '../types';
 import type { ProjectSection } from '../projects/sessionProjectRender';
-import { buildSessionRootIndex, buildSidebarWorkIndex, buildWorktreeArchiveAnchors, isGroupWork, orderInWorkWorks, orderSidebarWorks, resolveWorkActivity } from './sidebarWorks';
-import { pickWorkSessionToOpen } from './workActions';
+import { buildFolderMembershipIndex, buildSessionRootIndex, buildSidebarWorkIndex, buildWorktreeArchiveAnchors, isFiledInFolder, isGroupWork, orderInWorkWorks, orderSidebarWorks, resolveWorkActivity } from './sidebarWorks';
+import { findWorkLead, pickLatestWorkSession } from './workActions';
 
 // SAFETY: works read only ids, forks and metadata.
 const session = (id: string, extra: Partial<Session> = {}): Session => ({ id, title: id, directory: '/repo', time: { created: 1, updated: 1 }, ...extra } as Session);
@@ -46,6 +46,31 @@ describe('sidebar works', () => {
     expect(index.groupWorks.map((ref) => ref.key)).toEqual(['p:wt', 'p:empty-wt', 'p:space:abc']);
   });
 
+  test("each session in a machine's own checkout is a work of its own in the root group, while a machine worktree is one work", () => {
+    const checkoutDirectory = '/nodes/f0f00f5875a1/home/me/app';
+    const root = group('main', [node('root', [node('review')]), node('m1', [node('m1-review')], { directory: checkoutDirectory }), node('m2', [], { directory: checkoutDirectory })], false);
+    const machineWorktree: SessionGroup = {
+      id: 'node:/nodes/f0f00f5875a1/home/me/app-fix', label: 'app-fix', branch: null, description: null, isMain: false, directory: '/nodes/f0f00f5875a1/home/me/app-fix', worktree: null,
+      machine: { nodeId: 'f0f00f5875a1', name: 'island', directory: '/nodes/f0f00f5875a1/home/me/app-fix' },
+      sessions: [node('t1'), node('t2')],
+    };
+    const index = buildSidebarWorkIndex([{ ...section, groups: [root, ...section.groups.slice(1), machineWorktree] }]);
+    expect(['m1-review', 'm2', 't2'].map((id) => index.bySessionId.get(id)?.key)).toEqual(['session:m1', 'session:m2', `p:${machineWorktree.id}`]);
+    expect(index.groupWorks.map((ref) => ref.key)).toEqual(['p:wt', 'p:empty-wt', `p:${machineWorktree.id}`]);
+  });
+
+  test("a session filed in a folder of a machine checkout counts as filed in its project, like one in the project's own folder", () => {
+    const checkout = '/nodes/f0f00f5875a1/home/me/app';
+    const index = buildFolderMembershipIndex(
+      [{ id: 'p', normalizedPath: '/repo' }],
+      { '/repo': [{ id: 'local', sessionIds: ['lonely'] }], [checkout]: [{ id: 'remote', sessionIds: ['m1'] }] },
+      new Map([['/repo', [{ directory: checkout }]]]),
+    );
+    expect(index.get('lonely')).toEqual({ folderId: 'local', projectId: 'p' });
+    expect(index.get('m1')).toEqual({ folderId: 'remote', projectId: 'p' });
+    expect(isFiledInFolder({ kind: 'session', key: 'session:m1', projectId: 'p', rootSessionId: 'm1' }, index)).toBe(true);
+  });
+
   test('works come once each, in the order of their first matching session', () => {
     const index = buildSidebarWorkIndex([section]);
     const order = ['w2', 'review', 'w1', 'lonely', 'root'].map((id) => session(id));
@@ -71,6 +96,12 @@ describe('sidebar works', () => {
       });
     });
 
+    test('a parent with more children than one call takes arguments still maps', () => {
+      const child = session('child', { parentID: 'parent' });
+      const many = buildSessionRootIndex([session('parent')], new Map([['parent', Array.from({ length: 1_000_000 }, () => child)]]));
+      expect(Object.fromEntries(many)).toEqual({ parent: 'parent', child: 'parent' });
+    });
+
     test('a root in work without a registered project stays hidden', () => {
       const index = buildSidebarWorkIndex([section]);
       const tracked = session('tracked', { ...outside, ...inWork });
@@ -78,6 +109,14 @@ describe('sidebar works', () => {
       const rootIndex = buildSessionRootIndex([tracked, session('root')], new Map());
       expect(orderInWorkWorks(order, index, rootIndex, notChat).map((ref) => ref.key))
         .toEqual(['p:wt', 'session:root']);
+    });
+
+    test('a session moved to another machine leaves In work here, even if it was in work when it left', () => {
+      const index = buildSidebarWorkIndex([section]);
+      const movedTo = { nodeId: 'f0f00f5875a1', machine: 'island', sessionId: 'copy', directory: '/home/me/repo', key: '/nodes/f0f00f5875a1/home/me/repo', at: 1 };
+      const order = [session('root', { metadata: { openchamber: { work: { state: 'open' }, movedTo } } }), session('lonely', inWork)];
+      const rootIndex = buildSessionRootIndex(order, new Map());
+      expect(orderInWorkWorks(order, index, rootIndex, notChat).map((ref) => ref.key)).toEqual(['session:lonely']);
     });
 
     test('a nested session cannot admit a root without a registered project', () => {
@@ -196,12 +235,19 @@ describe('sidebar works', () => {
       .toEqual(['p:empty-wt', 'session:orphan', 'p:wt', 'session:root']);
   });
 
-  test('a click opens the latest session that is not a review or fork, else the latest, else nothing', () => {
+  test('the latest session is the newest that is not a review or fork, else the newest, else nothing', () => {
     const review = node('review', [], { metadata: { openchamber: { kind: 'review', originalSessionID: 'x' } } });
     // SAFETY: only the fork's source id is read.
     const fork = node('fork', [], { fork: { sessionID: 'x' } as Session['fork'] });
-    expect(pickWorkSessionToOpen([review, fork, node('work')])?.id).toBe('work');
-    expect(pickWorkSessionToOpen([review, fork])?.id).toBe('review');
-    expect(pickWorkSessionToOpen([])).toBeNull();
+    expect(pickLatestWorkSession([review, fork, node('work')])?.id).toBe('work');
+    expect(pickLatestWorkSession([review, fork])?.id).toBe('review');
+    expect(pickLatestWorkSession([])).toBeNull();
+  });
+
+  test('a work lead is found at the top or nested under the session it came from', () => {
+    const lead = (id: string) => node(id, [], { metadata: { openchamber: { lead: { at: 1 } } } });
+    expect(findWorkLead([node('work'), lead('top')])?.id).toBe('top');
+    expect(findWorkLead([node('origin', [lead('btw')])])?.id).toBe('btw');
+    expect(findWorkLead([node('work')])).toBeNull();
   });
 });

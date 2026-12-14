@@ -13,6 +13,7 @@ import { SessionSidebarDateHeading } from '@/components/session/sidebar/sessionS
 import type { SessionSidebarRow } from '@/components/session/sidebar/sessionSidebarRowModel';
 import { isGroupWork } from '@/components/session/sidebar/works/sidebarWorks';
 import { useI18n } from '@/lib/i18n';
+import { traitsOf } from '@/lib/locations/traits';
 import { useUIStore } from '@/stores/useUIStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
 import { useChildStoreManager } from '@/sync/sync-context';
@@ -23,7 +24,9 @@ import { MOBILE_TREE_GEOMETRY } from './mobileSidebarGeometry';
 import { useMobileSidebarActions, useMobileSidebarRowsStore } from './mobileSidebarState';
 import { MobileShowControl } from './mobileRowParts';
 import { findCurrentRowIndex } from './mobileCurrentRow';
+import { MobileSidebarFocusChip } from './MobileSidebarFocusChip';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
+import { RemoteSessionRow } from '@/components/session/sidebar/sessions/RemoteSessionRow';
 import { SidebarConversationRow, SidebarSearchArchivedCaption, SidebarSearchShowMore, SidebarSearchMore } from '@/components/session/sidebar/SidebarConversationRow';
 
 const FLAT_TEXT_INSET_PX = 12;
@@ -87,7 +90,7 @@ export const MobileSessionList: React.FC<SessionProjectListProps> = ({ model, vi
             actions.openNewSessionDraft({ selectedProjectId: project.id, directoryOverride: project.normalizedPath, lead: true });
             phone.close();
           }}
-          onRemove={() => actions.removeProject(project.id)}
+          onRemove={traitsOf(project.normalizedPath).foreignDisk ? undefined : () => actions.removeProject(project.id)}
         />;
       }
       case 'group-header':
@@ -110,6 +113,8 @@ export const MobileSessionList: React.FC<SessionProjectListProps> = ({ model, vi
         return <MobileRunRow row={row} geometry={geometry} toggleParent={model.groupProps.toggleParent} />;
       case 'draft':
         return <MobileDraftRow row={row} geometry={geometry} />;
+      case 'remote-session':
+        return <RemoteSessionRow row={row} renderRow={renderRow} onOpened={phone.close} />;
       case 'show-control':
         return <MobileShowControl
           more={row.more}
@@ -129,22 +134,25 @@ export const MobileSessionList: React.FC<SessionProjectListProps> = ({ model, vi
         if (row.emptyKind === 'sidebar') return model.emptyState;
         if (row.emptyKind === 'search') return model.searchEmptyState;
         return <div className="py-1 typography-micro text-muted-foreground" style={{ paddingInlineStart: geometry.textLeft(row.depth ?? 0) }}>
-          {row.emptyKind === 'section' ? t('sessions.sidebar.sections.empty') : t('sessions.sidebar.group.empty.noArchivedSessions')}
+          {row.emptyKind === 'section' ? t('sessions.sidebar.sections.empty') : row.emptyKind === 'section-loading' ? t('sessions.sidebar.group.empty.loadingSessions') : row.emptyKind === 'section-failed' ? t('sessions.sidebar.group.empty.loadFailed') : t('sessions.sidebar.group.empty.noArchivedSessions')}
         </div>;
     }
   }, [actions, childStores, geometry, model, phone, t, view.homeDirectory]);
 
   return (
-    <ScrollableOverlay ref={setScrollElement} outerClassName="min-h-0 flex-1" className="px-3 pb-4 [overflow-anchor:none]" useScrollShadow disableHorizontal>
-      <SessionSidebarRows
-        model={model.rowModel}
-        scrollElement={scrollElement}
-        pinnedRowIndexes={pinnedRowIndexes}
-        renderRow={renderRow}
-        onFirstVisibleIndexChange={NO_FIRST_VISIBLE}
-        guideSlotStartPx={geometry.base}
-        scrollRequest={scrollRequest}
-      />
-    </ScrollableOverlay>
+    <>
+      <MobileSidebarFocusChip />
+      <ScrollableOverlay ref={setScrollElement} outerClassName="min-h-0 flex-1" className="px-3 pb-4 [overflow-anchor:none]" useScrollShadow disableHorizontal>
+        <SessionSidebarRows
+          model={model.rowModel}
+          scrollElement={scrollElement}
+          pinnedRowIndexes={pinnedRowIndexes}
+          renderRow={renderRow}
+          onFirstVisibleIndexChange={NO_FIRST_VISIBLE}
+          guideSlotStartPx={geometry.base}
+          scrollRequest={scrollRequest}
+        />
+      </ScrollableOverlay>
+    </>
   );
 };

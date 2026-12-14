@@ -11,10 +11,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { Icon } from "@/components/icon/Icon";
 import type { IconName } from "@/components/icon/icons";
 import { BranchSelector } from './BranchSelector';
+import { NestedRepoPicker } from './NestedRepoPicker';
 import { WorktreeBranchDisplay } from './WorktreeBranchDisplay';
 import { SyncActions } from './SyncActions';
 import { hasUncommittedTrackedChanges } from './changeStatus';
-import { NestedRepoPicker } from './NestedRepoPicker';
 import type {
   GitStatus,
   GitIdentityProfile,
@@ -45,7 +45,7 @@ import { useToolbarFit } from '@/components/views/useDiffToolbarFit';
 import { useToolbarStep } from '@/hooks/useToolbarStep';
 import { GIT_PANEL_HEADER_FIT, GIT_PANEL_REVIEW_MENU_STEP } from './gitPanelHeaderFit';
 import { SpaceApplyButton } from '@/components/session/spaces/SpaceApplyButton';
-import { isSpaceDirectory } from '@/lib/spaces/space-route';
+import { traitsOf } from '@/lib/locations/traits';
 
 type SyncAction = 'fetch' | 'pull' | 'sync' | 'publish' | null;
 
@@ -90,10 +90,10 @@ interface GitHeaderProps {
   prChecks?: CISummary | null;
   pullRequestStack?: PullRequestStack | null;
   onOpenPullRequest?: () => void;
-  repositoryOptions?: string[];
-  selectedRepository?: string | null;
-  onSelectRepository?: (repository: string) => void;
-  repositoryRoot?: string;
+  repositoryName?: string | null;
+  repositoryOptions?: string[] | null;
+  repositoryRoot?: string | null;
+  onSelectRepository?: (directory: string) => void;
 }
 
 const IDENTITY_ICON_MAP: Record<string, IconName> = {
@@ -358,10 +358,10 @@ const GitHeaderBody: React.FC<GitHeaderProps> = ({
   prChecks,
   pullRequestStack,
   onOpenPullRequest,
+  repositoryName,
   repositoryOptions,
-  selectedRepository,
-  onSelectRepository,
   repositoryRoot,
+  onSelectRepository,
 }) => {
   const inPanelHeader = useInContextPanelHeader();
   const { t } = useI18n();
@@ -378,7 +378,6 @@ const GitHeaderBody: React.FC<GitHeaderProps> = ({
     return null;
   }
 
-  const repositoryOptionsForPicker = (repositoryOptions ?? []).filter(Boolean);
 
   const repositoryLink = repositoryLinkFromRemotes(remotes, [...knownIdentities, ...defaultSourceControlIdentities(providers)], providers);
   const repositoryDescriptor = repositoryLink ? descriptorOf(repositoryLink.provider) : null;
@@ -557,7 +556,7 @@ const GitHeaderBody: React.FC<GitHeaderProps> = ({
     </Tooltip>
   ) : null;
 
-  const syncButtons = isSpaceDirectory(directory) ? null : (
+  const syncButtons = traitsOf(directory).isolated ? null : (
     <SyncActions
       syncAction={syncAction}
       remotes={remotes}
@@ -604,8 +603,17 @@ const GitHeaderBody: React.FC<GitHeaderProps> = ({
     />
   );
 
+  const showRepositoryPicker = Boolean(repositoryOptions && repositoryOptions.length > 1 && onSelectRepository);
   const branchControls = (
     <div data-git-header-pickers="" className="flex min-w-0 flex-1 items-center gap-1">
+      {showRepositoryPicker && repositoryOptions && onSelectRepository ? (
+        <NestedRepoPicker
+          repositories={repositoryOptions}
+          selectedRepository={directory}
+          onSelectRepository={onSelectRepository}
+          repositoryRoot={repositoryRoot ?? undefined}
+        />
+      ) : null}
       {isWorktreeMode && !isMobile ? (
         <WorktreeBranchDisplay
           currentBranch={status.current}
@@ -624,13 +632,8 @@ const GitHeaderBody: React.FC<GitHeaderProps> = ({
           switchBlockedNotice={(status.files?.length ?? 0) > 0 ? t('gitView.branch.switchBlockedNotice') : null}
         />
       )}
-      {repositoryOptionsForPicker.length > 0 && onSelectRepository ? (
-        <NestedRepoPicker
-          repositories={repositoryOptionsForPicker}
-          selectedRepository={selectedRepository ?? null}
-          onSelectRepository={onSelectRepository}
-          repositoryRoot={repositoryRoot}
-        />
+      {!showRepositoryPicker && repositoryName ? (
+        <span dir="ltr" data-git-header-repository="" className="min-w-0 shrink-[100] truncate typography-ui-label text-muted-foreground">{repositoryName}</span>
       ) : null}
     </div>
   );

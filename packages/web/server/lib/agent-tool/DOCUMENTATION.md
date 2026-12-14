@@ -8,14 +8,25 @@ the user can want independently:
 
 - `openchamber` — projects, sessions, worktrees, and showing a file to the
   user (`file.open`). Enabled while the persisted `agentControlToolEnabled`
-  setting is not `false`.
+  setting is not `false`. `machines.list` names the machines available to this
+  agent. Session creation, model and project reads, session listing, usage and
+  schedules accept `target: { kind: 'node', node: '<id or name>' }`. Omitting
+  it uses the caller's machine. `session.list` with `mine: true` lists owned
+  children on all machines unless a target is explicit. Only `session.create`
+  accepts `auto`. Session actions by ID go to the machine holding that session.
+  The tool's descriptions (and the workflow tool's script description) say
+  nothing about other machines: they are static plugin text, and a computer
+  whose machines all have agents off must not advertise them. How to use
+  another machine is session guidance, given only while one allows agents
+  (`../session-knowledge/DOCUMENTATION.md`, *Other machines*).
 - `openchamber_schedule` — the `schedule.*` actions of the same control
   service, for scheduled tasks. Enabled while `agentScheduleToolEnabled` is not
   `false`. It used to be part of `openchamber`; reading settings sets it to
   `false` once for someone who had switched the control tool off
   (`settings-runtime.js`), so the split hands nobody a tool they turned off.
-  Like the control tool, a stale plugin is not refused: the CLI runs the same
-  actions, so the service cannot tell an agent call from a CLI one.
+  The owner machine stores and runs the task. A paired hub must use the
+  authenticated agent route; the destination checks its tool setting and
+  project trust before calling its scheduler.
 - `openchamber_web` — looking at and interacting with the page in OpenChamber's
   browser panel. Enabled while `agentWebToolEnabled` is not `false`.
 - `openchamber_notify` — `notify.send`, a notification to the user through
@@ -200,13 +211,43 @@ the user can want independently:
   so no other session carries its declaration. Direct, never behind Code Mode:
   the agent's prompt names it,
   and the sessions that see it are the ones that need it.
+- `openchamber_report` — `report.send`, how a session another agent runs
+  states where it stands as its turn ends: `state` (`done`, `waiting`,
+  `needs-decision`, `failed`) with `summary`, plus `waitingFor`, `minutes`
+  and `waitingOn` (the ids the wait is bound to) for a wait and `question` for
+  a decision
+  (`../openchamber-control/session-report.ts`). A report that cannot reach
+  the server (no connection at all) is sent again every half second for up
+  to a minute: after a restart OpenCode wakes sessions before the server
+  listens, and a lost report left the parent without the child's status.
+  Only this tool repeats, since a report written twice changes nothing and
+  another action that may have run must not run twice. Registered with the control
+  tool, because `ownWork` exists only there, and gated like the workflow
+  answer tool: the managed config denies it in every session and only a
+  session created with `ownWork` or handed to a lead allows it
+  (`OPERATOR_CHILD_RULES`), so no other session carries its declaration.
+  A subagent of such a session copies that allow rule with its parent's
+  permissions until the lead runtime strips it, so the plugin's `context`
+  hook (`REPORT_SUBAGENT_HOOK`, and the bridge's gate for an external
+  OpenCode) also removes the tool from any session with a `parentID`: a
+  subagent reports to the session that started it.
+  Direct, never behind Code Mode: the session's standing note names it, and
+  one call at the end of every turn should not take a script to write. The
+  callback takes the session OpenCode reported, never a payload field, so one
+  session cannot report for another. Its description and inputs live in
+  `gated-tools.ts`, next to the workflow answer tool's and the deny rules.
 
 Both default to on, are toggled in Settings → General → OpenChamber Tools, and take
-effect in the running OpenCode within a couple of seconds — OpenChamber rewrites
-the managed config file OpenCode watches (see
+effect in the running OpenCode within a couple of seconds: OpenChamber rewrites
+the plugin, whose files OpenCode watches, and the managed config file (see
 `lib/opencode/managed-config-file.js`). Installs where the user's own
-environment sets `OPENCODE_CONFIG` fall back to `OPENCODE_CONFIG_CONTENT` and
-still need a restart for a toggle. Each tool carries only its own actions and
+environment sets `OPENCODE_CONFIG` fall back to `OPENCODE_CONFIG_CONTENT`,
+which is fixed until OpenCode restarts. The plugin is still rewritten there, so
+a toggle applies the same way (checked live on OpenCode 2.3.2). What waits for
+the restart is what only the config lists: whether the plugin folder is loaded
+at all, so the first tool turned on after a start with none and the last one
+turned off, and whether OpenCode's own image and automation tools are off.
+Each tool carries only its own actions and
 only the parameters those actions use, so turning one off removes its inputs
 from the schema rather than leaving them visible. The plugin is injected only
 when OpenChamber launches and owns the OpenCode process, and not at all when
@@ -223,7 +264,7 @@ both settings are `false`.
   `openchamber_workflow_answer` stay direct (`codemode: false`): the chat
   draws a page, a secret card, images or a run card from the tool's own call,
   and inside an `execute` script that call is only an entry in `execute`'s
-  list.
+  list. `openchamber_report` is direct for the reason in its entry above.
 - Behind Code Mode each tool also registers a namespace of its own name with
   a one-line description (`CODE_MODE_CATALOG_LINES`). The catalog always
   lists namespaces with their descriptions but tools only within a small
@@ -241,9 +282,20 @@ both settings are `false`.
   wins on a conflict. Rejecting the flattened shape turned a call that plainly
   carried a `url` into "url is required", which reads as a broken tool rather
   than a malformed call. The schema declares the inputs only inside
-  `parameters`, and `additionalProperties: true` at the root lets flattened
-  inputs and unknown fields (a stale `wait` or `timeout`) through to the
-  adapter.
+  `parameters`. The input schema leaves fields open so OpenCode delivers
+  flattened inputs and unknown names to the adapter. The callback checks
+  names for the resolved action and in nested records before dispatching.
+  An error names the refused field and the expected keys. The action still
+  validates values, requirements, and source-specific objects such as wait
+  arguments. Empty fillers (`null`, `""`, `false`, `[]`, `{}`) for unused
+  fields in a tool's shared parameter list remain compatible: some models
+  fill the whole list. A misspelled name still fails, even with an empty
+  value. `secret.run` checks field names before requesting shell approval too.
+  Stale `wait` or `timeout` on session actions still explain how to get a
+  result without waiting inside the call.
+- A new action input needs both its declaration in the tool's shared schema
+  and its name in the action's allowlist. Cover the new field with a valid
+  call so it cannot be documented yet refused.
 
 ### Why scheduling is its own tool and not part of `openchamber`
 
@@ -384,9 +436,18 @@ default and when to set it. Field names and JSON types carry the rest.
   task (strict models otherwise read the old unconditional "never delegate" as
   a hard ban and refused user-requested sends).
 - Optional behavior switches (`worktree`, `pullRequest`, `goal`, `agent`,
-  `variant`, `returnResult`) state their default and an explicit "only when
+  `variant`, `returnResult`, `lead`) state their default and an explicit "only when
   the user asks" rule so agents do not invent worktrees, goal mode, or result
   deliveries the user never requested.
+- `agent` has one exception to that rule: both descriptions tell the agent to
+  pass `build` for a task that edits files, because the default can be plan
+  and a worker started in plan cannot write anything. `session.create` without
+  an agent takes the project default, then the Chats or global default, then
+  OpenCode `default_agent`, then `build` (`resolveDefaultSelection` in
+  `../openchamber-sessions/routes.ts`). A scheduled task this tool creates in
+  a new session always names its model, so it skips those settings and gets OpenCode
+  `default_agent`, then `build`. The defaults themselves stay: sessions an
+  agent starts follow the same defaults as the user's own new chats.
 - `pullRequest` is a pull or merge request number in the project. The session
   starts in a worktree made from it the way the New worktree dialog makes one
   (`../git/DOCUMENTATION.md`, *Worktree creation from a GitHub pull request*);
@@ -630,8 +691,15 @@ a directory with a package manifest resolving its entrypoint. The plugin imports
 nothing and declares plain JSON Schema. Its generated comments and source text
 remain unchanged by the server's TypeScript conversion.
 
-### Why workflow permission rules are session-overridable
+### Why the answer and report tools are denied in the config and allowed per session
 
 OpenCode applies configuration rules to every agent before reading the session's
-own rules. The managed rule denies the workflow answer tool globally, while a
-workflow agent's session can allow it.
+own rules. The managed rules deny the workflow answer tool and the report tool
+globally, while a workflow agent's session allows the first and a session
+another agent runs allows the second. A tool left visible to every session
+costs its schema on every request and gets called where the server refuses it.
+An external OpenCode has no managed config, so the bridge plugin's `context`
+hook removes both from a request unless the session's rules allow them
+(`external-plugin-fragment.ts`). Both plugins also remove the report tool from
+a session with a `parentID`, because OpenCode copies a parent's rules into a
+subagent and the allow rule would otherwise reach it.

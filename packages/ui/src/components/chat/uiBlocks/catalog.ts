@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createLibrary, createParser, defineComponent, evaluateRoot, tokenize, type ElementNode, type OpenUIError, type ParseResult } from '@openuidev/lang-core';
 import { STRAY_QUOTE_ERROR, escapeStrayQuotes } from './strayQuote';
+import { DANGLING_CALL_ERROR, closeDanglingCalls } from './danglingCall';
 
 
 export const tones = ['neutral', 'info', 'success', 'warning', 'error'] as const;
@@ -49,12 +50,14 @@ export const blockProps = {
     options: z.array(z.union([z.string(), choiceOptionObject])),
     label: z.string().optional(),
     multiple: z.boolean().optional(),
+    value: z.union([z.string(), z.array(z.string())]).optional(),
   }),
   Input: z.object({
     name: z.string(),
     label: z.string().optional(),
     placeholder: z.string().optional(),
     multiline: z.boolean().optional(),
+    value: z.string().optional(),
   }),
   DateInput: z.object({
     name: z.string(),
@@ -116,13 +119,13 @@ const LineChart = defineComponent({
 
 const Choice = defineComponent({
   name: 'Choice',
-  description: 'name keys the answer (the chosen labels); add a description where a label alone leaves its meaning unclear',
+  description: 'name keys the answer (the chosen labels); add a description where a label alone leaves its meaning unclear; value preselects: a label, with multiple a list of labels',
   props: blockProps.Choice,
   component: null,
 });
 const Input = defineComponent({
   name: 'Input',
-  description: 'name keys the answer',
+  description: 'name keys the answer; value prefills it',
   props: blockProps.Input,
   component: null,
 });
@@ -244,19 +247,16 @@ const parserFor = (blocks: ExtensionBlocks): typeof parser => {
 
 export type UiBlockParse =
   | { kind: 'empty' }
-  | { kind: 'ready'; root: BlockValue; dropped: string[] }
+  | { kind: 'ready'; root: BlockValue; dropped: string[]; unused: string[] }
   | { kind: 'invalid'; errors: string[] };
-
-// external: https://github.com/thesysdev/openui/tree/main/packages/lang-core Broken parents lose their children in the parsed tree, so salvage checks the source for fields.
-const asksSomething = /\b(?:Choice|Input|DateInput|Slider|Button)\s*\(/;
-
-const canDropParts = (source: string, kept: BlockValue): boolean => (
-  !asksSomething.test(source) && (childSlots.safeParse(blockNode.safeParse(kept).data?.props).data?.children?.length ?? 0) > 0
-);
 
 export function parseUiBlock(source: string, complete: boolean, salvage = false, extensions: ExtensionBlocks = NO_EXTENSION_BLOCKS): UiBlockParse {
   const parsed = parseProgram(source, complete, salvage, extensions);
   const errors = parseProblems(parsed);
+  const closed = complete && errors.includes(INCOMPLETE_ERROR) ? closeDanglingCalls(source) : null;
+  if (closed !== null && !parseProblems(parseProgram(closed, complete, salvage, extensions)).length) {
+    return { kind: 'invalid', errors: [DANGLING_CALL_ERROR] };
+  }
   const escaped = complete && errors.length ? escapeStrayQuotes(source) : null;
   if (escaped === null) return parsed;
   const remaining = parseProblems(parseProgram(escaped, complete, salvage, extensions));
@@ -285,9 +285,10 @@ function parseProgram(source: string, complete: boolean, salvage: boolean, exten
     .filter((error) => !(error.component === 'Details' && error.path === '/children' && error.code === 'missing-required'))
     .map((error) => [error.component, error.path].filter(Boolean).join(' ') + `: ${error.message}`);
   const namedError = complete ? namedArgumentError(source, result.meta) : null;
+  const unused: string[] = [];
   if (complete) {
     if (result.meta.unresolved.length) errors.push(`Undefined names: ${result.meta.unresolved.join(', ')}`);
-    if (result.meta.orphaned.length) errors.push(`Defined but never used: ${result.meta.orphaned.join(', ')}`);
+    unused.push(...result.meta.orphaned);
     const unusable: string[] = [];
     if (result.meta.incomplete) unusable.push(INCOMPLETE_ERROR);
     if (Object.keys(result.stateDeclarations).length || result.queryStatements.length || result.mutationStatements.length) {
@@ -299,7 +300,7 @@ function parseProgram(source: string, complete: boolean, salvage: boolean, exten
   }
   if (!result.root || result.root.typeName !== 'Stack') return { kind: 'empty' };
   if (!complete) {
-    return result.root.hasDynamicProps ? { kind: 'empty' } : { kind: 'ready', root: toBlockValue(result.root), dropped: [] };
+    return result.root.hasDynamicProps ? { kind: 'empty' } : { kind: 'ready', root: toBlockValue(result.root), dropped: [], unused };
   }
   let root = result.root;
   if (root.hasDynamicProps) {
@@ -317,10 +318,10 @@ function parseProgram(source: string, complete: boolean, salvage: boolean, exten
   const treeErrors: string[] = [];
   const kept = soundNode(tree, treeErrors, extensions);
   const problems = namedError ? errors : [...errors, ...treeErrors];
-  if (!problems.length) return { kind: 'ready', root: tree, dropped: [] };
+  if (!problems.length) return { kind: 'ready', root: tree, dropped: [], unused };
   // external: https://github.com/thesysdev/openui/tree/main/packages/lang-core Expressions over broken names can evaluate to invented values, so expression blocks cannot be salvaged.
   if (!salvage || !kept || result.root.hasDynamicProps || !canDropParts(source, kept)) return { kind: 'invalid', errors: problems };
-  return { kind: 'ready', root: kept, dropped: problems };
+  return { kind: 'ready', root: kept, dropped: problems, unused };
 }
 
 // external: https://github.com/thesysdev/openui/tree/main/packages/lang-core Token kinds are not exported; derive them with the tokenizer.
@@ -334,6 +335,59 @@ const ARRAY_OPEN = tokenKind('[');
 const OBJECT_OPEN = tokenKind('{');
 const OPENERS = new Set([CALL_OPEN, ARRAY_OPEN, OBJECT_OPEN]);
 const OPENER_OF = new Map([[tokenKind(')'), CALL_OPEN], [tokenKind(']'), ARRAY_OPEN], [tokenKind('}'), OBJECT_OPEN]]);
+const TYPE_NAME = tokenKind('Name');
+const ANSWER_COMPONENTS = new Set(['Choice', 'Input', 'DateInput', 'Slider', 'Button']);
+const ANSWER_CALL = /\b(?:Choice|Input|DateInput|Slider|Button)(?:\s|(?:#|\/\/)[^\n]*)*\(/;
+
+const AFTER_STRING = /^\s*(?:$|#|[,)\]}:?+\-*/%=!<>&|.])/;
+
+// external: https://github.com/thesysdev/openui/tree/main/packages/lang-core The parser drops `//` and `#` comments outside strings before it tokenizes (`stripComments`, not exported), with a string carried across lines. Returns null when a string runs into more text or never closes: a stray quote reads like that, and can hide a real call inside a string.
+function withoutComments(source: string): string | null {
+  const lines: string[] = [];
+  let quote: string | null = null;
+  for (const line of source.split('\n')) {
+    let end = line.length;
+    for (let index = 0; index < end; index += 1) {
+      const char = line[index];
+      if (quote) {
+        if (char === '\\') index += 1;
+        else if (char === quote) {
+          if (!AFTER_STRING.test(line.slice(index + 1))) return null;
+          quote = null;
+        }
+      } else if (char === '"' || char === "'") quote = char;
+      else if (char === '#' || line.startsWith('//', index)) end = index;
+    }
+    lines.push(line.slice(0, end));
+  }
+  return quote ? null : lines.join('\n');
+}
+
+// external: https://github.com/thesysdev/openui/tree/main/packages/lang-core The parser keeps only fenced code when the source holds a fence outside double-quoted strings (`stripFences`, not exported); this scans the same way.
+function hasFence(source: string): boolean {
+  let quoted = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    if (quoted) {
+      if (char === '\\') index += 1;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (source.startsWith('```', index)) return true;
+  }
+  return false;
+}
+
+// external: https://github.com/thesysdev/openui/tree/main/packages/lang-core Broken parents lose their children in the parsed tree, so salvage checks the source for fields. It reads the source as the parser does: a string is one token, so text that names a component is not a call. Source with a fence outside strings, and source whose quotes look wrong, fall back to the plain text match, which reads across comments the parser drops between a name and its `(`.
+function asksSomething(source: string): boolean {
+  const code = hasFence(source) ? null : withoutComments(source);
+  if (code === null) return ANSWER_CALL.test(source);
+  const tokens = tokenize(code).filter((token) => token.t !== NEWLINE);
+  return tokens.some((token, index) => token.t === TYPE_NAME && ANSWER_COMPONENTS.has(String(token.v)) && tokens[index + 1]?.t === CALL_OPEN);
+}
+
+const canDropParts = (source: string, kept: BlockValue): boolean => (
+  !asksSomething(source) && (childSlots.safeParse(blockNode.safeParse(kept).data?.props).data?.children?.length ?? 0) > 0
+);
 
 function namedArguments(source: string): string[] {
   const tokens = tokenize(source).filter((token) => token.t !== NEWLINE);
@@ -404,7 +458,7 @@ function soundNode(value: BlockValue, errors: string[], extensions: ExtensionBlo
   return broken ? null : { ...node.data, props };
 }
 
-export type BlockField = { name: string; label: string; initial?: string };
+export type BlockField = { name: string; label: string; initial?: string | string[] };
 
 function eachNode(root: BlockValue, visit: (node: z.infer<typeof blockNode>, cardTitle: string) => void, cardTitle = ''): void {
   const node = blockNode.safeParse(root);
@@ -417,12 +471,12 @@ function eachNode(root: BlockValue, visit: (node: z.infer<typeof blockNode>, car
 }
 
 const fieldOf = (node: z.infer<typeof blockNode>): BlockField | null => {
-  const named = (data: { name: string; label?: string }, initial?: string): BlockField => (
+  const named = (data: { name: string; label?: string }, initial?: string | string[]): BlockField => (
     initial === undefined ? { name: data.name, label: data.label || data.name } : { name: data.name, label: data.label || data.name, initial }
   );
   switch (node.typeName) {
-    case 'Choice': { const field = blockProps.Choice.safeParse(node.props); return field.success ? named(field.data) : null; }
-    case 'Input': { const field = blockProps.Input.safeParse(node.props); return field.success ? named(field.data) : null; }
+    case 'Choice': { const field = blockProps.Choice.safeParse(node.props); return field.success ? named(field.data, choiceStart(field.data)) : null; }
+    case 'Input': { const field = blockProps.Input.safeParse(node.props); return field.success ? named(field.data, field.data.value || undefined) : null; }
     case 'DateInput': { const field = blockProps.DateInput.safeParse(node.props); return field.success ? named(field.data, dateStart(field.data)) : null; }
     case 'Slider': {
       const field = blockProps.Slider.safeParse(node.props);
@@ -433,6 +487,13 @@ const fieldOf = (node: z.infer<typeof blockNode>): BlockField | null => {
 };
 
 export const DEFAULT_TIME = '09:00';
+
+const choiceStart = (field: z.infer<typeof blockProps.Choice>): string | string[] | undefined => {
+  const labels = new Set(field.options.map((option) => (typeof option === 'string' ? option : option.label)));
+  const known = [...new Set([field.value ?? []].flat())].filter((label) => labels.has(label));
+  if (!known.length) return undefined;
+  return field.multiple ? known : known[0];
+};
 
 const dateStart = (field: z.infer<typeof blockProps.DateInput>): string | undefined => {
   if (!field.value) return undefined;
@@ -456,6 +517,10 @@ export function blockFields(root: BlockValue): BlockField[] {
   });
   return fields;
 }
+
+export const startingValues = (fields: readonly BlockField[]): Record<string, string | string[]> => (
+  Object.fromEntries(fields.flatMap((field) => (field.initial === undefined ? [] : [[field.name, field.initial]])))
+);
 
 export function blockQuestions(root: BlockValue): string[] {
   const questions: string[] = [];
@@ -536,3 +601,9 @@ export function cardDecision(card: BlockValue, titles: ReadonlySet<string>): str
 }
 
 export const blockDecisions = (root: BlockValue): string[] => decisionsIn(root, decisionTitles(root)).decisions;
+
+export function blockButtonCount(root: BlockValue): number {
+  let count = 0;
+  eachNode(root, (node) => { if (node.typeName === 'Button') count += 1; });
+  return count;
+}

@@ -28,13 +28,12 @@ import {
   type AutosaveResult,
 } from '@/components/sections/shared/SettingsAutosave';
 import { getRuntimeKey } from '@/lib/runtime-switch';
-import { useProjectsStore } from '@/stores/useProjectsStore';
+import { PluginStoreContext, usePluginPageStore } from '@/hooks/usePluginPageStore';
 import { RegistryBanner } from './RegistryBanner';
 import { PluginStatusBanner } from './PluginStatusBanner';
 import { configEntryRuntimeTarget, pluginFileRuntimeTarget } from './pluginLoadState';
 import {
-  usePluginsStore,
-  getPluginsConfigDirectory,
+  getPluginRegistryKey,
   type PluginDraft,
   type PluginEntry,
   type PluginFile,
@@ -115,10 +114,14 @@ const ScopeBadge: React.FC<{ scope: PluginScope; label: string }> = ({ scope, la
 };
 
 export const PluginsPage: React.FC = () => {
-  const { t } = useI18n();
+  const value = usePluginPageStore();
+  return <PluginStoreContext.Provider value={value}><PluginEditor /></PluginStoreContext.Provider>;
+};
 
-  const projectDirectory = useProjectsStore((state) => state.getActiveProject()?.path);
-  const configDirectory = projectDirectory?.trim() || getPluginsConfigDirectory();
+const PluginEditor: React.FC = () => {
+  const { t } = useI18n();
+  const { store: usePluginsStore, directory: getPluginsConfigDirectory } = React.useContext(PluginStoreContext);
+  const configDirectory = getPluginsConfigDirectory();
   const loadedDirectory = usePluginsStore((state) => state.loadedDirectory);
   const loadedRuntimeKey = usePluginsStore((state) => state.loadedRuntimeKey);
   const catalogIsCurrent = loadedDirectory === configDirectory && loadedRuntimeKey === getRuntimeKey();
@@ -168,6 +171,7 @@ export const PluginsPage: React.FC = () => {
   );
 
   const [isLoadingFile, setIsLoadingFile] = React.useState(false);
+  const [failedFileKey, setFailedFileKey] = React.useState<string | null>(null);
   const originalFileContentById = React.useRef(new Map<string, string>());
   const hydratedDraft = React.useRef<{ id: string; directory: string | null; value: PluginDraft } | null>(null);
   const fileKey = JSON.stringify([configDirectory, selectedId]);
@@ -205,7 +209,15 @@ export const PluginsPage: React.FC = () => {
         const result = await readFile(selectedFile.id);
         if (cancelled || getPluginsConfigDirectory() !== configDirectory) return;
         setIsLoadingFile(false);
-        const content = result?.content ?? '';
+        if (!result) {
+          originalFileContentById.current.delete(fileKey);
+          hydratedDraft.current = null;
+          setFailedFileKey(fileKey);
+          setDraft(null);
+          return;
+        }
+        setFailedFileKey(null);
+        const content = result.content;
         originalFileContentById.current.set(fileKey, content);
         hydrate(selectedFile.id, buildFileDraft(selectedFile, content));
       })();
@@ -245,7 +257,9 @@ export const PluginsPage: React.FC = () => {
     }
 
     if (selectedFile && draft.mode === 'file') {
-      const originalContent = originalFileContentById.current.get(fileKey) ?? '';
+      if (hydratedDraft.current?.id !== selectedFile.id || hydratedDraft.current.directory !== configDirectory) return AUTOSAVE_UNCHANGED;
+      const originalContent = originalFileContentById.current.get(fileKey);
+      if (originalContent === undefined) return AUTOSAVE_UNCHANGED;
       if (draft.content === originalContent) return AUTOSAVE_UNCHANGED;
 
       const result = await updateFile(selectedFile.id, { content: draft.content });
@@ -352,7 +366,7 @@ export const PluginsPage: React.FC = () => {
             {blockedByConfig ? (
               <p className="typography-meta text-muted-foreground">{t('settings.plugins.switch.blockedByConfig')}</p>
             ) : null}
-            <RegistryBanner entryId={selectedEntry.id} spec={selectedEntry.spec} />
+            <RegistryBanner entryId={selectedEntry.id} registryKey={getPluginRegistryKey(selectedEntry)} />
           </div>
         </SettingsSection>
 
@@ -401,7 +415,12 @@ export const PluginsPage: React.FC = () => {
     );
   }
 
-  if (selectedFile && draft && draft.mode === 'file') {
+  if (selectedFile && failedFileKey === fileKey) {
+    return <SettingsPageLayout title={selectedFile.fileName} titleLeading={backButton}>
+      <p role="alert">{t('filesView.error.readFileFailed')}</p>
+    </SettingsPageLayout>;
+  }
+  if (selectedFile && draft && draft.mode === 'file' && hydratedDraft.current?.id === selectedFile.id && hydratedDraft.current.directory === configDirectory) {
     const blockedByConfig = selectedFile.policyResource
       ? policy.status === 'ready' && selectedFile.switchState !== 'off' && policy.isBlockedByRule(selectedFile.policyResource)
       : false;

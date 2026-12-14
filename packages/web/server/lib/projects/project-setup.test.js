@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createHash } from 'crypto';
 import os from 'os';
 import path from 'path';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'fs/promises';
 
 import { createProjectConfigRuntime } from './project-config.js';
 import { createProjectIdFromPath, projectPathFromId } from './project-id.js';
@@ -48,6 +48,7 @@ const createRuntime = async (deps = {}) => {
     runtime,
     tempRoot,
     readRaw: async (projectId) => JSON.parse(await readFile(path.join(tempRoot, 'projects', `${projectId}.json`), 'utf8')),
+    readSetup: async (projectId) => JSON.parse(await readFile(path.join(tempRoot, 'projects', projectId, 'setup.json'), 'utf8')),
     cleanup: () => rm(tempRoot, { recursive: true, force: true }),
   };
 };
@@ -393,8 +394,8 @@ describe('project setup runtime', () => {
     }
   });
 
-  it('round-trips a patch and preserves server-owned and unknown keys', async () => {
-    const { runtime, tempRoot, readRaw, cleanup } = await createRuntime();
+  it('round-trips a patch into the setup file and moves setup out of the tasks file', async () => {
+    const { runtime, tempRoot, readRaw, readSetup, cleanup } = await createRuntime();
     try {
       await mkdir(path.join(tempRoot, 'projects'), { recursive: true });
       await writeFile(path.join(tempRoot, 'projects', 'project-a.json'), JSON.stringify({
@@ -419,9 +420,11 @@ describe('project setup runtime', () => {
       const raw = await readRaw('project-a');
       expect(raw.scheduledTasks).toEqual([{ id: 'task', name: 'Keep me' }]);
       expect(raw.futureKey).toEqual({ from: 'a newer build' });
-      expect(raw['setup-worktree']).toEqual(['bun install']);
-      expect(raw['setup-worktree-wait']).toBe(true);
-      expect(raw.projectPath).toBe('/repo/a');
+      expect(raw).not.toHaveProperty('setup-worktree');
+      const setup = await readSetup('project-a');
+      expect(setup['setup-worktree']).toEqual(['bun install']);
+      expect(setup['setup-worktree-wait']).toBe(true);
+      expect(setup.projectPath).toBe('/repo/a');
       expect(await runtime.readProjectSetup('project-a')).toEqual(view);
     } finally {
       await cleanup();
@@ -429,14 +432,14 @@ describe('project setup runtime', () => {
   });
 
   it('clears the primary action id when the patch sets it to null', async () => {
-    const { runtime, readRaw, cleanup } = await createRuntime();
+    const { runtime, readSetup, cleanup } = await createRuntime();
     try {
       await runtime.updateProjectSetup('project-a', {
         projectActions: [{ id: 'dev', name: 'Dev', command: 'x' }],
         projectActionsPrimaryId: 'dev',
       });
       await runtime.updateProjectSetup('project-a', { projectActionsPrimaryId: null });
-      expect(await readRaw('project-a')).not.toHaveProperty('projectActionsPrimaryId');
+      expect(await readSetup('project-a')).not.toHaveProperty('projectActionsPrimaryId');
       expect((await runtime.readProjectSetup('project-a')).projectActionsPrimaryId).toBeNull();
     } finally {
       await cleanup();
@@ -491,7 +494,7 @@ describe('project setup runtime', () => {
   });
 
   it('does not clobber a scheduled task written between read and write', async () => {
-    const { runtime, readRaw, cleanup } = await createRuntime();
+    const { runtime, readRaw, readSetup, cleanup } = await createRuntime();
     try {
       await runtime.upsertScheduledTask('project-a', {
         name: 'Nightly',
@@ -503,10 +506,10 @@ describe('project setup runtime', () => {
         runtime.updateProjectSetup('project-a', { setupWorktree: ['bun install'] }),
         runtime.updateProjectSetup('project-a', { draftStarters: [{ type: 'skill', name: 's' }] }),
       ]);
-      const raw = await readRaw('project-a');
-      expect(raw.scheduledTasks).toHaveLength(1);
-      expect(raw['setup-worktree']).toEqual(['bun install']);
-      expect(raw.draftStarters).toEqual([{ type: 'skill', name: 's' }]);
+      expect((await readRaw('project-a')).scheduledTasks).toHaveLength(1);
+      const setup = await readSetup('project-a');
+      expect(setup['setup-worktree']).toEqual(['bun install']);
+      expect(setup.draftStarters).toEqual([{ type: 'skill', name: 's' }]);
     } finally {
       await cleanup();
     }
@@ -557,7 +560,7 @@ describe('project setup runtime', () => {
   });
 
   it('writes the shared file into the checkout, trusts it for the writer, and removes it when emptied', async () => {
-    const { runtime, tempRoot, readRaw, cleanup } = await createRuntime();
+    const { runtime, tempRoot, readSetup, cleanup } = await createRuntime();
     try {
       const repo = path.join(tempRoot, 'repo');
       await mkdir(repo, { recursive: true });
@@ -577,7 +580,7 @@ describe('project setup runtime', () => {
       expect(shared.projectActions.map((action) => `${action.id}:${action.source}`)).toEqual(['dev:shared']);
       // The writer has seen what it shared: trusted here, prompt stays for teammates.
       expect(shared.trust.trusted).toBe(true);
-      expect((await readRaw(projectId)).sharedTrust.hash).toBe(shared.trust.hash);
+      expect((await readSetup(projectId)).sharedTrust.hash).toBe(shared.trust.hash);
 
       // A second patch replaces only the keys it names.
       const withPlans = await runtime.updateSharedProjectSetup(projectId, { plansDir: 'docs/plans' });
@@ -588,7 +591,7 @@ describe('project setup runtime', () => {
       expect(emptied.shared.status).toBe('missing');
       await expect(readFile(sharedPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(readFile(path.join(repo, '.openchamber'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-      expect((await readRaw(projectId)).sharedTrust).toBeUndefined();
+      expect((await readSetup(projectId)).sharedTrust).toBeUndefined();
     } finally {
       await cleanup();
     }
@@ -619,6 +622,69 @@ describe('project setup runtime', () => {
       await runtime.updateSharedProjectSetup(projectId, { plansDir: 'docs/plans' });
       expect(await runtime.resolveSharedPlansDir(projectId)).toBe(path.join(repo, 'docs', 'plans'));
       expect(await runtime.resolveSharedPlansDir('project-test')).toBeNull();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('refuses a plans folder that a symbolic link leads out of the project', async () => {
+    const { runtime, tempRoot, cleanup } = await createRuntime();
+    try {
+      const repo = path.join(tempRoot, 'repo');
+      const outside = path.join(tempRoot, 'outside');
+      await mkdir(path.join(repo, '.openchamber'), { recursive: true });
+      await mkdir(outside, { recursive: true });
+      const projectId = createProjectIdFromPath(repo);
+      const outsideError = { code: 'plans_dir_outside_project' };
+
+      await symlink(outside, path.join(repo, '.openchamber', 'plans'), 'junction');
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject(outsideError);
+
+      await symlink(outside, path.join(repo, 'docs'), 'junction');
+      await runtime.updateSharedProjectSetup(projectId, { plansDir: 'docs/plans' });
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject(outsideError);
+
+      await symlink(path.join(tempRoot, 'gone'), path.join(repo, 'dangling'), 'junction');
+      await runtime.updateSharedProjectSetup(projectId, { plansDir: 'dangling/plans' });
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject(outsideError);
+
+      // A link that stays inside the project is followed, and a folder still to be created is fine.
+      await mkdir(path.join(repo, 'notes'));
+      await symlink(path.join(repo, 'notes'), path.join(repo, 'team'), 'junction');
+      await runtime.updateSharedProjectSetup(projectId, { plansDir: 'team/plans' });
+      expect(await runtime.resolveSharedPlansDir(projectId)).toBe(path.join(repo, 'notes', 'plans'));
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('refuses to resolve the plans folder when the shared file cannot tell where it is', async () => {
+    const fs = await import('fs/promises');
+    let readError = null;
+    const { runtime, tempRoot, cleanup } = await createRuntime({
+      fsPromises: { ...fs, readFile: (file, ...rest) => (readError && String(file).endsWith('project.json') ? Promise.reject(readError) : fs.readFile(file, ...rest)) },
+    });
+    try {
+      const repo = path.join(tempRoot, 'repo');
+      await mkdir(path.join(repo, '.openchamber'), { recursive: true });
+      const projectId = createProjectIdFromPath(repo);
+      const sharedFile = path.join(repo, '.openchamber', 'project.json');
+
+      await writeFile(sharedFile, JSON.stringify({ version: 1, plansDir: 'docs/plans' }));
+      readError = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject({ code: 'shared_config_invalid' });
+      readError = null;
+
+      await writeFile(sharedFile, '{ broken');
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject({ code: 'shared_config_invalid' });
+      await writeFile(sharedFile, JSON.stringify({ version: 1, plansDir: '../outside' }));
+      await expect(runtime.resolveSharedPlansDir(projectId)).rejects.toMatchObject({ code: 'shared_config_invalid' });
+
+      // A mistake elsewhere in the file still leaves the plans folder known.
+      await writeFile(sharedFile, JSON.stringify({ version: 1, setupWorktree: 'bun install', plansDir: 'docs/plans' }));
+      expect(await runtime.resolveSharedPlansDir(projectId)).toBe(path.join(repo, 'docs', 'plans'));
+      await writeFile(sharedFile, JSON.stringify({ version: 1, setupWorktree: 'bun install' }));
+      expect(await runtime.resolveSharedPlansDir(projectId)).toBe(path.join(repo, '.openchamber', 'plans'));
     } finally {
       await cleanup();
     }
@@ -674,18 +740,18 @@ describe('shared file keys owned by other writers', () => {
   });
 
   it('changes one foreign key without touching setup or the personal file, and refuses a file it would have to repair', async () => {
-    const { runtime, tempRoot, readRaw, cleanup } = await createRuntime();
+    const { runtime, tempRoot, readSetup, cleanup } = await createRuntime();
     try {
       const { repo, sharedPath, projectId } = await setupRepo(tempRoot);
       await runtime.updateSharedProjectSetup(projectId, { setupWorktree: ['bun install'] });
-      const personalBefore = await readRaw(projectId);
+      const personalBefore = await readSetup(projectId);
       // Hand-written setup with entries the sanitizer would drop goes back out as written.
       const handWritten = { version: 1, setupWorktree: ['bun install', ''], futureKey: true };
       await writeFile(sharedPath, JSON.stringify(handWritten));
 
       await runtime.updateSharedProjectEntry(projectId, repo, 'magicPrompts', () => ({ 'a.visible': 'A' }));
       expect(JSON.parse(await readFile(sharedPath, 'utf8'))).toEqual({ ...handWritten, magicPrompts: { 'a.visible': 'A' } });
-      expect(await readRaw(projectId)).toEqual(personalBefore);
+      expect(await readSetup(projectId)).toEqual(personalBefore);
 
       for (const content of ['{ broken', '{"version":1,"setupWorktree":"x"}']) {
         await writeFile(sharedPath, content);

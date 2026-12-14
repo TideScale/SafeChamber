@@ -2,8 +2,10 @@ import React from 'react';
 import type { Session } from '@/lib/opencode/model';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { reconcileExternallyDeletedSession } from '@/sync/session-actions';
-import { spaceIdOfDirectory } from '@/lib/spaces/space-route';
-import { useSpacesStore } from '@/lib/spaces/spaces-store';
+import { getIndexedParentId } from '@/sync/session-children-window';
+import { areChildSessionsWindowed } from '@/stores/childSessionsWindow';
+import { isDirectoryListIncomplete } from '@/lib/locations/liveness';
+import { traitsOf } from '@/lib/locations/traits';
 import {
   buildAuthoritativeSessionIdentityMap,
   findRemovedAuthoritativeSessions,
@@ -29,11 +31,9 @@ export const useAuthoritativeSessionCleanup = (args: {
       ? baselineRef.current.identities
       : null;
 
-    const spaces = useSpacesStore.getState().spaces;
     for (const identity of findRemovedAuthoritativeSessions(previous, current)) {
-      const spaceId = spaceIdOfDirectory(identity.directory);
-      const space = spaceId === null ? null : spaces.get(spaceId);
-      if (space && space.state !== 'complete') continue;
+      if (isDirectoryListIncomplete(identity.directory)) continue;
+      if (areChildSessionsWindowed() && traitsOf(identity.directory).windowedChildren && getIndexedParentId(identity.sessionId) !== null) continue;
       reconcileExternallyDeletedSession({ runtimeKey, ...identity });
     }
     baselineRef.current = { runtimeKey, identities: current };

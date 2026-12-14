@@ -1,7 +1,13 @@
 import React from 'react';
+import { ensureLineageLoaded } from '@/sync/session-children-window';
+import { areChildSessionsWindowed } from '@/stores/childSessionsWindow';
+import { collectSessionSubtreeIds } from '../sessions/sessionSubtreeActions';
 import { toast } from '@/components/ui';
 import { useI18n } from '@/lib/i18n';
 import { useKeybinds } from '@/hooks/useKeybind';
+import { nodeIdOfLocation } from '@/lib/locations/location';
+import { useNodesStore } from '@/lib/locations/nodes-store';
+import { useMachineActionUnavailable } from '../works/useMachineActionUnavailable';
 import type { Session } from '@/lib/opencode/model';
 import { isSessionInWork } from '@/lib/sessionWorkMetadata';
 import { takeSessionActionFailure } from '@/sync/session-action-failures';
@@ -116,10 +122,20 @@ export const useSidebarBulkActions = (args: Args) => {
 
   const selectionModeEnabled = useSessionMultiSelectStore((state) => state.enabled);
   const selectedIdsSize = useSessionMultiSelectStore((state) => state.selectedIds.size);
-  const hasSelection = selectedIdsSize > 0;
   const selectedIds = useSessionMultiSelectStore((state) => state.selectedIds);
   const selectionScopeKey = useSessionMultiSelectStore((state) => state.scopeKey);
   const rowOrderRegistry = useSessionRowOrderRegistry();
+  const offlineDirectory = useNodesStore((state) => {
+    const sessions = rowOrderRegistry?.getSessionsById();
+    for (const id of selectedIds) {
+      const directory = sessions?.get(id)?.directory;
+      const machine = nodeIdOfLocation(directory);
+      if (machine && state.nodes.get(machine)?.reach !== 'online') return directory;
+    }
+    return null;
+  });
+  const unavailable = useMachineActionUnavailable(offlineDirectory);
+  const hasSelection = selectedIdsSize > 0 && !unavailable;
 
   const handleToggleSelectionMode = React.useCallback(() => {
     useSessionMultiSelectStore.getState().toggleMode();
@@ -128,7 +144,7 @@ export const useSidebarBulkActions = (args: Args) => {
     useSessionMultiSelectStore.getState().disable();
   }, []);
 
-  const bulkScopeIsArchived = hasSelection && deriveSessionRowSelectionArchived(
+  const bulkScopeIsArchived = selectedIdsSize > 0 && deriveSessionRowSelectionArchived(
     selectedIds,
     rowOrderRegistry?.getLifecycleById() ?? EMPTY_LIFECYCLE_BY_ID,
   );
@@ -242,13 +258,26 @@ export const useSidebarBulkActions = (args: Args) => {
 
   const requestBulkDestructive = React.useCallback((hardDelete: boolean) => {
     if (!hasSelection) return;
-    const sessionIds = Array.from(selectedIds);
-    if (!showDeletionDialog) {
-      void executeBulkDelete(sessionIds, hardDelete);
+    const proceed = (sessionIds: string[]) => {
+      if (!showDeletionDialog) {
+        void executeBulkDelete(sessionIds, hardDelete);
+        return;
+      }
+      setBulkDeleteConfirm({ sessionIds, sessionCount: sessionIds.length, archivedBucket: hardDelete });
+    };
+    const selected = Array.from(selectedIds);
+    if (!areChildSessionsWindowed()) {
+      proceed(selected);
       return;
     }
-    setBulkDeleteConfirm({ sessionIds, sessionCount: sessionIds.length, archivedBucket: hardDelete });
-  }, [executeBulkDelete, selectedIds, showDeletionDialog, setBulkDeleteConfirm, hasSelection]);
+    void ensureLineageLoaded(selected).then((loaded) => {
+      if (!loaded) {
+        toast.error(hardDelete ? t('sessions.sidebar.session.delete.error') : t('sessions.sidebar.session.archive.error'));
+        return;
+      }
+      proceed([...new Set(selected.flatMap((id) => [id, ...collectSessionSubtreeIds(id, [], hardDelete)]))]);
+    });
+  }, [executeBulkDelete, selectedIds, showDeletionDialog, setBulkDeleteConfirm, hasSelection, t]);
   const handleBulkDelete = React.useCallback(() => requestBulkDestructive(bulkScopeIsArchived), [bulkScopeIsArchived, requestBulkDestructive]);
   const handleBulkArchive = React.useCallback(() => requestBulkDestructive(false), [requestBulkDestructive]);
   const handleBulkHardDelete = React.useCallback(() => requestBulkDestructive(true), [requestBulkDestructive]);
@@ -272,7 +301,7 @@ export const useSidebarBulkActions = (args: Args) => {
 
   const markDoneRunningRef = React.useRef(false);
   const handleBulkMarkDone = React.useCallback(async () => {
-    if (markDoneRunningRef.current) return;
+    if (markDoneRunningRef.current || unavailable) return;
     const batchIds = Array.from(selectedIds);
     const sessions = selectSessionsToMarkDone(batchIds, rowOrderRegistry?.getSessionsById() ?? EMPTY_SESSIONS_BY_ID);
     if (sessions.length === 0) return;
@@ -302,7 +331,7 @@ export const useSidebarBulkActions = (args: Args) => {
     } finally {
       markDoneRunningRef.current = false;
     }
-  }, [failureDescription, finishWork, markSessionsDone, rowOrderRegistry, selectedIds, t]);
+  }, [failureDescription, finishWork, markSessionsDone, rowOrderRegistry, selectedIds, t, unavailable]);
 
   const confirmBulkDelete = React.useCallback(async () => {
     if (!bulkDeleteConfirm) return;
@@ -361,6 +390,7 @@ export const useSidebarBulkActions = (args: Args) => {
     bulkCanRemoveFromFolder,
     bulkShowsMarkDone,
     bulkCanMarkDone,
+    unavailable,
     handleToggleSelectionMode,
     handleExitSelectionMode,
     handleBulkMoveToFolder,

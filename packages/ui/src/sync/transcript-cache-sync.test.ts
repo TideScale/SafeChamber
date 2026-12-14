@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@/lib/opencode/model"
 import { materializeFetchedSessionPage } from "./materialization"
+import { createOptimisticItem } from "./optimistic"
 import { olderMessagesCursor } from "@/lib/opencode/messageCursor"
 import { fitPageToCachedWindow, isCachedTranscriptRecord, markCachedTranscript } from "./transcript-cache"
-import { OpencodeApiError } from "@/lib/opencode/client"
+import { OpencodeApiError, opencodeClient } from "@/lib/opencode/client"
 import { getRuntimeKey } from "@/lib/runtime-switch"
 import { buildCachedTranscript, settleSessionRead } from "./transcript-cache-sync"
 
@@ -105,6 +106,19 @@ describe("a first page landing on a cached window", () => {
     const state = { message: { ses_1: cached }, session: [{ id: "ses_1", revert: { messageID: "msg_1" } }] }
     expect(fitPageToCachedWindow(state, "ses_1", page()).session).toHaveLength(4)
   })
+
+  test("leaves the page whole when the cached window does not start at a user prompt", () => {
+    const syntheticNotice: Message = { id: "msg_n", sessionID: "ses_1", role: "synthetic", time: { created: 3 }, text: "Timer finished" }
+    const midTurn = [syntheticNotice, answer("msg_4", 5, 6)]
+    markCachedTranscript(midTurn.map((info) => ({ info, parts: [] })))
+    const serverPage = {
+      session: [user("msg_1", 1), answer("msg_2", 2, 3), syntheticNotice, answer("msg_4", 5, 6)],
+      partsByMessageID: new Map([["msg_2", [text("msg_2", "old")]], ["msg_4", [text("msg_4", "new")]]]),
+      cursor: undefined,
+      complete: true,
+    }
+    expect(fitPageToCachedWindow({ message: { ses_1: midTurn }, session: [] }, "ses_1", serverPage).session).toHaveLength(4)
+  })
 })
 
 describe("what gets cached", () => {
@@ -121,6 +135,12 @@ describe("what gets cached", () => {
     expect(buildCachedTranscript({ message: { ses_1: running }, part: {}, session_status: {} }, "ses_1")).toBe("unsettled")
     expect(buildCachedTranscript({ message: { ses_1: settled }, part: {}, session_status: { ses_1: { type: "busy" } } }, "ses_1")).toBe("unsettled")
     expect(buildCachedTranscript({ message: { ses_1: [...settled, user("msg_3", 4)] }, part: {}, session_status: {} }, "ses_1")).toBe("unsettled")
+  })
+
+  test("a reply from the previous turn does not make an unechoed prompt cacheable", () => {
+    const { message: local } = createOptimisticItem(user("msg_local", 3), [])
+    const state = { message: { ses_1: [settled[0], local, settled[1]] }, part: parts, session_status: {} }
+    expect(buildCachedTranscript(state, "ses_1")).toBe("unsettled")
   })
 
   const turns = (count: number, steps: number) => Array.from({ length: count }, (_, turn) => [
@@ -140,6 +160,26 @@ describe("what gets cached", () => {
   test("ten turns that outgrow a page are kept whole", () => {
     expect(firstCachedID(turns(20, 19))).toBe("msg_u10")
   })
+
+  test("keeps a prompt at the start when fewer than ten turns span more than a page, and skips turn-less tails", () => {
+    // Two prompts across 180 messages: fewer than ten turns, more than a 100-record page.
+    const autonomous = turns(2, 89)
+    expect(firstCachedID(autonomous)).toBe("msg_u0")
+
+    // Mid-turn page boundary (240 messages, 3 per turn, 240 - 100 = 140 lands on msg_a46_1) backs up to msg_u46.
+    expect(firstCachedID(turns(80, 2))).toBe("msg_u46")
+
+    // Size fallback with fewer than five prompts falls back to the newest prompt instead of caching [].
+    const oversizedFirst = {
+      msg_a0_0: [text("msg_a0_0", "x".repeat(1_600_000))],
+      msg_a1_0: [text("msg_a1_0", "small")],
+    }
+    const shrunk = buildCachedTranscript({ message: { ses_1: turns(2, 1) }, part: oversizedFirst, session_status: {} }, "ses_1")
+    expect(Array.isArray(shrunk) ? shrunk.map((record) => record.info.id) : shrunk).toEqual(["msg_u1", "msg_a1_0"])
+
+    // No user prompt in the last 300 messages refuses to cache a turn-less tail.
+    expect(firstCachedID(turns(1, 320))).toBe("too-large")
+  })
 })
 
 describe("a session read that fails", () => {
@@ -150,7 +190,7 @@ describe("a session read that fails", () => {
     markCachedTranscript([{ info, parts: [] }])
     return info
   }
-  const settle = (reads: Array<{ status: string; error: Error | null }>, messages: Message[] = []) => {
+  const settle = (reads: Array<{ status: string; error: Error | null }>, messages: Message[] = [], directory = target.directory) => {
     let index = 0
     let notify = () => {}
     const dropped: string[] = []
@@ -170,7 +210,7 @@ describe("a session read that fails", () => {
         },
       },
       store: { getState: () => ({ message: { ses_1: messages } }) },
-      target,
+      target: { ...target, directory },
       runtimeKey: getRuntimeKey(),
       onMissing: ({ sessionId }) => dropped.push(sessionId),
       schedule: (ms, run) => {
@@ -183,6 +223,27 @@ describe("a session read that fails", () => {
 
   test("drops the session when the server says it does not exist", () => {
     expect(settle([{ status: "error", error: notFound() }]).dropped).toEqual(["ses_1"])
+  })
+
+  test("only a session missing at the machine root confirms deletion", async () => {
+    const original = opencodeClient.getSession
+    const reads: (string | null | undefined)[] = []
+    try {
+      let failure: Error = new Error("offline")
+      opencodeClient.getSession = async (_id, directory) => { reads.push(directory); throw failure }
+      const missing = () => settle([{ status: "error", error: notFound() }], [cachedRow()], "/nodes/aaaaaaaaaaaa/old")
+      const offline = missing()
+      await Promise.resolve()
+      expect(offline.dropped).toEqual([])
+      expect(offline.scheduled).toEqual([1000])
+      failure = notFound()
+      const gone = missing()
+      await Promise.resolve()
+      expect(gone.dropped).toEqual(["ses_1"])
+      expect(reads).toEqual(["/nodes/aaaaaaaaaaaa", "/nodes/aaaaaaaaaaaa"])
+    } finally {
+      opencodeClient.getSession = original
+    }
   })
 
   test("keeps the session for a missing folder, a server failure, a timeout or a read that went through", () => {

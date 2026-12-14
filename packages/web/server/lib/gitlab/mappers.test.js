@@ -20,6 +20,15 @@ describe('GitLab provider mappers', () => {
       ...projectPayload,
       http_url_to_repo: 'https://127.0.0.1/internal.git',
     }, identity)).toBeNull();
+    for (const webUrl of [
+      'http://other.example.com/group/team/repo',
+      'http://gitlab.example.com:8080/group/team/repo',
+      'http://gitlab.example.com/group/team/other',
+      'http://user@gitlab.example.com/group/team/repo',
+    ]) {
+      expect(mapGitLabProject({ ...projectPayload, web_url: webUrl }, identity)).toBeNull();
+      expect(mapGitLabProject({ ...projectPayload, http_url_to_repo: `${webUrl}.git` }, identity)).toBeNull();
+    }
     expect(mapGitLabProject({
       ...projectPayload,
       ssh_url_to_repo: 'git@gitlab.example.com:other/repo.git',
@@ -33,6 +42,22 @@ describe('GitLab provider mappers', () => {
       ssh_url_to_repo: 'https://gitlab-ssh.example.net/group/team/repo.git',
     }, identity)).toBeNull();
     expect(mapGitLabProject({ ...projectPayload, ssh_url_to_repo: 42 }, identity)).toBeNull();
+  });
+
+  it.each([
+    ['http://gitlab.example.com', identity.instance],
+    ['http://gitlab.example.com:8443', 'https://gitlab.example.com:8443'],
+    ['http://localhost:8929', 'http://localhost:8929'],
+  ])('maps project URLs from %s for an instance at %s', (reportedOrigin, instance) => {
+    const path = projectPayload.path_with_namespace;
+    expect(mapGitLabProject({
+      ...projectPayload,
+      web_url: `${reportedOrigin}/${path}`,
+      http_url_to_repo: `${reportedOrigin}/${path}.git`,
+    }, { ...identity, instance })).toMatchObject({
+      url: `${instance}/${path}`,
+      cloneUrl: `${instance}/${path}.git`,
+    });
   });
 
   it('accepts an SSH clone host that differs from the web address', () => {
@@ -86,7 +111,21 @@ describe('GitLab provider mappers', () => {
       .toMatchObject({ additions: 2, deletions: 1 });
     expect(mapGitLabCI({ id: 9, status: 'running', started_at: '2026-01-01T00:00:00Z' }, [
       { id: 1, name: 'test', status: 'success' }, { id: 2, name: 'lint', status: 'running' },
-    ], identity)).toMatchObject({ summary: { state: 'pending', total: 2, success: 1, failure: 0, pending: 1 }, runs: [{ name: 'test' }, { name: 'lint' }] });
+    ], identity)).toMatchObject({
+      summary: { state: 'pending', total: 2, success: 1, failure: 0, pending: 1 },
+      runs: [{ name: 'test', status: 'completed' }, { name: 'lint', status: 'in_progress' }],
+    });
+  });
+
+  it('gives CI runs the status vocabulary the checks list draws', () => {
+    const ci = mapGitLabCI({ id: 9, status: 'running' }, [
+      { id: 1, name: 'build', status: 'success' },
+      { id: 2, name: 'test', status: 'running' },
+      { id: 3, name: 'deploy', status: 'pending' },
+      { id: 4, name: 'release', status: 'manual' },
+      { id: 5, name: 'lint', status: 'failed' },
+    ], identity);
+    expect(ci.runs.map((run) => run.status)).toEqual(['completed', 'in_progress', 'queued', 'manual', 'completed']);
   });
 
   it('does not fail a passed pipeline over a job allowed to fail', () => {
@@ -95,5 +134,28 @@ describe('GitLab provider mappers', () => {
     ], { provider: 'gitlab', instance: 'https://gitlab.com' });
     expect(ci.summary).toMatchObject({ state: 'success', failure: 0, success: 2 });
     expect(ci.runs[1].conclusion).toBe('failure');
+  });
+
+  // Jobs as `GET /projects/:id/pipelines/:pid/jobs` returns them for a review-app pipeline (#8006).
+  const job = (id, name, status, allowFailure) => ({
+    id, name, status, stage: 'review', allow_failure: allowFailure, web_url: `https://gitlab.example.com/group/repo/-/jobs/${id}`,
+  });
+  const reviewJobs = (stopAllowFailure) => [
+    job(598242, 'unit tests', 'success', false),
+    job(598247, 'deploy:review', 'success', false),
+    job(598248, 'stop:review', 'manual', stopAllowFailure),
+  ];
+
+  it('reads a pipeline that only has optional manual jobs left as passed, as GitLab does', () => {
+    // GitLab ignores a manual job with allow_failure: true, so the pipeline itself reports `success`.
+    const ci = mapGitLabCI({ id: 9, status: 'success' }, reviewJobs(true), identity);
+    expect(ci.summary).toMatchObject({ state: 'success', total: 3, success: 3, failure: 0, pending: 0 });
+    expect(ci.runs.find((run) => run.name === 'stop:review')).toMatchObject({ status: 'manual', conclusion: null });
+  });
+
+  it('keeps a pipeline blocked on a manual job in progress', () => {
+    // A blocking manual job (allow_failure: false) makes GitLab report the pipeline as `manual`, shown there as "Blocked".
+    const ci = mapGitLabCI({ id: 9, status: 'manual' }, reviewJobs(false), identity);
+    expect(ci.summary).toMatchObject({ state: 'pending', total: 3, success: 2, failure: 0, pending: 1 });
   });
 });

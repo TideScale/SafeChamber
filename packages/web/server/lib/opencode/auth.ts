@@ -22,6 +22,7 @@ export interface CredentialSource {
   list: () => Promise<CredentialEntry[]>;
   create?: CreateCredential;
   remove?: (credentialID: string) => Promise<void>;
+  connectionId?: () => string;
   listEnvironmentKeys?: () => Promise<Record<string, string>>;
   launchEnvironment?: () => NodeJS.ProcessEnv | null;
   listProviders?: () => Promise<ProviderInfo[]>;
@@ -76,6 +77,7 @@ export const openCodeCredentialSource = ({
     list: () => client().credential.list(),
     create,
     remove: (credentialID: string) => client().credential.remove({ credentialID }),
+    connectionId: () => buildOpenCodeUrl('', '').replace(/\/+$/, ''),
     launchEnvironment: getLaunchEnvironment,
     listEnvironmentKeys: async () => {
       const environment = getLaunchEnvironment();
@@ -185,6 +187,20 @@ export interface StoredLogin {
   expires: number;
   metadata: Metadata;
 }
+export interface StoredCredential {
+  id: string;
+  integrationID: string;
+  label: string;
+  active: boolean;
+  methodID: string;
+  refresh: string;
+  expires: number;
+  metadata: Metadata;
+}
+export interface RenewedCredential {
+  credentialID: string;
+  login: StoredLogin;
+}
 export interface ExchangedLogin {
   access: string;
   refresh: string;
@@ -193,6 +209,16 @@ export interface ExchangedLogin {
 }
 
 const projectLogin = ({ methodID, access, expires, metadata }: CredentialOAuth): StoredLogin => ({ methodID, access, expires, metadata: metadata ?? {} });
+const projectStoredCredential = (entry: OAuthEntry): StoredCredential => ({
+  id: entry.id,
+  integrationID: entry.integrationID,
+  label: entry.label,
+  active: entry.active,
+  methodID: entry.value.methodID,
+  refresh: entry.value.refresh,
+  expires: entry.value.expires,
+  metadata: entry.value.metadata ?? {},
+});
 const readLogins = async (current: CredentialSource) => {
   const result: Record<string, StoredLogin> = {};
   for (const entry of await current.list()) {
@@ -203,13 +229,104 @@ const readLogins = async (current: CredentialSource) => {
 const selectedLogin = (entries: CredentialEntry[], integrationID: string) => entries.find(
   (entry): entry is OAuthEntry => entry.integrationID === integrationID && entry.active && entry.value.type === 'oauth',
 ) ?? null;
+const selectedCredential = (entries: CredentialEntry[], credentialID: string) => entries.find(
+  (entry): entry is OAuthEntry => entry.id === credentialID && entry.value.type === 'oauth',
+) ?? null;
 
 export function readOpenCodeCredentials() {
   return sharedRead(readWithEnvironment);
 }
 
+export async function readStoredOpenCodeCredentials() {
+  if (!source) throw new Error('OpenCode is not connected yet');
+  return source.list();
+}
+
 export function readKeyCredentials() {
   return sharedKeyRead(readKeyCredentialsFrom);
+}
+
+const SSH_PASSPHRASE_INTEGRATION = 'openchamber-git-ssh';
+const keysFor = (entries: CredentialEntry[], integrationID: string) => entries
+  .filter((entry) => entry.integrationID === integrationID && entry.value.type === 'key');
+const successorId = (id: string) => {
+  const match = /^(.*)-sync-(\d+)$/.exec(id);
+  return match ? `${match[1]}-sync-${Number(match[2]) + 1}` : `${id}-sync-1`;
+};
+const storedKeyOf = (entries: CredentialEntry[], integrationID: string) => {
+  const [first, second, third] = keysFor(entries, integrationID);
+  if (first && second && !third && second.id === successorId(first.id)) return { entry: second, stale: first, ambiguous: false };
+  if (first && second && !third && first.id === successorId(second.id)) return { entry: first, stale: second, ambiguous: false };
+  return { entry: second ? null : first ?? null, stale: null, ambiguous: Boolean(second) };
+};
+
+export async function readStoredApiKeys() {
+  const current = source;
+  if (!current) throw new Error('OpenCode is not connected yet');
+  const entries = await current.list();
+  const keys = new Map<string, { key: string }>();
+  const ambiguous: string[] = [];
+  for (const integrationID of new Set(entries.map((entry) => entry.integrationID))) {
+    if (integrationID === SSH_PASSPHRASE_INTEGRATION) continue;
+    const { entry, ambiguous: multiple } = storedKeyOf(entries, integrationID);
+    if (multiple) {
+      ambiguous.push(integrationID);
+      continue;
+    }
+    if (entry?.value.type === 'key') keys.set(integrationID, { key: entry.value.key });
+  }
+  return { keys, ambiguous };
+}
+
+let keyWrites: Promise<void> = Promise.resolve();
+export function importStoredApiKey<Result>(integrationID: string, change: (current: { key: string } | null) => {
+  result: Result; next?: { key: string } | null;
+}) {
+  const current = source;
+  const connectionId = current?.connectionId?.();
+  const write = keyWrites.then(async () => {
+    if (!current?.create || !current.remove || current !== source) throw new Error('OpenCode credentials are unavailable');
+    const checkConnection = () => {
+      if (current !== source || current.connectionId?.() !== connectionId) throw new Error('OpenCode credentials are unavailable');
+    };
+    if (integrationID === SSH_PASSPHRASE_INTEGRATION) throw new Error('Invalid provider integration');
+    checkConnection();
+    const entries = await current.list();
+    const { entry: before, stale, ambiguous } = storedKeyOf(entries, integrationID);
+    if (ambiguous) throw new Error('Integration has multiple stored API keys');
+    if (stale) {
+      checkConnection();
+      await current.remove(stale.id);
+    }
+    const { result, next } = change(before?.value.type === 'key' ? { key: before.value.key } : null);
+    if (next === undefined) return result;
+    checkConnection();
+    if (next && (before?.value.type !== 'key' || before.value.key !== next.key)) {
+      const activeLogin = entries.some((entry) => entry.integrationID === integrationID && entry.active && entry.value.type !== 'key');
+      const id = before ? successorId(before.id) : undefined;
+      await current.create({ id, integrationID, label: before?.label ?? 'API key', value: { type: 'key', key: next.key }, activate: !activeLogin });
+    } else if (next) return result;
+    if (before) {
+      checkConnection();
+      await current.remove(before.id);
+    }
+    return result;
+  });
+  keyWrites = write.then(() => undefined, () => undefined);
+  return write;
+}
+
+export const openCodeCredentials = () => source;
+
+export async function listOpenCodeOAuthAccounts() {
+  const current = source;
+  if (!current) throw new Error('OpenCode is not connected yet');
+  return (await current.list()).flatMap(({ integrationID, value }) => {
+    if (!['openai', 'chatgpt', 'xai', 'opencode'].includes(integrationID) || value.type !== 'oauth') return [];
+    const metadata = value.metadata ?? {};
+    const account = metadataString.safeParse(metadata.accountID).data ?? metadataString.safeParse(metadata.orgID).data ?? integrationID;
+    return [{ provider: integrationID, account, label: account, method: value.methodID, instance: null }];
+  });
 }
 
 export function readLaunchEnvironment() {
@@ -236,6 +353,64 @@ export async function getStoredLogin(integrationID: string) {
   return logins[integrationID] || null;
 }
 
+export async function getStoredCredential(credentialID: string): Promise<StoredCredential | null> {
+  const current = source;
+  if (!current) throw new Error('OpenCode is not connected yet');
+  const entry = selectedCredential(await current.list(), credentialID);
+  return entry ? projectStoredCredential(entry) : null;
+}
+
+const pendingCredentialRenewals = new Map<string, Promise<RenewedCredential | null>>();
+
+const runCredentialRenewal = (
+  current: CredentialSource,
+  before: OAuthEntry,
+  exchange: (login: { methodID: string; refresh: string; metadata: Metadata }) => Promise<ExchangedLogin>,
+  preserveActive: boolean,
+): Promise<RenewedCredential | null> => {
+  const existing = pendingCredentialRenewals.get(before.id);
+  if (existing) return existing;
+
+  const task = (async (): Promise<RenewedCredential | null> => {
+    if (!current.create || !current.remove) throw new Error('This OpenCode connection cannot write a login');
+    const { methodID, refresh, metadata } = before.value;
+    const exchanged = await exchange({ methodID, refresh, metadata: metadata ?? {} });
+    const entries = await current.list();
+    const meanwhile = preserveActive
+      ? selectedCredential(entries, before.id)
+      : selectedLogin(entries, before.integrationID);
+    if (!meanwhile) return null;
+    if (meanwhile.id !== before.id || meanwhile.value.expires !== before.value.expires || meanwhile.value.access !== before.value.access) {
+      return { credentialID: meanwhile.id, login: projectLogin(meanwhile.value) };
+    }
+    const created = await current.create({
+      integrationID: before.integrationID,
+      label: meanwhile.label,
+      value: { type: 'oauth', methodID, access: exchanged.access, refresh: exchanged.refresh, expires: exchanged.expires, metadata: exchanged.metadata },
+      activate: preserveActive ? meanwhile.active : true,
+    });
+    await current.remove(before.id);
+    return { credentialID: created.id, login: projectLogin(created.value) };
+  })().finally(() => {
+    pendingCredentialRenewals.delete(before.id);
+  });
+
+  pendingCredentialRenewals.set(before.id, task);
+  return task;
+};
+
+export async function renewStoredCredential(
+  credentialID: string,
+  exchange: (login: { methodID: string; refresh: string; metadata: Metadata }) => Promise<ExchangedLogin>,
+): Promise<RenewedCredential | null> {
+  const current = source;
+  if (!current) throw new Error('OpenCode is not connected yet');
+  if (!current.create || !current.remove) throw new Error('This OpenCode connection cannot write a login');
+  const before = selectedCredential(await current.list(), credentialID);
+  if (!before) return null;
+  return runCredentialRenewal(current, before, exchange, true);
+}
+
 export async function renewStoredLogin(
   integrationID: string,
   exchange: (login: { methodID: string; refresh: string; metadata: Metadata }) => Promise<ExchangedLogin>,
@@ -245,17 +420,6 @@ export async function renewStoredLogin(
   if (!current.create || !current.remove) throw new Error('This OpenCode connection cannot write a login');
   const before = selectedLogin(await current.list(), integrationID);
   if (!before) return null;
-  const { methodID, refresh, metadata } = before.value;
-  const exchanged = await exchange({ methodID, refresh, metadata: metadata ?? {} });
-  const meanwhile = selectedLogin(await current.list(), integrationID);
-  if (!meanwhile) return null;
-  if (meanwhile.id !== before.id || meanwhile.value.expires !== before.value.expires || meanwhile.value.access !== before.value.access) return projectLogin(meanwhile.value);
-  const created = await current.create({
-    integrationID,
-    label: before.label,
-    value: { type: 'oauth', methodID, access: exchanged.access, refresh: exchanged.refresh, expires: exchanged.expires, metadata: exchanged.metadata },
-    activate: true,
-  });
-  await current.remove(before.id);
-  return projectLogin(created.value);
+  const renewed = await runCredentialRenewal(current, before, exchange, false);
+  return renewed ? renewed.login : null;
 }

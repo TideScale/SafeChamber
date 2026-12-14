@@ -16,8 +16,11 @@ import { setSyncRefs } from '@/sync/sync-refs';
 import { applyWaitingPageEvent } from '@/sync/global-blocking-requests';
 import { findCurrentRowIndex } from './mobileCurrentRow';
 import { MobileSessionRow } from './MobileSessionRow';
+import { MobileStatusRow } from './MobileSectionRows';
 import { MOBILE_TREE_GEOMETRY } from './mobileSidebarGeometry';
 import { MobileSidebarActionsProvider, type MobileSidebarActions } from './mobileSidebarState';
+import { ThemeSystemContext } from '@/contexts/theme-system-context';
+import { useProjectsStore } from '@/stores/useProjectsStore';
 
 const session = (id: string, parentID?: string): Session => {
   const base: Session = {
@@ -145,6 +148,60 @@ test('a parent row without listed children still reports a spawned child waiting
   await render(row());
   expect(host.querySelector<HTMLElement>('[data-pending-request-badge="permission"]')).not.toBeNull();
   expect(host.querySelector('[aria-expanded]')).toBeNull();
+});
+
+test("a session on another machine carries the server mark named for the machine, never the machine's name as text", async () => {
+  const onMachine = parentNode([node(session('ses_child', 'ses_parent'))]);
+  onMachine.session = { ...onMachine.session, directory: '/nodes/f0f00f5875a1/srv/app', title: 'Fix login' };
+  for (const detailed of [false, true]) {
+    await render({ ...row(false, onMachine), detailed, secondaryMeta: { machineName: 'Studio', place: 'machine' } });
+    // A parent row keeps its chevron, and the mark still shows.
+    expect(host.querySelector('[aria-expanded]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Machine: Studio"]')).not.toBeNull();
+    expect(host.textContent).not.toContain('Studio');
+  }
+});
+
+test('a paused folder row on the phone asks to review trust instead of loading or retrying', async () => {
+  const group: SessionGroup = { id: 'main', label: 'main', branch: null, description: null, isMain: true, worktree: null, directory: '/project', sessions: [] };
+  await act(async () => root.render(
+    <I18nProvider>
+      <SyncRuntimeContext.Provider value={runtime}>
+        <MobileStatusRow
+          row={{ kind: 'status', key: 'status', estimateSize: 24, group, groupKey: 'project-a:main', status: { state: 'trust-paused', directory: '/nodes/f0f00f5875a1/srv/app', canGrantAccess: false } }}
+          indent={0} onRetry={() => undefined} onGrantAccess={() => undefined}
+        />
+      </SyncRuntimeContext.Provider>
+    </I18nProvider>,
+  ));
+  expect(host.textContent).toContain('Agents are paused until you trust this folder.');
+  expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Review and trust']);
+});
+
+test('a two-line row of a session on another machine puts the server mark before the project icon', async () => {
+  const originalProjects = useProjectsStore.getState();
+  useProjectsStore.setState({ projects: [{ id: 'project-a', path: '/project', icon: 'code' }] });
+  // SAFETY: the project icon reads the theme only for a custom image, which this project does not have.
+  const theme = {} as React.ContextType<typeof ThemeSystemContext>;
+  try {
+    const onMachine = node({ ...session('ses_parent'), directory: '/nodes/f0f00f5875a1/srv/app' });
+    await act(async () => root.render(
+      <I18nProvider>
+        <ThemeSystemContext.Provider value={theme}>
+          <SyncRuntimeContext.Provider value={runtime}>
+            <MobileSidebarActionsProvider value={actions}>
+              <MobileSessionRow row={{ ...row(undefined, onMachine), projectId: 'project-a', renderContext: 'timeline-mixed', secondaryMeta: { machineName: 'Studio', place: 'machine' } }} geometry={MOBILE_TREE_GEOMETRY} toggleParent={() => undefined} />
+            </MobileSidebarActionsProvider>
+          </SyncRuntimeContext.Provider>
+        </ThemeSystemContext.Provider>
+      </I18nProvider>,
+    ));
+    const mark = host.querySelector('[aria-label="Machine: Studio"]');
+    const projectIcon = host.querySelector('use[href="#oc-code-box"]');
+    expect(mark && projectIcon ? mark.compareDocumentPosition(projectIcon) & Node.DOCUMENT_POSITION_FOLLOWING : 0).toBeTruthy();
+  } finally {
+    await act(async () => useProjectsStore.setState(originalProjects, true));
+  }
 });
 
 test('a request settled while the stream was down clears once the directory store has re-read it (#6802)', async () => {

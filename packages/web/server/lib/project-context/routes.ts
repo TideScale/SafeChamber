@@ -1,32 +1,36 @@
 import { isRecord as isObjectRecord } from '../shared/guards.js';
 import express from 'express';
+import { withProjectContextUserOrigin } from './runtime.js';
 import { z } from 'zod';
-import type { Application, Response } from '../shared/http-contracts.js';
+import type { Application, RequestHandler, Response } from '../shared/http-contracts.js';
 import type { createProjectContextRuntime } from './runtime.js';
 import type { NoteInput, TodoInput } from './contracts.js';
 import { isBoolean, isNoteSource, isText } from './contracts.js';
+import { PLAN_FILE_MAX_BYTES, PLAN_FILE_TOO_LARGE } from './plan-file.js';
 
 export interface ProjectContextRouteDependencies {
   projectContextRuntime: ReturnType<typeof createProjectContextRuntime>;
 }
 
 const parseJsonBody = express.json({ limit: '1mb' });
+const parsePlanSave = express.json({ limit: 12 * PLAN_FILE_MAX_BYTES + 1024 });
 const NOTES_TODOS_STORE_TOKEN = /^(local|repository):/;
 const todoTextInput = z.string();
 const sessionIdInput = z.string().nullable();
 const optionalTextInput = z.string().optional();
 const optionalCompletedInput = z.boolean().optional();
 
-const hasHttpStatus = (error: unknown): error is { status: 400 | 404 | 409 } => (
+const hasHttpStatus = (error: unknown): error is { status: 400 | 404 | 409 | 413 } => (
   error !== null
   && (typeof error === 'object' || typeof error === 'function')
   && 'status' in error
-  && (error.status === 400 || error.status === 404 || error.status === 409)
+  && (error.status === 400 || error.status === 404 || error.status === 409 || error.status === 413)
 );
 
 const routeErrorInput = z.unknown().transform((error) => ({
   cause: error instanceof Error ? error : undefined,
   status: hasHttpStatus(error) ? error.status : undefined,
+  code: error instanceof Error && 'code' in error && error.code === PLAN_FILE_TOO_LARGE ? PLAN_FILE_TOO_LARGE : undefined,
 }));
 
 type RouteError = z.infer<typeof routeErrorInput>;
@@ -39,7 +43,7 @@ const isValidationError = (error: RouteError) => {
 const respondWithError = (res: Response, error: RouteError, fallbackMessage: string) => {
   const message = error.cause ? error.cause.message : fallbackMessage;
   if (error.status !== undefined) {
-    return res.status(error.status).json({ error: message });
+    return res.status(error.status).json(error.code ? { error: message, code: error.code } : { error: message });
   }
   if (isValidationError(error)) {
     return res.status(400).json({ error: message });
@@ -62,6 +66,7 @@ const isTodoList = (value: unknown): value is TodoInput[] => (
 
 export const registerProjectContextRoutes = (app: Application, dependencies: ProjectContextRouteDependencies) => {
   const { projectContextRuntime } = dependencies;
+  const userOrigin: RequestHandler = (_req, _res, next) => withProjectContextUserOrigin(next);
 
   app.get<unknown, { projectId: string }>('/api/project-context/:projectId', async (req, res) => {
     try {
@@ -71,7 +76,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.put<unknown, { projectId: string }>('/api/project-context/:projectId/todos', parseJsonBody, async (req, res) => {
+  app.put<unknown, { projectId: string }>('/api/project-context/:projectId/todos', parseJsonBody, userOrigin, async (req, res) => {
     const body = req.body;
     if (!isObjectRecord(body)) {
       return res.status(400).json({ error: 'Body must be an object' });
@@ -90,7 +95,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.post<unknown, { projectId: string }>('/api/project-context/:projectId/todos', parseJsonBody, async (req, res) => {
+  app.post<unknown, { projectId: string }>('/api/project-context/:projectId/todos', parseJsonBody, userOrigin, async (req, res) => {
     const body = req.body;
     const text = todoTextInput.safeParse(isObjectRecord(body) ? body.text : undefined);
     if (!text.success) {
@@ -113,7 +118,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.patch<unknown, { projectId: string; todoId: string }>('/api/project-context/:projectId/todos/:todoId', parseJsonBody, async (req, res) => {
+  app.patch<unknown, { projectId: string; todoId: string }>('/api/project-context/:projectId/todos/:todoId', parseJsonBody, userOrigin, async (req, res) => {
     const body = req.body;
     if (!isObjectRecord(body)) return res.status(400).json({ error: 'Body must be an object' });
     const text = optionalTextInput.safeParse(body.text);
@@ -136,7 +141,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.delete<unknown, { projectId: string; todoId: string }>('/api/project-context/:projectId/todos/:todoId', async (req, res) => {
+  app.delete<unknown, { projectId: string; todoId: string }>('/api/project-context/:projectId/todos/:todoId', userOrigin, async (req, res) => {
     try {
       return res.json(await projectContextRuntime.deleteTodo(req.params.projectId, req.params.todoId));
     } catch (error) {
@@ -144,7 +149,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.post<unknown, { projectId: string }>('/api/project-context/:projectId/notes', parseJsonBody, async (req, res) => {
+  app.post<unknown, { projectId: string }>('/api/project-context/:projectId/notes', parseJsonBody, userOrigin, async (req, res) => {
     const body = req.body;
     if (!isObjectRecord(body)) {
       return res.status(400).json({ error: 'Body must be an object' });
@@ -172,7 +177,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.patch<unknown, { projectId: string; noteId: string }>('/api/project-context/:projectId/notes/:noteId', parseJsonBody, async (req, res) => {
+  app.patch<unknown, { projectId: string; noteId: string }>('/api/project-context/:projectId/notes/:noteId', parseJsonBody, userOrigin, async (req, res) => {
     const body = req.body;
     if (!isObjectRecord(body)) {
       return res.status(400).json({ error: 'Body must be an object' });
@@ -198,7 +203,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.delete<unknown, { projectId: string; noteId: string }>('/api/project-context/:projectId/notes/:noteId', async (req, res) => {
+  app.delete<unknown, { projectId: string; noteId: string }>('/api/project-context/:projectId/notes/:noteId', userOrigin, async (req, res) => {
     try {
       const { deleted, context } = await projectContextRuntime.deleteNote(
         req.params.projectId,
@@ -213,7 +218,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.patch<unknown, { projectId: string; planId: string }>('/api/project-context/:projectId/plans/:planId', parseJsonBody, async (req, res) => {
+  app.patch<unknown, { projectId: string; planId: string }>('/api/project-context/:projectId/plans/:planId', parseJsonBody, userOrigin, async (req, res) => {
     const body = req.body;
     if (!isObjectRecord(body) || !isBoolean(body.pinned)) {
       return res.status(400).json({ error: 'pinned must be a boolean' });
@@ -246,7 +251,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.put<unknown, { projectId: string; planId: string }>('/api/project-context/:projectId/plans/:planId', parseJsonBody, async (req, res) => {
+  app.put<unknown, { projectId: string; planId: string }>('/api/project-context/:projectId/plans/:planId', parsePlanSave, userOrigin, async (req, res) => {
     const body = req.body;
     if (!isObjectRecord(body)) {
       return res.status(400).json({ error: 'Body must be an object' });
@@ -259,7 +264,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
       const result = await projectContextRuntime.updatePlan(
         req.params.projectId,
         req.params.planId,
-        { raw: body.raw },
+        { raw: body.raw }, { expectedRaw: body.expectedRaw },
       );
       if (!result) {
         return res.status(404).json({ error: 'Plan not found' });
@@ -270,7 +275,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     }
   });
 
-  app.post<unknown, { projectId: string }>('/api/project-context/:projectId/plans', parseJsonBody, async (req, res) => {
+  app.post<unknown, { projectId: string }>('/api/project-context/:projectId/plans', parseJsonBody, userOrigin, async (req, res) => {
     const body = req.body;
     if (!isObjectRecord(body)) {
       return res.status(400).json({ error: 'Body must be an object' });
@@ -313,7 +318,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
 
   const planActions: ['share' | 'unshare', 'sharePlan' | 'unsharePlan'][] = [['share', 'sharePlan'], ['unshare', 'unsharePlan']];
   for (const [suffix, method] of planActions) {
-    app.post<unknown, { projectId: string; planId: string }>(`/api/project-context/:projectId/plans/:planId/${suffix}`, async (req, res) => {
+    app.post<unknown, { projectId: string; planId: string }>(`/api/project-context/:projectId/plans/:planId/${suffix}`, userOrigin, async (req, res) => {
       try {
         const result = await projectContextRuntime[method](req.params.projectId, req.params.planId);
         if (!result) {
@@ -326,7 +331,7 @@ export const registerProjectContextRoutes = (app: Application, dependencies: Pro
     });
   }
 
-  app.delete<unknown, { projectId: string; planId: string }>('/api/project-context/:projectId/plans/:planId', async (req, res) => {
+  app.delete<unknown, { projectId: string; planId: string }>('/api/project-context/:projectId/plans/:planId', userOrigin, async (req, res) => {
     try {
       const { deleted, context } = await projectContextRuntime.deletePlan(
         req.params.projectId,

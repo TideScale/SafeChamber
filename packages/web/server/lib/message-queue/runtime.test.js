@@ -118,7 +118,7 @@ const createOpenCode = () => {
   return { state, fetchImpl };
 };
 
-const createRuntime = ({ dataDir = makeDataDir(), openCode = createOpenCode(), knowledge = null, retryDelayMs, resolveAutoSelection, now, beforeScheduledTaskSend, onScheduledTaskResult, persistSessionGoal, isDeliveryHeld, deliveryHoldReady } = {}) => {
+const createRuntime = ({ dataDir = makeDataDir(), openCode = createOpenCode(), knowledge = null, retryDelayMs, resolveAutoSelection, now, beforeScheduledTaskSend, validateScheduledTaskTarget, onScheduledTaskResult, scheduledMaxAttempts, persistSessionGoal, isDeliveryHeld, deliveryHoldReady } = {}) => {
   let eventHandler = () => {};
   let statusHandler = () => {};
   const broadcasts = [];
@@ -138,8 +138,10 @@ const createRuntime = ({ dataDir = makeDataDir(), openCode = createOpenCode(), k
     dispatchQuietMs: 0,
     abortHoldMs: 50,
     beforeScheduledTaskSend,
+    validateScheduledTaskTarget,
     onScheduledTaskResult,
   };
+  if (scheduledMaxAttempts) options.scheduledMaxAttempts = scheduledMaxAttempts;
   if (retryDelayMs) options.retryDelayMs = retryDelayMs;
   if (resolveAutoSelection) options.resolveAutoSelection = resolveAutoSelection;
   if (now) options.now = now;
@@ -275,7 +277,7 @@ describe('scheduled task items', () => {
     { operation: 'model', status: 404 },
     { operation: 'model', status: 409 },
     { operation: 'target lookup', status: 503 },
-  ])('uses the ordinary retry policy for scheduled $operation failure $status', async ({ operation, status }) => {
+  ])('retries a scheduled $operation failure $status and reports why the prompt waits', async ({ operation, status }) => {
     const results = [];
     let checks = 0;
     const { runtime, openCode, emit } = createRuntime({
@@ -296,16 +298,85 @@ describe('scheduled task items', () => {
     await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'ordinary' }));
     await settle();
     expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(2);
-    expect(results).toEqual([]);
+    expect(results).toEqual(['queued']);
     expect(openCode.state.sent).toEqual([]);
     await expect(runtime.enqueue(SESSION, DIRECTORY, scheduled())).rejects.toMatchObject({ status: 409 });
     await vi.waitFor(() => {
       expect(checks).toBe(2);
-      expect(results).toEqual(['sent']);
+      expect(results).toEqual(['queued', 'sent']);
       expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['follow up']);
     });
     emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
     await vi.waitFor(() => expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['follow up', 'ordinary']));
+    runtime.stop();
+    await runtime.flush();
+  });
+
+  it('gives up on a scheduled prompt after the attempt limit and sends the message behind it', async () => {
+    const results = [];
+    const { runtime, openCode } = createRuntime({
+      retryDelayMs: () => 5,
+      scheduledMaxAttempts: 3,
+      onScheduledTaskResult: (_task, status, cause) => results.push({ status, cause }),
+    });
+    openCode.state.onPost = (pathname, body) => {
+      if (pathname.endsWith('/prompt') && body.text === 'follow up') openCode.state.failNext = /\/prompt$/;
+    };
+    await runtime.enqueue(SESSION, DIRECTORY, scheduled());
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'ordinary' }));
+    await vi.waitFor(() => expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['ordinary']));
+    expect(results.map((entry) => entry.status)).toEqual(['queued', 'queued', 'failed']);
+    expect(results.at(-1).cause).toContain('/prompt failed with 500');
+    expect(runtime.sessionSnapshot(SESSION).items).toEqual([]);
+    runtime.stop();
+    await runtime.flush();
+  });
+
+  it('keeps retrying an ordinary message past the scheduled attempt limit', async () => {
+    const { runtime, openCode } = createRuntime({ retryDelayMs: () => 5, scheduledMaxAttempts: 2 });
+    let failures = 0;
+    openCode.state.onPost = (pathname) => {
+      if (pathname.endsWith('/prompt') && failures < 4) {
+        failures += 1;
+        openCode.state.failNext = /\/prompt$/;
+      }
+    };
+    await runtime.enqueue(SESSION, DIRECTORY, item({ text: 'ordinary' }));
+    await vi.waitFor(() => expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(['ordinary']));
+    expect(failures).toBe(4);
+    runtime.stop();
+    await runtime.flush();
+  });
+
+  it.each([
+    { recovers: true, expected: ['queued', 'queued', 'sent'] },
+    { recovers: false, expected: ['queued', 'queued', 'failed'] },
+  ])('waits a bounded time for an OpenCode that does not answer, recovers=$recovers', async ({ recovers, expected }) => {
+    const results = [];
+    const openCode = createOpenCode();
+    const answer = openCode.fetchImpl;
+    let down = true;
+    let lookups = 0;
+    openCode.fetchImpl = vi.fn(async (...args) => {
+      if (down) throw new TypeError('fetch failed');
+      return answer(...args);
+    });
+    const { runtime } = createRuntime({
+      openCode,
+      retryDelayMs: () => 5,
+      scheduledMaxAttempts: 3,
+      validateScheduledTaskTarget: async () => {
+        lookups += 1;
+        if (recovers && lookups === 2) down = false;
+        if (down) throw Object.assign(new Error('OpenCode port is not available'), { statusCode: 503 });
+      },
+      onScheduledTaskResult: (_task, status, cause) => results.push({ status, cause }),
+    });
+    await runtime.enqueue(SESSION, DIRECTORY, scheduled());
+    await vi.waitFor(() => expect(results.map((entry) => entry.status)).toEqual(expected));
+    expect(results[0].cause).toBe('OpenCode port is not available');
+    expect(openCode.state.sent.map((entry) => entry.body.text)).toEqual(recovers ? ['follow up'] : []);
+    expect(runtime.sessionSnapshot(SESSION).items).toEqual([]);
     runtime.stop();
     await runtime.flush();
   });
@@ -888,6 +959,46 @@ describe('message queue runtime', () => {
     await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(0));
   });
 
+  it('[issue-5891] cancels exactly the enqueue it names, before or after admission', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    runtime.start();
+    openCode.state.active = { [SESSION]: { type: 'running' } };
+    const sibling = await runtime.enqueue(SESSION, DIRECTORY, item({ content: 'same', text: 'same' }), 'client-sibling');
+
+    // The cancel overtakes its own enqueue: the enqueue then stores nothing.
+    await runtime.cancelEnqueue(SESSION, 'client-early');
+    const early = await runtime.enqueue(SESSION, DIRECTORY, item({ content: 'same', text: 'same' }), 'client-early');
+    expect(early.itemId).toBeNull();
+
+    // The enqueue was admitted but its reply never reached the client.
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: 'same', text: 'same' }), 'client-late');
+    await runtime.cancelEnqueue(SESSION, 'client-late');
+    expect(runtime.sessionSnapshot(SESSION).items.map((entry) => entry.id)).toEqual([sibling.itemId]);
+
+    openCode.state.active = {};
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await replayAfterSend();
+    expect(sendPosts(openCode).map((entry) => entry.body.text)).toEqual(['same']);
+    await expect(runtime.cancelEnqueue(SESSION, 'client-sibling')).rejects.toMatchObject({ status: 409, message: 'message was already sent' });
+  });
+
+  it('refuses to cancel an enqueue whose delivery has started', async () => {
+    const { runtime, openCode, emit } = createRuntime();
+    runtime.start();
+    let release;
+    openCode.fetchImpl.mockImplementationOnce(async () => Response.json({ location: {}, data: {} }))
+      .mockImplementationOnce(async () => Response.json({ data: [], cursor: {} }))
+      .mockImplementationOnce(async () => new Response(null, { status: 204 }))
+      .mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(new Response(null, { status: 204 })); }));
+    const { itemId } = await runtime.enqueue(SESSION, DIRECTORY, item(), 'client-sending');
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION).sendingId).toBe(itemId));
+
+    await expect(runtime.cancelEnqueue(SESSION, 'client-sending')).rejects.toMatchObject({ status: 409, message: 'message is being sent' });
+    release();
+    await vi.waitFor(() => expect(runtime.sessionSnapshot(SESSION).items).toHaveLength(0));
+  });
+
   it('take hands back the full payload and leaves the rest queued', async () => {
     const { runtime } = createRuntime();
     runtime.start();
@@ -984,6 +1095,76 @@ describe('message queue runtime', () => {
     expect(sendPosts(openCode)).toEqual([{ path: `/api/session/${SESSION}/command`, body: { name: 'review', text: 'src' } }]);
   });
 
+  it('resolves a uniquely capitalized queued slash command to its registered spelling and keeps arguments verbatim', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    runtime.start();
+    openCode.state.commands = [{ name: 'reflect' }];
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/Reflect Auth Flow', text: '/Reflect Auth Flow' }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(1));
+    await replayAfterSend();
+    expect(sendPosts(openCode)).toEqual([
+      { path: `/api/session/${SESSION}/command`, body: { name: 'reflect', text: 'Auth Flow' } },
+    ]);
+  });
+
+  it('keeps a queued slash word followed by a newline or tab a plain prompt', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    runtime.start();
+    openCode.state.commands = [{ name: 'review' }];
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/review\nsrc', text: '/review\nsrc' }));
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/review\tsrc', text: '/review\tsrc' }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(1));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(2));
+    await replayAfterSend();
+    expect(sendPosts(openCode)).toEqual([
+      { path: `/api/session/${SESSION}/prompt`, body: { text: '/review\nsrc' } },
+      { path: `/api/session/${SESSION}/prompt`, body: { text: '/review\tsrc' } },
+    ]);
+  });
+
+  it('prefers exact match and leaves ambiguous case-only queued slash commands as plain prompts', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    runtime.start();
+    openCode.state.commands = [{ name: 'clash' }, { name: 'Clash' }];
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/Clash Exact', text: '/Clash Exact' }));
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/CLASH Keep Raw', text: '/CLASH Keep Raw' }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(1));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(2));
+    await replayAfterSend();
+    expect(sendPosts(openCode)).toEqual([
+      { path: `/api/session/${SESSION}/command`, body: { name: 'Clash', text: 'Exact' } },
+      { path: `/api/session/${SESSION}/prompt`, body: { text: '/CLASH Keep Raw' } },
+    ]);
+  });
+
+  it('does not route a queued non-exact command when an exact-case or conflicting-case skill exists', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    runtime.start();
+    openCode.state.commands = [{ name: 'reflect' }, { name: 'shared' }];
+    openCode.state.skills = [
+      { id: 'reflect-upper', name: 'Reflect' },
+      { id: 'shared-same', name: 'shared' },
+    ];
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/Reflect Exact Skill', text: '/Reflect Exact Skill' }));
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/REFLECT Conflict', text: '/REFLECT Conflict' }));
+    await runtime.enqueue(SESSION, DIRECTORY, item({ content: '/Shared Same Name', text: '/Shared Same Name' }));
+    for (let count = 1; count <= 3; count += 1) {
+      emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+      await vi.waitFor(() => expect(openCode.state.sent).toHaveLength(count));
+    }
+    await replayAfterSend();
+    expect(sendPosts(openCode)).toEqual([
+      { path: `/api/session/${SESSION}/prompt`, body: { text: '/Reflect Exact Skill' } },
+      { path: `/api/session/${SESSION}/prompt`, body: { text: '/REFLECT Conflict' } },
+      { path: `/api/session/${SESSION}/command`, body: { name: 'shared', text: 'Same Name' } },
+    ]);
+  });
+
   it('delivers captured context as synthetic messages, instructions first', async () => {
     const { runtime, openCode, emit, replayAfterSend } = createRuntime();
     runtime.start();
@@ -1022,6 +1203,25 @@ describe('message queue runtime', () => {
       files: [{ uri: 'data:text/plain,hi', name: 'f.txt' }],
       agents: [{ name: 'reviewer' }],
     });
+  });
+
+  it('delivers context a failed composer send already admitted under its own id, so OpenCode keeps one copy', async () => {
+    const { runtime, openCode, emit, replayAfterSend } = createRuntime();
+    const admittedBefore = 'msg_0000000000aaRecovered1';
+    openCode.state.admitted.add(admittedBefore);
+    runtime.start();
+    await runtime.enqueue(SESSION, DIRECTORY, item({
+      context: [
+        { kind: 'synthetic', text: 'conflict details', id: admittedBefore },
+        { kind: 'synthetic', text: 'conflict payload', id: 'msg_0000000000abRecovered2' },
+      ],
+    }));
+    emit({ type: 'session.status', properties: { sessionID: SESSION, status: { type: 'idle' } } });
+    await vi.waitFor(() => expect(openCode.state.sent.some((entry) => entry.path.endsWith('/prompt'))).toBe(true));
+    await replayAfterSend();
+
+    expect(sendPosts(openCode).filter((post) => post.path.endsWith('/synthetic')).map((post) => post.body.id)).toEqual([admittedBefore, 'msg_0000000000abRecovered2']);
+    expect([...openCode.state.admitted]).toEqual([admittedBefore, 'msg_0000000000abRecovered2']);
   });
 
   it('attaches mentioned skills OpenCode knows and names the rest', async () => {

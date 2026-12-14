@@ -21,6 +21,15 @@ stall Electron's main-process event loop. `worker-store.ts` spawns
 uncompiled Node test runners where `.ts` files import `.js` specifiers, it falls
 back to the in-process store.
 
+### Why the worker closes after ten quiet minutes
+
+The desktop server keeps running after the app quits, often overnight with
+nothing to index. The worker's isolate, its SQLite cache and the open file cost
+about 10 MB. `createIdleClosingStore` closes the worker once no call ran for
+ten minutes and opens it again for the next call; a call in flight always keeps
+it open, and a reopen waits for the previous close. The first open still
+happens when search starts, so a broken index is reported at once.
+
 ### Why the worker checks its input without zod
 
 `store-worker.ts` is its own isolate for as long as search is on, and anything it imports is loaded a second time there. zod alone took that isolate's heap from about 4 MB to 7 MB, for one check that `indexPath` is a non-empty string; a plain type check does the same.
@@ -277,3 +286,13 @@ afterwards; while search is on a new one starts at once.
 
 Repeated query keys arrive as arrays, so every field accepts the shape it may
 take.
+
+## Storage hygiene
+
+When backfill in `indexer.ts` deletes dropped sessions, it calls `optimizeFts()` (`INSERT INTO messages_fts(messages_fts) VALUES('optimize')`) once after the deletion pass. When `store.ts` closes, it checkpoints WAL (`PRAGMA wal_checkpoint(TRUNCATE)`) and runs `PRAGMA optimize` unless `skipMaintenance` is set (used by `deleteIndex()` right before unlinking the database).
+
+Freed pages go back to the disk only on the idle close (`close({ reclaimSpace: true })` from `createIdleClosingStore`), when at least 1024 pages are free. A new index file is created with `auto_vacuum = INCREMENTAL`, and the idle close gives back at most 8192 pages (32 MB at the default page size) with `PRAGMA incremental_vacuum`. An older file without that mode is rewritten once with `VACUUM` into it, and only when a quarter of it is free; the schema 5 migration's `VACUUM` converts it as well.
+
+### Why space comes back incrementally on the idle close and not with VACUUM on every close
+
+`store.close()` also runs on server shutdown and when search is toggled off, where a user waits for it, so those closes never reclaim. A full `VACUUM` rewrites the whole file: 0.3 s on a 116 MB index on an M-series Mac (measured 2026-12-09), seconds on a 560 MB index or a slow disk, and a call arriving meanwhile waits for it. An incremental step frees 32 MB in about 80 ms without the rewrite, and the next idle close continues. In practice the waste stays small, since new messages reuse freed pages (a long-lived real index measured 0.2% free), so the one-time rewrite of an older file waits until deletions leave a quarter of it unused. Settings had no compaction button added: it would sit beside Rebuild for a problem users rarely have.

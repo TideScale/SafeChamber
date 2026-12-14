@@ -46,6 +46,9 @@ const render = async (input: {
   activeId?: string | null;
   canAdd?: boolean;
   inUseWithoutCredential?: CredentialConnection['method'] | null;
+  renewingId?: string | null;
+  renewStates?: Readonly<Record<string, { status: 'renewed'; expires?: number } | { status: 'needs_signin'; methodID?: string } | { status: 'unsupported'; methodID?: string } | { status: 'failed' }>>;
+  onRenew?: (account: CredentialConnection) => void;
 }) => {
   const host = document.createElement('div');
   document.body.append(host);
@@ -63,11 +66,14 @@ const render = async (input: {
           activeId: input.activeId ?? null,
           unusedIds: new Set(),
           busyId: null,
+          renewingId: input.renewingId ?? null,
+          renewStates: input.renewStates,
           canSwitch: false,
           showActive: true,
           onActivate: () => {},
           onRename: () => {},
           onRemove: () => {},
+          onRenew: input.onRenew,
         } : undefined}
         canAdd={input.canAdd ?? true}
         inUseWithoutCredential={input.inUseWithoutCredential ?? null}
@@ -142,6 +148,27 @@ test('each card holds its own accounts and says which kind is in use', async () 
   expect(view.keyField()).toBeNull();
 });
 
+test('accounts with the same name show the day each was added', async () => {
+  // OpenCode's credential ids carry their creation time; two sign-ins to one Console workspace both carry its name.
+  const DAY = 86_400_000;
+  const noon = Math.floor(Date.now() / DAY) * DAY + DAY / 2;
+  const signIn = (addedAt: number): CredentialConnection => ({
+    type: 'credential',
+    id: `cred_${((BigInt(addedAt) * 0x1000n) & 0xffffffffffffn).toString(16).padStart(12, '0')}pg8JyxEgMM228b`,
+    label: 'Default',
+    method: 'oauth',
+  });
+  const added = (addedAt: number) => new Intl.DateTimeFormat('en-US', { dateStyle: 'medium' }).format(addedAt);
+  const view = await render({ credentials: [goKey, signIn(noon - 43 * DAY), signIn(noon - 23 * DAY)], activeId: null });
+
+  await view.click(view.card('OpenCode Console account'));
+  expect(view.host.textContent).toContain(`Signed in · added ${added(noon - 43 * DAY)}`);
+  expect(view.host.textContent).toContain(`Signed in · added ${added(noon - 23 * DAY)}`);
+
+  await view.click(view.card('API key'));
+  expect(view.host.textContent).not.toContain('API key · added');
+});
+
 test('a sign-in card with an account offers another behind Add account', async () => {
   const view = await render({ credentials: [goKey, consoleAccount], activeId: 'cred_key' });
 
@@ -208,4 +235,77 @@ test('while sign-in methods load, the section holds the place of an open API key
   expect(reserved?.querySelectorAll('input').length).toBe(1);
   expect(loaded.querySelectorAll('input').length).toBe(1);
   expect(reserved?.querySelectorAll('*').length).toBe(loaded.querySelectorAll('*').length);
+});
+
+test('an OAuth account offers Check / renew, shows renewal results, and swaps to in-place Sign in again when renewal fails or is unsupported', async () => {
+  const renewedIds: string[] = [];
+  const view = await render({
+    credentials: [goKey, consoleAccount],
+    activeId: 'cred_console',
+    onRenew: (account) => { renewedIds.push(account.id); },
+  });
+
+  await view.click(view.card('OpenCode Console account'));
+  await view.click(view.button('Check / renew'));
+  expect(renewedIds).toEqual(['cred_console']);
+
+  const renewedView = await render({
+    credentials: [goKey, consoleAccount],
+    activeId: 'cred_console',
+    renewStates: { cred_console: { status: 'renewed' } },
+    onRenew: () => {},
+  });
+  await renewedView.click(renewedView.card('OpenCode Console account'));
+  expect(renewedView.host.textContent).toContain('Sign-in renewed.');
+  expect(renewedView.button('Check / renew')).not.toBe(undefined);
+
+  const expiredView = await render({
+    credentials: [goKey, consoleAccount],
+    activeId: 'cred_console',
+    renewStates: { cred_console: { status: 'needs_signin', methodID: 'console' } },
+    onRenew: () => {},
+  });
+  await expiredView.click(expiredView.card('OpenCode Console account'));
+  expect(expiredView.host.textContent).toContain('Sign-in expired. Sign in again.');
+  expect(expiredView.button('Check / renew')).toBe(undefined);
+  expect(expiredView.button('Sign in again')).not.toBe(undefined);
+
+  const unsupportedView = await render({
+    credentials: [goKey, consoleAccount],
+    activeId: 'cred_console',
+    renewStates: { cred_console: { status: 'unsupported', methodID: 'console' } },
+    onRenew: () => {},
+  });
+  await unsupportedView.click(unsupportedView.card('OpenCode Console account'));
+  expect(unsupportedView.host.textContent).toContain('This sign-in can\'t be renewed here.');
+  expect(unsupportedView.button('Sign in again')).not.toBe(undefined);
+
+  const failedView = await render({
+    credentials: [goKey, consoleAccount],
+    activeId: 'cred_console',
+    renewStates: { cred_console: { status: 'failed' } },
+    onRenew: () => {},
+  });
+  await failedView.click(failedView.card('OpenCode Console account'));
+  expect(failedView.host.textContent).toContain('Couldn\'t check sign-in. Try again.');
+  expect(failedView.button('Check / renew')).not.toBe(undefined);
+
+  const enterpriseView = await render({
+    credentials: [consoleAccount],
+    activeId: 'cred_console',
+    canAdd: false,
+    onRenew: () => {},
+  });
+  expect(enterpriseView.button('Check / renew')).toBe(undefined);
+
+  // Live needs_auth status overrides a stale local "renewed" state.
+  const staleRenewedView = await render({
+    credentials: [{ ...consoleAccount, status: { status: 'needs_auth', message: 'Session expired' } }],
+    activeId: 'cred_console',
+    renewStates: { cred_console: { status: 'renewed' } },
+    onRenew: () => {},
+  });
+  await staleRenewedView.click(staleRenewedView.card('OpenCode Console account'));
+  expect(staleRenewedView.host.textContent).toContain('Session expired');
+  expect(staleRenewedView.host.textContent).not.toContain('Sign-in renewed.');
 });

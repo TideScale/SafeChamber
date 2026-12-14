@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ExtensionFoldersSection, ExtensionInstallFolders } from './ExtensionFoldersField';
+import { ExtensionProviderPermissions } from './ExtensionProviderPermissions';
 import { useInstallFolders } from './useInstallFolders';
 import { GuestApprovalDialog } from './GuestApprovalDialog';
 import { OpenCodePluginBanner } from './OpenCodePluginBanner';
@@ -28,8 +29,9 @@ import { SESSION_EVENT_LABEL_KEYS } from '@/lib/guests/session-event-labels';
 import { useEnterpriseMode } from '@/stores/useEnterprisePolicyStore';
 import { guestPackageIconSrc, resolveGuestIconName } from '@/lib/guests/icon';
 import { getGuestSourceUrl } from '@/lib/guests/source-url';
-import { approveGuestCapabilities, installGuest, setGuestEnabled, uninstallGuest, uploadGuestZip } from '@/lib/guests/install';
+import { installGuest, setGuestEnabled, uninstallGuest, uploadGuestZip } from '@/lib/guests/install';
 import { errorToastKey, updateErrorToastKey } from './extensionToasts';
+import { approveExtension } from './approveExtension';
 import { closeGuestTabsById } from '@/lib/guests/tabs';
 import { loadGuestCatalog } from '@/lib/guests/load-catalog';
 import { openCodePluginNotice } from '@/lib/guests/opencode-plugin';
@@ -60,7 +62,7 @@ const isZipFile = (file: File): boolean => file.name.toLowerCase().endsWith('.zi
 const WEBSITE_LOCALE_PATHS = {
   uk: 'uk', 'zh-CN': 'zh', 'zh-TW': 'zh', es: 'es', 'pt-BR': 'pt', ko: 'ko',
   pl: 'pl', fr: 'fr', ja: 'ja', de: 'de', tr: 'tr', nl: 'nl',
-  en: null, ar: null, he: null,
+  en: null, ar: null, he: null, it: null, gl: null,
 } as const satisfies Record<Locale, string | null>;
 
 const communityExtensionsUrl = (locale: Locale): string => {
@@ -506,16 +508,7 @@ const ExtensionDetail: React.FC<ExtensionHandlers & { guest: InstalledGuest; onB
           {guest.tracker ? (
             <p className="typography-meta text-foreground">{t('settings.extensions.service.providesTracker', { label: guest.tracker.label })}</p>
           ) : null}
-          {guest.quota ? (
-            <p className="typography-meta text-foreground">
-              {guest.quota.providers.length > 0
-                ? t('settings.extensions.service.providesQuota', { list: guest.quota.providers.join(', ') })
-                : t('settings.extensions.service.providesQuota.none')}
-            </p>
-          ) : null}
-          {guest.capabilities.requested.includes('opencode') ? (
-            <p className="typography-meta text-foreground">{t('settings.extensions.capability.opencode.detail')}</p>
-          ) : null}
+          <ExtensionProviderPermissions guest={guest} />
           {guest.service ? (
             <p className="typography-meta text-[var(--status-warning)]">{t('settings.extensions.service.warning')}</p>
           ) : null}
@@ -911,15 +904,7 @@ export const ExtensionsPage: React.FC = () => {
 
   const approve = async (guest: InstalledGuest) => {
     setBusy(true);
-    const ok = await approveGuestCapabilities(guest.id, guest.capabilities.requested);
-    setBusy(false);
-    if (!ok) {
-      toast.error(t('settings.extensions.toast.approveFailed'));
-      return;
-    }
-    setApproval(null);
-    toast.success(t('settings.extensions.toast.approved', { name: guest.name }));
-    await loadGuestCatalog();
+    await approveExtension(guest, { t, setApproval, settle: () => setBusy(false) });
   };
 
   const decline = async (guest: InstalledGuest) => {

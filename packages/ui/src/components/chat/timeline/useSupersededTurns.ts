@@ -3,23 +3,29 @@ import React from 'react';
 import { isOperatorChildSession } from '@/lib/sessionOperatorChild';
 import { useSurfaceAttention } from '@/hooks/useSurfaceAttention';
 import { isSurfaceAttended } from '@/lib/surfaceAttention';
-import { endSessionVisit, readVisitBaseline } from '@/sync/session-unread';
+import { beginSessionVisit, endSessionVisit, endSessionVisitSoon, readVisitBaseline } from '@/sync/session-unread';
 import { useGlobalSessionsStore } from '@/stores/useGlobalSessionsStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { startedReplyCommands } from '@/lib/opencode/reply-command';
+import { useSessionMessagesSelector } from '@/sync/sync-context';
 import { planExchanges } from '../lib/turns/exchanges';
 import type { SupersededTurns } from '../lib/turns/timelineRows';
 import type { RenderEntry } from './types';
 
-const isTurnHeld = (turnId: string): boolean => {
+export const isTurnHeld = (turnId: string): boolean => {
     const selection = document.getSelection();
     const anchor = selection && !selection.isCollapsed ? selection.anchorNode : null;
     const rows = document.querySelectorAll(`[data-turn-row="${CSS.escape(turnId)}"]`);
     return [...rows].some((row) => (anchor !== null && row.contains(anchor)) || row.querySelector('textarea, [contenteditable="true"]') !== null);
 };
 
-export const useSupersededTurns = (sessionKey: string, entries: readonly RenderEntry[]): SupersededTurns => {
+export const useSupersededTurns = (sessionKey: string, directory: string | undefined, entries: readonly RenderEntry[]): SupersededTurns => {
     const sessionPromptsAreOwn = useGlobalSessionsStore((state) => isOperatorChildSession(state.entityById.get(sessionKey)));
-    const plan = React.useMemo(() => planExchanges(entries, sessionPromptsAreOwn), [entries, sessionPromptsAreOwn]);
+    const startedCommands = useSessionMessagesSelector(sessionKey, directory, startedReplyCommands);
+    const plan = React.useMemo(
+        () => planExchanges(entries, sessionPromptsAreOwn, new Set(startedCommands ? startedCommands.split('\u0001') : [])),
+        [entries, sessionPromptsAreOwn, startedCommands],
+    );
     const [visit, setVisit] = React.useState(0);
     const witnessedRef = React.useRef({ sessionKey, turnIds: new Set<string>() });
     if (witnessedRef.current.sessionKey !== sessionKey) witnessedRef.current = { sessionKey, turnIds: new Set() };
@@ -39,13 +45,14 @@ export const useSupersededTurns = (sessionKey: string, entries: readonly RenderE
         }
         queueMicrotask(() => setVisit((current) => current + 1));
     }, () => {
+        beginSessionVisit(sessionKey);
         if (!leftRef.current) return;
         leftRef.current = false;
         setVisit((current) => current + 1);
     }, () => {
         leftRef.current = true;
         witnessedRef.current.turnIds.clear();
-        endSessionVisit(sessionKey);
+        endSessionVisitSoon(sessionKey);
     });
 
     const keepEarlierReplies = useUIStore((state) => state.keepEarlierReplies);

@@ -1,4 +1,5 @@
 import { isSessionNotFound, type MetadataDecider, type SessionMetadata } from '../openchamber-sessions/session-metadata-store.js';
+import { isRecord } from '../shared/object-guards.js';
 import type { SessionGoal } from './runtime.js';
 
 type GoalUpdate = (metadata: SessionMetadata | null | undefined) => SessionGoal | null;
@@ -36,6 +37,26 @@ export const createGoalPersistence = (
     }, { directory });
     return result.changed;
   };
+
+const patchesGoal = (patch: SessionMetadata | null) => {
+  const namespace = patch?.openchamber;
+  return isRecord(namespace) && 'goal' in namespace;
+};
+
+export const announceGoalPatch = (patch: SessionMetadata | null, notify: () => Promise<void>) => {
+  if (!patchesGoal(patch)) return;
+  void notify().catch((error) => console.warn('[session-goal] could not arm after a goal change:', error?.message ?? error));
+};
+
+export const announcingGoalPatches = (
+  update: (sessionId: string, decide: MetadataDecider, options: { directory?: string }) => Promise<{ changed: boolean; metadata: SessionMetadata }>,
+  notify: (sessionId: string, directory: string, metadata: SessionMetadata) => Promise<void>,
+) => async (sessionId: string, decide: MetadataDecider, options: { directory?: string } = {}) => {
+  let decided: SessionMetadata | null = null;
+  const result = await update(sessionId, (current) => (decided = decide(current)), options);
+  if (result.changed) announceGoalPatch(decided, () => notify(sessionId, options.directory ?? '', result.metadata));
+  return result;
+};
 
 export const createGoalInterruptions = ({ persistSessionGoal, parseGoalMetadata, recheckMs, onSettled }: {
   persistSessionGoal: PersistSessionGoal | null;
@@ -88,13 +109,13 @@ export const createGoalInterruptions = ({ persistSessionGoal, parseGoalMetadata,
     void run();
   };
 
-  const pause = (sessionId: string, directory: string) => {
+  const pause = (sessionId: string, directory: string, reason: 'abort' | 'archive') => {
     const tick = activeTicks.get(sessionId);
     if (tick) tick.aborted = true;
     persist(pauses, sessionId, directory, null, (goal) => {
       if (goal?.status !== 'active') return null;
-      return { ...goal, status: 'paused', statusReason: 'paused after abort', updatedAt: Date.now() };
-    }, 'pause after abort failed');
+      return { ...goal, status: 'paused', statusReason: `paused after ${reason}`, updatedAt: Date.now() };
+    }, `pause after ${reason} failed`);
   };
 
   const rollback = (sessionId: string, directory: string, written: SessionGoal) => {

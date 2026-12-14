@@ -29,15 +29,12 @@ import { registerBrowserController } from '@/lib/browser/controlClient';
 import { suggestFromHistory } from '@/lib/browser/history';
 import { selectBrowserHistory, useBrowserHistoryStore } from '@/stores/useBrowserHistoryStore';
 import {
-  DevTunnelUnavailableError,
-  isRemoteWebLoopbackUrl,
-  resolveBrowsableUrl,
-  resolveIframeBrowserUrl,
-  shouldTunnelLoopbackUrl,
-  toDisplayUrl,
+  canOpenFrameExternally, DevTunnelUnavailableError, frameExternalUrl, hubThatRefusedPreview, isRemoteWebLoopbackUrl, opensPreviewOutsideTheApp,
+  resolveBrowsableUrl, resolveIframeBrowserUrl, shouldTunnelLoopbackUrl, toDisplayUrl, tunnelsInThisBrowser,
 } from '@/lib/browser/devTunnel';
-import { spaceIdOfDirectory } from '@/lib/spaces/space-route';
-import { isCapacitorApp } from '@/lib/platform';
+import { spaceIdOfLocation } from '@/lib/locations/location';
+import { unreachableTitleKey, useMachineNameOf } from './previewPlaceHints';
+import { BrowserTunnelFailed } from './BrowserTunnelFailed';
 import { isPreviewFrameGuard, pushPreviewFrameGuard } from '@/lib/router/backGuard';
 import { useSpaceMarkLabel } from '@/lib/spaces/space-mark';
 import { Icon } from '@/components/icon/Icon';
@@ -70,6 +67,7 @@ import { isStageShown, useWebviewFocusGuard, type HoldPageFocus } from './useWeb
 import { usePageDrawn } from './usePageDrawn';
 import { useAgentInputMark } from './useAgentInputMark';
 import { useBrowserOpenTabRequests } from './useBrowserOpenTabRequests';
+import { BrowserAuthPrompt } from './BrowserAuthPrompt';
 
 export type BrowserPaneProps = {
   initialUrl: string;
@@ -93,14 +91,13 @@ const ZOOM_STEP = 0.5;
 const ZOOM_MIN = -3;
 const ZOOM_MAX = 4;
 const BROWSER_PARTITION = 'persist:openchamber-browser';
-const addressMarkOf = (directory: string, address: string, label: string): { icon: 'instance'; label: string } | undefined => (
-  spaceIdOfDirectory(directory) !== null && isLoopbackUrl(address) ? { icon: 'instance', label } : undefined
-);
-
 const AGENT_BROWSER_PARTITION = 'persist:openchamber-browser-agent';
 
+const addressMarkOf = (directory: string, address: string, label: string): { icon: 'instance'; label: string } | undefined => (
+  spaceIdOfLocation(directory) !== null && isLoopbackUrl(address) ? { icon: 'instance', label } : undefined
+);
 const browserPartitionOf = (directory: string, agentProfile = false): string => {
-  const spaceId = spaceIdOfDirectory(directory);
+  const spaceId = spaceIdOfLocation(directory);
   if (spaceId) return `openchamber-space-preview:${spaceId}`;
   return agentProfile ? AGENT_BROWSER_PARTITION : BROWSER_PARTITION;
 };
@@ -215,9 +212,9 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
   });
 
   const [tunnelFailedUrl, setTunnelFailedUrl] = React.useState<string | null>(null);
-  const [sessionReady, setSessionReady] = React.useState(spaceIdOfDirectory(directory) === null);
+  const [sessionReady, setSessionReady] = React.useState(spaceIdOfLocation(directory) === null);
   React.useEffect(() => {
-    const spaceId = spaceIdOfDirectory(directory);
+    const spaceId = spaceIdOfLocation(directory);
     if (spaceId === null) { setSessionReady(true); return; }
     let active = true;
     setSessionReady(false);
@@ -486,7 +483,7 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
 
   const stageUpload = React.useCallback((ticket: UploadTicket): Promise<string[]> => stageBrowserUpload(ticket, (files) => (
     invokeDesktopCommand<{ paths: string[] }>('desktop_browser_stage_upload', { files }).then((reply) => reply.paths)
-  )), []);
+  ), tabsDirectory), [tabsDirectory]);
 
   const performControlAction = React.useCallback(async (
     action: string,
@@ -711,16 +708,14 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
     return { title, url };
   }, []);
 
-  React.useEffect(
-    () => registerBrowserController({
-      tabId: tabID,
-      directory: tabDirectory,
-      ownerSessionId,
-      describe: describeTab,
-      run: runControlAction,
-    }),
-    [describeTab, ownerSessionId, runControlAction, tabDirectory, tabID],
-  );
+  React.useEffect(() => registerBrowserController({
+    tabId: tabID,
+    directory: tabDirectory,
+    ownerSessionId,
+    visible,
+    describe: describeTab,
+    run: runControlAction,
+  }), [describeTab, ownerSessionId, runControlAction, tabDirectory, tabID, visible]);
 
   React.useEffect(() => {
     const host = annotationHost;
@@ -917,7 +912,7 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
         onReload={handleReload}
         onOpenExternal={() => void openExternalUrl(navigation.url || address)}
         addressMark={addressMarkOf(directory, address, spaceMark ?? t('contextPanel.browser.spaceAddress'))}
-        canOpenExternal={spaceIdOfDirectory(directory) === null}
+        canOpenExternal={opensPreviewOutsideTheApp(directory)}
         canGoBack={navigation.canGoBack}
         canGoForward={navigation.canGoForward}
         isLoading={isLoading}
@@ -982,19 +977,7 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
             <span className="typography-micro text-muted-foreground">{t('contextPanel.browser.waitingForServerHint')}</span>
           </div>
         ) : null}
-        {tunnelFailedUrl ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background p-6 text-center">
-            {spaceIdOfDirectory(directory) !== null ? (
-              <Icon name="instance" className="size-8 text-muted-foreground opacity-70" aria-hidden="true" />
-            ) : null}
-            <span className="typography-ui-header text-foreground">{t('contextPanel.browser.tunnelFailed')}</span>
-            <span className="typography-micro text-muted-foreground">
-              {t(spaceIdOfDirectory(directory) !== null
-                ? 'contextPanel.browser.spaceTunnelFailedHint'
-                : 'contextPanel.browser.tunnelFailedHint', { url: tunnelFailedUrl })}
-            </span>
-          </div>
-        ) : null}
+        {tunnelFailedUrl ? <BrowserTunnelFailed directory={directory} url={tunnelFailedUrl} /> : null}
         {failed && !tunnelFailedUrl ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background p-6 text-center">
             <span className="typography-ui-header text-foreground">
@@ -1008,10 +991,9 @@ const WebviewBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tab
           </div>
         ) : null}
         {isLoading ? (
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden">
-            <div className="h-full w-1/3 bg-[var(--primary)]" />
-          </div>
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden"><div className="h-full w-1/3 bg-[var(--primary)]" /></div>
         ) : null}
+        <BrowserAuthPrompt webview={webviewElement} />
       </div>
     </div>
   );
@@ -1026,13 +1008,22 @@ const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabs
   const [address, setAddress] = React.useState(startUrl);
   const [loadedUrl, setLoadedUrl] = React.useState(resolveIframeBrowserUrl(startUrl, directory));
   const [unreachableUrl, setUnreachableUrl] = React.useState(
-    !isCapacitorApp() && isRemoteWebLoopbackUrl(startUrl, directory) ? startUrl : '',
+    isRemoteWebLoopbackUrl(startUrl, directory) && !tunnelsInThisBrowser(startUrl, directory) ? startUrl : '',
   );
   const [tunnelFailedUrl, setTunnelFailedUrl] = React.useState('');
+  const [tunnelFailure, setTunnelFailure] = React.useState<{ onlyOnHub: string | null; retryable: boolean }>({ onlyOnHub: null, retryable: true });
+  const failTunnel = React.useCallback((url: string, error: unknown) => {
+    setTunnelFailedUrl(url);
+    setTunnelFailure(error instanceof DevTunnelUnavailableError
+      ? { onlyOnHub: error.onlyOnHub, retryable: error.retryable }
+      : { onlyOnHub: null, retryable: true });
+  }, []);
+  const machineName = useMachineNameOf(directory);
+  const refusingHub = machineName !== null ? hubThatRefusedPreview() : null;
   const [resolvingTunnel, setResolvingTunnel] = React.useState(false);
   const navigationId = React.useRef(0);
   const frameGuard = React.useRef<{ id: string; url: string } | null>(null);
-  const insideSpace = spaceIdOfDirectory(directory) !== null;
+  const insideSpace = spaceIdOfLocation(directory) !== null;
   const spaceMark = useSpaceMarkLabel(directory);
   const [history, setHistory] = React.useState<string[]>(startUrl ? [startUrl] : []);
   const [historyIndex, setHistoryIndex] = React.useState(startUrl ? 0 : -1);
@@ -1060,7 +1051,7 @@ const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabs
     setUnreachableUrl('');
     setTunnelFailedUrl('');
     setResolvingTunnel(false);
-    if (!isCapacitorApp() || !isRemoteWebLoopbackUrl(url, directory)) {
+    if (!tunnelsInThisBrowser(url, directory)) {
       const resolved = resolveIframeBrowserUrl(url, directory);
       setLoadedUrl(resolved);
       setUnreachableUrl(resolved ? '' : url);
@@ -1071,15 +1062,15 @@ const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabs
       if (requestId !== navigationId.current) return;
       setLoadedUrl(resolved);
       setResolvingTunnel(false);
-    }).catch(() => {
+    }).catch((error: unknown) => {
       if (requestId !== navigationId.current) return;
-      setTunnelFailedUrl(url);
+      failTunnel(url, error);
       setResolvingTunnel(false);
     });
-  }, [directory]);
+  }, [directory, failTunnel]);
 
   React.useEffect(() => {
-    if (startUrl && isCapacitorApp() && isRemoteWebLoopbackUrl(startUrl, directory)) {
+    if (startUrl && tunnelsInThisBrowser(startUrl, directory)) {
       loadAddress(startUrl);
     }
     return () => { navigationId.current += 1; };
@@ -1166,7 +1157,7 @@ const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabs
 
   const reload = React.useCallback(() => {
     const current = history[historyIndex];
-    if (current && isCapacitorApp() && isRemoteWebLoopbackUrl(current, directory)) loadAddress(current);
+    if (current && tunnelsInThisBrowser(current, directory)) loadAddress(current);
     else bumpReload();
   }, [directory, history, historyIndex, loadAddress]);
 
@@ -1192,32 +1183,29 @@ const IframeBrowser: React.FC<BrowserPaneProps> = ({ initialUrl, directory: tabs
         onBack={goBack}
         onForward={() => goTo(historyIndex + 1)}
         onReload={reload}
-        onOpenExternal={() => void openExternalUrl(loadedUrl || address)}
+        onOpenExternal={() => void frameExternalUrl(address, loadedUrl, directory).then((url) => openExternalUrl(url), (error: unknown) => failTunnel(address, error))}
         addressMark={addressMarkOf(directory, address, spaceMark ?? t('contextPanel.browser.spaceAddress'))}
-        canOpenExternal={!unreachableUrl && !tunnelFailedUrl && !(isCapacitorApp() && isRemoteWebLoopbackUrl(address, directory))}
+        canOpenExternal={!unreachableUrl && !tunnelFailedUrl && canOpenFrameExternally(address, loadedUrl, directory)}
         canGoBack={historyIndex > 0 || (showHome && historyIndex === 0)}
         canGoForward={historyIndex < history.length - 1}
         isLoading={false}
       />
       <div className="relative min-h-0 flex-1 bg-background">
         {tunnelFailedUrl ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background p-6 text-center">
-            <span className="typography-ui-header text-foreground">{t('contextPanel.browser.tunnelFailed')}</span>
-            <span className="typography-micro text-muted-foreground">
-              {t(insideSpace ? 'contextPanel.browser.spaceTunnelFailedHint' : 'contextPanel.browser.tunnelFailedHint', { url: tunnelFailedUrl })}
-            </span>
-          </div>
+          <BrowserTunnelFailed directory={directory} url={tunnelFailedUrl} onlyOnHub={tunnelFailure.onlyOnHub} onRetry={tunnelFailure.retryable ? () => loadAddress(tunnelFailedUrl) : undefined} />
         ) : resolvingTunnel ? (
           <div className="absolute inset-0 flex items-center justify-center bg-background">
             <Spinner className="size-5 text-muted-foreground" aria-label={t('common.loading')} />
           </div>
+        ) : unreachableUrl && refusingHub ? (
+          <BrowserTunnelFailed directory={directory} url={unreachableUrl} onlyOnHub={refusingHub} />
         ) : unreachableUrl ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background p-6 text-center">
             {insideSpace ? (
               <Icon name="instance" className="size-8 text-muted-foreground opacity-70" aria-hidden="true" />
             ) : null}
             <span className="typography-ui-header text-foreground">
-              {t(insideSpace ? 'contextPanel.browser.spaceLoopback.title' : 'contextPanel.browser.remoteLoopback.title', { url: browserUrlLabel(unreachableUrl) })}
+              {t(unreachableTitleKey(directory), { url: browserUrlLabel(unreachableUrl), machine: machineName ?? '' })}
             </span>
             <span className="typography-micro text-muted-foreground">
               {t('contextPanel.browser.remoteLoopback.hint')}

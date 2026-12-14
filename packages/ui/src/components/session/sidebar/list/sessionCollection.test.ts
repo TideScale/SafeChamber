@@ -10,6 +10,7 @@ import {
   partitionSidebarSessions,
   projectSidebarActiveSessions,
   projectSidebarCollection,
+  withArchivedChildren,
 } from './sessionCollection';
 
 const session = (id: string, directory: string | null): Session => {
@@ -132,6 +133,21 @@ describe('projectSidebarActiveSessions', () => {
     expect(projectSidebarActiveSessions(input).map((entry) => entry.id)).toEqual(['parent', 'worker', 'grandchild']);
     expect(buildSidebarSessionProjection({ ...input, pinnedSessionIds: new Set(), sessionOrderRanks: new Map() })
       .childrenMap.get('parent')?.map((entry) => entry.id)).toEqual(['worker']);
+  });
+
+  test('orders a parent\'s children by last activity, newest first, across nesting links', () => {
+    const at = (base: Session, updated: number): Session => ({ ...base, time: { created: 1, updated } });
+    // Ids are unique to this test: the ordering keeps each session's first seen time.
+    const parent = at(session('order-parent', '/workspace/known'), 1);
+    const oldSubagent = at({ ...session('order-old-subagent', '/workspace/known'), parentID: 'order-parent' }, 2);
+    const review = at({ ...session('order-review', '/workspace/known'), metadata: { openchamber: { kind: 'review', originalSessionID: 'order-parent' } } }, 3);
+    const newSubagent = at({ ...session('order-new-subagent', '/workspace/known'), parentID: 'order-parent' }, 4);
+    const projection = buildSidebarSessionProjection({
+      globalActiveSessions: [parent, oldSubagent, review, newSubagent],
+      liveSessions: [], knownDirectories: new Set(['/workspace/known']), isVSCode: false,
+      pinnedSessionIds: new Set(), sessionOrderRanks: new Map(),
+    });
+    expect(projection.childrenMap.get('order-parent')?.map((entry) => entry.id)).toEqual(['order-new-subagent', 'order-review', 'order-old-subagent']);
   });
 
   test('hides archived sessions in unregistered directories too', () => {
@@ -260,6 +276,12 @@ describe('projectSidebarCollection', () => {
     expect(partitionSidebarSessions([promoted], false).chatSessions.map((entry) => entry.id)).toEqual(['fork']);
   });
 
+  test('leaves out the agents of a run that has no session, which open from the run instead', () => {
+    const runAgent = { ...session('run-agent', '/workspace/a'), metadata: { openchamber: { kind: 'workflow-agent', parentID: 'wf_run1', parentKind: 'run' } } };
+    const project = session('project', '/workspace/a');
+    expect(partitionSidebarSessions([runAgent, project], false).projectSessions.map((entry) => entry.id)).toEqual(['project']);
+  });
+
   test('keeps workflow agents in the hierarchy, where their requests count for the parent', () => {
     const parent = { ...session('parent', '/workspace/a'), time: { created: 1, updated: 1 } };
     const subagent = { ...session('subagent', '/workspace/a'), parentID: 'parent', time: { created: 2, updated: 2 } };
@@ -335,6 +357,24 @@ describe('getDescendantIds', () => {
 
     expect(getDescendantIds(childrenMap, 'root')).toEqual(['a', 'b', 'c']);
     expect(new Set(getDescendantIds(childrenMap, 'root')).size).toBe(3);
+  });
+});
+
+describe('withArchivedChildren', () => {
+  const child = (id: string, parentID: string): Session => ({ ...session(id, '/workspace'), parentID });
+
+  test('lists each archived child once however often the archived list changes', () => {
+    const live = child('live', 'root');
+    const activeChildren = new Map([['root', [live]], ['other', [child('other-live', 'other')]]]);
+    const archived = [child('archived-a', 'root'), child('archived-b', 'root'), child('orphan', 'gone')];
+
+    withArchivedChildren(activeChildren, archived);
+    const children = withArchivedChildren(activeChildren, [...archived]);
+
+    expect(children.get('root')?.map((entry) => entry.id)).toEqual(['live', 'archived-a', 'archived-b']);
+    expect(children.get('gone')?.map((entry) => entry.id)).toEqual(['orphan']);
+    expect(activeChildren.get('root')).toEqual([live]);
+    expect(children.get('other')).toBe(activeChildren.get('other'));
   });
 });
 

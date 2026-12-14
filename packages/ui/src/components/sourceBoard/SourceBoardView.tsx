@@ -25,9 +25,10 @@ import {
     type ReferencePickerItem,
     type ReferencePickerSelection,
 } from '@/components/references/referencePickerItems';
+import { branchWriteAllowed } from '@/components/references/referenceControls';
 import { itemDirectory } from '@/components/references/acrossRepositories';
 import { usePreviewReturnScroll } from '@/components/references/usePreviewReturnScroll';
-import { forgetRepositoryPullStatus, forgetRepositoryPullStatuses, useRepositoryAcrossReferenceList, useTrackerItemDetail, useRepositoryHostProvider, useRepositoryReadContext, useRepositoryReferenceList } from '@/components/references/referenceSources';
+import { forgetRepositoryPullStatus, forgetRepositoryPullStatuses, refreshTrackerBoard, useRepositoryAcrossReferenceList, useTrackerItemDetail, useRepositoryHostProvider, useRepositoryReadContext, useRepositoryReferenceList } from '@/components/references/referenceSources';
 import { openExternalUrl } from '@/lib/url';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
@@ -59,7 +60,7 @@ import { useSessionUIStore } from '@/sync/session-ui-store';
 
 import { SourceBoardActions, SourceBoardPullLinks, SourceBoardReviewDraft, SourceBoardStateMenuItems, type SourceBoardProject } from './SourceBoardActions';
 import { SourceBoardTrackerStatus } from './SourceBoardTrackerStatus';
-import { SourceBoardReply } from './SourceBoardReply';
+import { SourceBoardReply, SourceBoardTrackerReply } from './SourceBoardReply';
 import { SourceBoardAcrossNote } from './SourceBoardAcrossNote';
 import { SourceBoardChecksDialog } from './SourceBoardChecksDialog';
 import { SourceBoardAssignees, SourceBoardLabels, SourceBoardReviewerPicker } from './SourceBoardMetaEditors';
@@ -343,7 +344,7 @@ const SourceBoardBody: React.FC<{
     const tracker = trackerOfSource(tab);
     const repositoryFocus = useSourceBoardStore((state) => (tab === 'repository' ? state.repositoryFocus : null));
     const [pinnedLink, setPinnedLink] = React.useState<{ kind: RepositoryReferenceKind; url: string; focus?: typeof repositoryFocus } | null>(null);
-    const [pinnedTrackerId, setPinnedTrackerId] = React.useState<string | null>(null);
+    const [pinnedTracker, setPinnedTracker] = React.useState<{ id: string; instance: string; url: string } | null>(null);
     const [pinRequest, setPinRequest] = React.useState(0);
     const projectRoot = project ? normalizeProjectPath(project.path) : null;
     const pinnedLinkFolder = useLinkRepository(projectRoot ?? '', pinnedLink?.url ?? '', {
@@ -386,13 +387,13 @@ const SourceBoardBody: React.FC<{
         linked: true,
     });
     const pinnedOutsideItem = asksOutside ? pinnedOutside.items.find(namesPinnedLink) ?? null : null;
-    const { detail: pinnedTracker, followed: pinnedTrackerFollowed } = useTrackerItemDetail(
-        tracker && pinnedTrackerId ? { provider: tracker, id: pinnedTrackerId, identifier: pinnedTrackerId } : null,
+    const { detail: pinnedTrackerDetail, followed: pinnedTrackerFollowed } = useTrackerItemDetail(
+        tracker && pinnedTracker ? { provider: tracker, id: pinnedTracker.id, identifier: pinnedTracker.id, instance: pinnedTracker.instance } : null,
         true,
     );
     const pinnedReference = tab === 'repository' ? pinnedAskedItem ?? pinnedOutsideItem : null;
     const pinnedFolder = pinnedOutsideItem ? outsideDirectory : allRepositories ? pinnedAcrossItem?.directory : pinnedDirectory;
-    const pinnedTrackerItem = tracker && pinnedTracker.status === 'ready' ? pinnedTracker.value : null;
+    const pinnedTrackerItem = tracker && pinnedTrackerDetail.status === 'ready' ? pinnedTrackerDetail.value : null;
     const pinnedItem = React.useMemo<ReferencePickerItem | null>(() => {
         if (pinnedReference) return { source: 'repository', reference: pinnedReference, directory: pinnedFolder ?? undefined };
         if (pinnedTrackerItem) return { source: 'tracker', provider: pinnedTrackerItem.provider, item: pinnedTrackerItem };
@@ -417,13 +418,13 @@ const SourceBoardBody: React.FC<{
     const { previewItem, setQuery, selectRepositoryKind, showItem } = browser;
     const shownPinRequestRef = React.useRef(0);
     const trackerFocus = useSourceBoardStore((state) => (
-        tracker && state.trackerFocus?.provider === tracker ? state.trackerFocus.identifier : null
+        tracker && state.trackerFocus?.provider === tracker ? state.trackerFocus : null
     ));
     React.useEffect(() => {
         if (!trackerFocus) return;
         setPinRequest((request) => request + 1);
         setQuery('');
-        setPinnedTrackerId(trackerFocus);
+        setPinnedTracker({ id: trackerFocus.identifier, instance: trackerFocus.instance, url: trackerFocus.url });
         useSourceBoardStore.getState().clearTrackerFocus();
     }, [trackerFocus, setQuery]);
     const takenRepositoryFocusRef = React.useRef<typeof repositoryFocus>(null);
@@ -453,12 +454,12 @@ const SourceBoardBody: React.FC<{
         if (pinnedLink.focus && focus === pinnedLink.focus) useSourceBoardStore.getState().clearRepositoryFocus();
         setPinnedLink(null);
     }, [allRepositories, pinnedLink, pinnedLinkFolder.status, pinnedLinkStatus, pinnedReference]);
-    const pinnedTrackerStatus = pinnedTracker.status;
+    const pinnedTrackerStatus = pinnedTrackerDetail.status;
     React.useEffect(() => {
-        if (!pinnedTrackerId || pinnedTrackerStatus !== 'error') return;
-        setQuery(pinnedTrackerId);
-        setPinnedTrackerId(null);
-    }, [pinnedTrackerId, pinnedTrackerStatus, setQuery]);
+        if (!pinnedTracker || pinnedTrackerStatus !== 'error') return;
+        setQuery(pinnedTracker.url);
+        setPinnedTracker(null);
+    }, [pinnedTracker, pinnedTrackerStatus, setQuery]);
     const currentDirectory = useEffectiveDirectory();
     const worktreesByProject = useSessionUIStore((state) => state.availableWorktreesByProject);
     const [worktreeRequest, setWorktreeRequest] = React.useState<
@@ -474,7 +475,7 @@ const SourceBoardBody: React.FC<{
     const [trackerProjectChoice, setTrackerProjectChoice] = React.useState<{ itemKey: string; projectId: string } | null>(null);
     const trackerItemKey = previewItem?.source === 'tracker' ? referencePickerItemKey(previewItem) : null;
     const trackerProjectOverride = trackerProjectChoice && trackerProjectChoice.itemKey === trackerItemKey ? trackerProjectChoice.projectId : null;
-    const mappedPath = previewItem?.source === 'tracker' ? resolveTrackerMappedProjectPath(mapping, previewItem.item.container) : null;
+    const mappedPath = previewItem?.source === 'tracker' ? resolveTrackerMappedProjectPath(mapping, (browser.shownTrackerItem ?? previewItem.item).container) : null;
     const mappedProject = mappedPath ? projects.find((entry) => normalizeProjectPath(entry.path) === normalizeProjectPath(mappedPath)) ?? null : null;
     const actionProjectEntry = tracker
         ? projects.find((entry) => entry.id === trackerProjectOverride) ?? mappedProject ?? project
@@ -536,7 +537,7 @@ const SourceBoardBody: React.FC<{
             project={actionProject}
             context={readContext}
             onStartWorktree={(target, selection) => setWorktreeRequest({ project: target, selection })}
-            onChanged={refreshRepositoryItem} branchWriteAccess={readyValue(browser.repositoryDetail)?.branchWriteAccess}
+            onChanged={refreshRepositoryItem} branchWriteAccess={branchWriteAllowed(browser.repositoryDetail)}
             startIn={startIn}
             onLeave={onLeave}
             worktreeAvailable={!readsNestedRepository && !previewLinked}
@@ -563,9 +564,6 @@ const SourceBoardBody: React.FC<{
         />
     ) : null;
 
-    const previewDiscussion = previewItem?.source === 'repository' && previewItem.reference.kind === 'discussion' && browser.repositoryDetail.status === 'ready'
-        ? browser.repositoryDetail.value.discussion
-        : undefined;
     const writableReference = previewItem?.source === 'repository' && context ? { context, reference: previewItem.reference } : null;
     const saveText = writableReference ? async (input: { title: string; body: string }) => {
         await updateRepositoryItemText(sourceControl, writableReference.context, writableReference.reference, input);
@@ -602,7 +600,7 @@ const SourceBoardBody: React.FC<{
         setListRefreshing(true);
         try {
             if (tracker) {
-                await trackers?.refreshListReads(tracker).catch(() => undefined);
+                await refreshTrackerBoard(trackers, tracker);
             } else {
                 if (listContext) await sourceControl.refreshProviderReads(listContext, { lists: true }).catch(() => undefined);
                 forgetRepositoryPullStatuses();
@@ -658,7 +656,7 @@ const SourceBoardBody: React.FC<{
             threadActions={threadActions}
             commentActions={commentActions}
             stateMenu={previewItem?.source === 'repository' && context
-                && canChangeReferenceState(previewItem.reference, readyValue(browser.repositoryDetail)) ? (
+                && canChangeReferenceState(previewItem.reference, browser.repositoryDetail) ? (
                 <SourceBoardStateMenuItems item={previewItem} context={context} writeAccess={readyValue(browser.repositoryDetail)?.writeAccess} onChanged={refreshRepositoryItem} />
             ) : undefined}
             commentAttachments={previewItem?.source === 'repository'
@@ -697,7 +695,7 @@ const SourceBoardBody: React.FC<{
                     ) : null}
                 </span>
             ) : undefined}
-            reply={previewItem?.source === 'repository' && context && previewDiscussion?.canComment !== false ? (
+            reply={previewItem?.source === 'tracker' ? <SourceBoardTrackerReply key={referencePickerItemKey(previewItem)} item={browser.shownTrackerItem ?? previewItem.item} descriptor={browser.trackerDescriptor} onRefresh={browser.refreshTrackerDetail} /> : previewItem?.source === 'repository' && context ? (
                 <SourceBoardReply
                     key={referencePickerItemKey(previewItem)}
                     reference={previewItem.reference}

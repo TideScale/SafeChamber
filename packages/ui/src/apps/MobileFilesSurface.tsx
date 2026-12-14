@@ -18,7 +18,7 @@ import { AUTO_RELIST_MAX_ENTRIES, useFileTreeChanges, type FileTreeChangeBatch }
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { getRuntimeKey } from '@/lib/runtime-switch';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
-import { useDraftSpaceTarget } from '@/lib/spaces/useDraftSpaceTarget';
+import { useDraftRemoteTarget } from '@/lib/locations/useDraftRemoteTarget';
 import { panelContentDirectory } from '@/lib/spaces/space-creation-requests';
 import { SpacePreparing } from '@/components/session/spaces/SpacePreparing';
 import { useI18n } from '@/lib/i18n';
@@ -39,8 +39,9 @@ import { runGuestAction } from '@/lib/guests/run-action';
 import { MobileRowMenu } from './mobileSidebar/MobileRowMenu';
 import { mobileFilesList, type MobileFilesListedFor, type MobileFilesRoute } from './mobileFilesList';
 import { MOBILE_HEADER_BUTTON_CLASS, MOBILE_HEADER_CLASS, MOBILE_HEADER_TITLE_CLASS } from '@/components/ui/mobileHeader';
+import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 
-const LazyFilesEditor = React.lazy(() =>
+const LazyFilesEditor = lazyWithChunkRecovery(() =>
   import('@/components/views/FilesView').then((module) => ({ default: module.FilesView })),
 );
 
@@ -86,7 +87,7 @@ type MobileFilesSurfaceProps = {
 };
 
 export const MobileFilesSurface: React.FC<MobileFilesSurfaceProps> = ({ onClose, visible = true }) => {
-  const draftSpace = useDraftSpaceTarget();
+  const draftSpace = useDraftRemoteTarget();
   const root = normalizePath(panelContentDirectory(draftSpace, useEffectiveDirectory()));
   if (draftSpace?.kind === 'preparing') return <SpacePreparing />;
   return <MobileFilesSurfaceForRoot key={root} root={root} onClose={onClose} visible={visible} />;

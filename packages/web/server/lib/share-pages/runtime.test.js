@@ -6,7 +6,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ANSWER_AAD, DOCUMENT_AAD, deriveShareKeys, fromBase64Url, openJson, sealJson, toBase64Url } from './crypto.js';
-import { createSharePagesRuntime, parseShareRequest } from './runtime.js';
+import { createSharePagesRuntime } from './runtime.js';
+import { parseShareRequest } from './share-input.js';
 import { createSharePageStore, shareGroupId } from './store.js';
 
 const directories = [];
@@ -71,11 +72,17 @@ const createHarness = async ({ dataDir, relayFake = createFakeRelay(), available
   const store = {
     ...diskStore,
     save: async (group) => {
-      if (failSaves()) throw new Error('disk full');
+      if (await failSaves(group)) throw new Error('disk full');
       return diskStore.save(group);
     },
   };
   const broadcast = vi.fn();
+  const heartbeats = new Map();
+  const setIntervalImpl = (callback, delay) => {
+    const handle = { unref() {} };
+    heartbeats.set(handle, { callback, delay });
+    return handle;
+  };
   let clock = new Date(2026, 10, 13, 17, 0).getTime();
   const runtime = createSharePagesRuntime({
     crypto,
@@ -89,23 +96,47 @@ const createHarness = async ({ dataDir, relayFake = createFakeRelay(), available
     resolveRelayBase: async () => BASE,
     now: () => clock,
     sleep: async () => {},
-    setIntervalImpl: () => ({ unref() {} }),
+    setIntervalImpl,
+    clearIntervalImpl: (handle) => heartbeats.delete(handle),
     logger: { warn: () => {} },
   });
-  return { runtime, store, broadcast, postSynthetic, onAnswerDelivered, relayFake, directory, advance: (ms) => { clock += ms; } };
+  return { runtime, store, broadcast, postSynthetic, onAnswerDelivered, relayFake, directory, heartbeats, advance: (ms) => { clock += ms; } };
 };
 
 const share = (input) => parseShareRequest({ recipients: ['Юля', 'Denis'], ...input });
 
 describe('parseShareRequest', () => {
-  it('reads the documented shape and JSON text of it', () => {
+  it('reads the documented shape, JSON text of it, and fields sent as text', () => {
     expect(parseShareRequest('{"recipients":[" Yulia "],"expectAnswer":false}')).toEqual({
-      recipients: ['Yulia'], summary: null, expectAnswer: false, expiresInHours: undefined,
+      recipients: [{ label: 'Yulia', email: null }], summary: null, expectAnswer: false, expiresInHours: undefined, message: null, plan: null,
     });
+    expect(parseShareRequest({ recipients: 'Yulia' }).recipients).toEqual([{ label: 'Yulia', email: null }]);
+    const two = [{ label: 'Yulia', email: null }, { label: 'Denis', email: null }];
+    expect(parseShareRequest({ recipients: 'Yulia\n Denis \n\n' }).recipients).toEqual(two);
+    expect(parseShareRequest({ recipients: '[" Yulia ", "Denis"]' }).recipients).toEqual(two);
+    expect(parseShareRequest({ recipients: 'Yulia', expectAnswer: 'false', expiresInHours: '4' })).toMatchObject({ expectAnswer: false, expiresInHours: 4 });
+  });
+
+  it('reads emails, a message and a plan', () => {
+    expect(parseShareRequest({ recipients: ['Yulia <Yulia@Example.com>', 'denis@example.com', 'Olha'], message: ' Hi ' })).toMatchObject({
+      recipients: [{ label: 'Yulia', email: 'yulia@example.com' }, { label: 'denis@example.com', email: 'denis@example.com' }, { label: 'Olha', email: null }],
+      message: 'Hi',
+      plan: null,
+    });
+    expect(parseShareRequest({ recipients: ['Y'], plan: { steps: [{ title: 'One' }, { id: 'x', title: 'Two', detail: 'More' }] } }).plan).toEqual([
+      { id: 's1', title: 'One', detail: null }, { id: 'x', title: 'Two', detail: 'More' },
+    ]);
+    expect(() => parseShareRequest({ recipients: ['Y'], plan: { steps: [{ id: 'a', title: 'One' }, { id: 'a', title: 'Two' }] } })).toThrow(/twice/);
+    expect(() => parseShareRequest({ recipients: ['Y'], plan: { steps: [] } })).toThrow(/1 to 60 steps/);
+    expect(() => parseShareRequest({ recipients: ['Y'], message: 'x'.repeat(20_001) })).toThrow(/at most 20000/);
+    expect(() => parseShareRequest({ recipients: ['a@b.co', 'A <a@b.co>'] })).toThrow(/twice/);
   });
 
   it('refuses no one, too many, a name twice, and a bad expiry', () => {
     expect(() => parseShareRequest({ recipients: [] })).toThrow(/recipients is required/);
+    expect(() => parseShareRequest({ recipients: ' \n ' })).toThrow(/recipients is required/);
+    expect(() => parseShareRequest({ recipients: '[Yulia' })).toThrow(/recipients is required/);
+    expect(() => parseShareRequest({ recipients: 'Y', expiresInHours: '0' })).toThrow(/at least 1/);
     expect(() => parseShareRequest({ recipients: Array.from({ length: 11 }, (_, index) => `P${index}`) })).toThrow(/limit is 10/);
     expect(() => parseShareRequest({ recipients: ['Yulia', 'yulia'] })).toThrow(/twice/);
     expect(() => parseShareRequest({ recipients: ['Y'], expiresInHours: 0 })).toThrow(/at least 1/);
@@ -114,13 +145,67 @@ describe('parseShareRequest', () => {
 });
 
 describe('share pages runtime', () => {
+  it('runs the heartbeat only while a share is live, including after restart', async () => {
+    const first = await createHarness();
+    await first.runtime.start();
+    expect(first.heartbeats.size).toBe(0);
+    const publish = async (runtime, callId) => {
+      await runtime.createGroup({ sessionId: 'ses_1', callId, title: 'Review', share: share({ recipients: ['Denis'] }) });
+      await runtime.uploadDocument('ses_1', callId, { html: '<p>Review</p>' });
+    };
+    await publish(first.runtime, 'call_1');
+    expect([...first.heartbeats.values()].map(({ delay }) => delay)).toEqual([15_000]);
+
+    const { runtime, relayFake, heartbeats, advance } = await createHarness({ dataDir: first.directory, relayFake: first.relayFake });
+    await runtime.start();
+    expect(heartbeats.size).toBe(1);
+    expect(relayFake.relay.states).toHaveBeenCalledTimes(1);
+    advance(46_000);
+    await [...heartbeats.values()][0].callback();
+    expect(relayFake.relay.states).toHaveBeenCalledTimes(2);
+    await runtime.cancelRecipient('ses_1', 'call_1', 'r1');
+    expect(heartbeats.size).toBe(0);
+    await publish(runtime, 'call_2');
+    expect(heartbeats.size).toBe(1);
+  });
+
+  it('keeps checking a live share if saving its expiry fails during a heartbeat', async () => {
+    const savingExpiry = Promise.withResolvers();
+    const finishSave = Promise.withResolvers();
+    const { runtime, heartbeats, relayFake, advance } = await createHarness({
+      failSaves: async (group) => {
+        if (group.recipients[0].status !== 'expired') return false;
+        savingExpiry.resolve();
+        return finishSave.promise;
+      },
+    });
+    await runtime.createGroup({ sessionId: 's', callId: 'c', title: 'Review', share: share({ recipients: ['Denis'] }) });
+    await runtime.uploadDocument('s', 'c', { html: '<p>Review</p>' });
+    const [remote] = relayFake.shares.values();
+    remote.status = 'expired';
+    const poll = runtime.poll();
+    await savingExpiry.promise;
+    await [...heartbeats.values()][0].callback();
+    finishSave.resolve(true);
+    await poll;
+    expect(heartbeats.size).toBe(1);
+    expect((await runtime.getGroup('s', 'c')).recipients[0].status).toBe('open');
+    remote.status = 'open';
+    advance(60_000);
+    await [...heartbeats.values()][0].callback();
+    expect(relayFake.relay.states).toHaveBeenCalledTimes(2);
+  });
+
   it('uploads one sealed page per recipient, delivers an answer into the session, and closes it', async () => {
     const harness = await createHarness();
     const { runtime, relayFake, postSynthetic, broadcast } = harness;
 
     const created = await runtime.createGroup({ sessionId: 'ses_1', callId: 'call_1', title: 'Schema', share: share() });
     // Fri 17:00 + two working days.
-    expect(created).toEqual({ recipients: ['Юля', 'Denis'], expiresAt: new Date(2026, 10, 17, 17, 0).getTime() });
+    expect(created).toEqual({
+      recipients: [{ label: 'Юля', status: 'preparing' }, { label: 'Denis', status: 'preparing' }],
+      expiresAt: new Date(2026, 10, 17, 17, 0).getTime(),
+    });
     const preparing = await runtime.getGroup('ses_1', 'call_1');
     expect(preparing.documentState).toBe('preparing');
     expect(preparing.recipients.map(({ status, link, pin }) => ({ status, link, pin }))).toEqual([
@@ -180,18 +265,18 @@ describe('share pages runtime', () => {
     expect(await runtime.preview('ses_1', 'call_2')).toEqual({ html: '<p>A</p>' });
   });
 
-  it('seals the page source with the document, for every recipient including a retried one', async () => {
+  it('seals the document title and source for every recipient, including a retried one', async () => {
     const { runtime, relayFake } = await createHarness();
-    await runtime.createGroup({ sessionId: 'ses_1', callId: 'call_src', title: 'T', share: share() });
+    await runtime.createGroup({ sessionId: 'ses_1', callId: 'call_src', title: 'Page', share: share() });
     relayFake.failNext.add('create');
     const source = { format: 'html', text: '<h1>Q3</h1>', summary: 'Q3 numbers' };
-    const first = await runtime.uploadDocument('ses_1', 'call_src', { html: '<p>A</p>', source: { ...source, extra: 1 } });
+    const first = await runtime.uploadDocument('ses_1', 'call_src', { title: 'Q3 Budget', html: '<p>A</p>', source: { ...source, extra: 1 } });
     const second = await runtime.uploadDocument('ses_1', 'call_src', { html: '<p>B</p>' });
     for (const recipient of [first.recipients[1], second.recipients[0]]) {
       const [url, key] = recipient.link.split('#');
       const keys = await deriveShareKeys(fromBase64Url(key), recipient.pin);
       const document = await openJson(keys.encKey, relayFake.shares.get(url.split('/p/')[1]).blob, DOCUMENT_AAD);
-      expect(document).toEqual({ v: 1, title: 'T', html: '<p>A</p>', source });
+      expect(document).toEqual({ v: 1, title: 'Q3 Budget', html: '<p>A</p>', source });
     }
   });
 
@@ -208,24 +293,31 @@ describe('share pages runtime', () => {
     expect((await runtime.getGroup('ses_1', 'call_3')).recipients[0].status).toBe('answered');
   });
 
-  it('delivers an answer it decrypted before a restart', async () => {
+  it.each([404, 409])('keeps an answer pending across a restart and a %s refusal until OpenCode accepts it', async (status) => {
     const failing = vi.fn(async () => { throw Object.assign(new Error('down'), { status: 503 }); });
     const first = await createHarness({ postSynthetic: failing });
     await first.runtime.createGroup({ sessionId: 'ses_1', callId: 'call_4', title: 'T', share: share({ recipients: ['Yulia'] }) });
     const { recipients } = await first.runtime.uploadDocument('ses_1', 'call_4', { html: '<p>A</p>' });
+    expect(await first.runtime.hasPendingAnswer('ses_1')).toBe(true);
+    expect(await first.runtime.hasPendingAnswer('ses_unrelated')).toBe(false);
     await first.relayFake.answer(recipients[0].link, recipients[0].pin, { data: null, summary: 'ok' });
     await first.runtime.poll();
     expect(failing).toHaveBeenCalledTimes(4);
     const messageId = failing.mock.calls[0][1].id;
 
-    // Another process on the same data dir; OpenCode answers now, with 409 for an id it admitted.
-    const postSynthetic = vi.fn(async () => { throw Object.assign(new Error('dup'), { status: 409 }); });
+    const postSynthetic = vi.fn().mockRejectedValueOnce(Object.assign(new Error('refused'), { status })).mockResolvedValue(undefined);
     const second = await createHarness({ dataDir: first.directory, relayFake: first.relayFake, postSynthetic });
     await second.runtime.start();
     expect(postSynthetic).toHaveBeenCalledTimes(1);
     expect(postSynthetic.mock.calls[0][1].id).toBe(messageId);
-    const group = await second.store.get(shareGroupId(crypto, 'ses_1', 'call_4'));
+    const id = shareGroupId(crypto, 'ses_1', 'call_4');
+    expect((await second.store.get(id)).recipients[0]).toMatchObject({ delivery: { delivered: false }, relayClosed: false });
+    expect(await second.runtime.hasPendingAnswer('ses_1')).toBe(true);
+    await second.runtime.poll();
+    expect(postSynthetic.mock.calls[1][1].id).toBe(messageId);
+    const group = await second.store.get(id);
     expect(group.recipients[0]).toMatchObject({ delivery: { delivered: true }, relayClosed: true });
+    expect(await second.runtime.hasPendingAnswer('ses_1')).toBe(false);
   });
 
   it('refuses to share while unavailable, and does not reach a relay it may not use', async () => {
@@ -237,10 +329,26 @@ describe('share pages runtime', () => {
     const harness = await createHarness({ allowed: () => allowed });
     await harness.runtime.createGroup({ sessionId: 's', callId: 'c', title: 'T', share: share() });
     allowed = false;
-    await expect(harness.runtime.uploadDocument('s', 'c', { html: '<p>A</p>' })).rejects.toMatchObject({ statusCode: 403, code: 'enterprise_mode' });
+    await expect(harness.runtime.uploadDocument('s', 'c', { html: '<p>A</p>' })).rejects.toMatchObject({ statusCode: 403, code: 'enterprise_mode', sent: false });
     await harness.runtime.poll();
     expect(harness.relayFake.relay.create).not.toHaveBeenCalled();
     expect(harness.relayFake.relay.states).not.toHaveBeenCalled();
+  });
+
+  it('tells a page that went out before sharing turned off from one that never did', async () => {
+    let available = true;
+    const harness = await createHarness({ available: () => available });
+    await harness.runtime.createGroup({ sessionId: 's', callId: 'sent', title: 'T', share: share({ recipients: ['A'] }) });
+    await harness.runtime.uploadDocument('s', 'sent', { html: '<p>A</p>' });
+    await harness.runtime.createGroup({ sessionId: 's', callId: 'never', title: 'T', share: share({ recipients: ['A'] }) });
+    await harness.runtime.createGroup({ sessionId: 's', callId: 'failed', title: 'T', share: share({ recipients: ['A'] }) });
+    harness.relayFake.failNext.add('create');
+    await harness.runtime.uploadDocument('s', 'failed', { html: '<p>A</p>' });
+    await harness.runtime.resendRecipient('s', 'sent', 'r1');
+    available = false;
+    await expect(harness.runtime.getGroup('s', 'failed')).rejects.toMatchObject({ statusCode: 403, code: 'enterprise_mode', sent: false });
+    await expect(harness.runtime.getGroup('s', 'sent')).rejects.toMatchObject({ statusCode: 403, code: 'enterprise_mode', sent: true });
+    await expect(harness.runtime.getGroup('s', 'never')).rejects.toMatchObject({ statusCode: 403, code: 'enterprise_mode', sent: false });
   });
 
   it('marks a share the relay reports expired, and an upload too late as expired', async () => {
@@ -345,6 +453,61 @@ describe('share pages runtime review fixes', () => {
     expect(await second.relayFake.answer(view.recipients[0].link, view.recipients[0].pin, { data: null, summary: '' })).toMatchObject({ html: '<p>stored</p>' });
   });
 
+  it('lists everyone still to answer across sessions, until they answer, are cancelled or dismissed', async () => {
+    const { runtime, relayFake, advance } = await createHarness();
+    await runtime.createGroup({ sessionId: 's1', callId: 'a', title: 'Schema', share: share() });
+    const a = await runtime.uploadDocument('s1', 'a', { html: '<p>A</p>' });
+    advance(60_000);
+    await runtime.createGroup({ sessionId: 's2', callId: 'b', title: 'Budget', share: share({ recipients: ['Olena'] }) });
+    const b = await runtime.uploadDocument('s2', 'b', { html: '<p>B</p>' });
+    await runtime.createGroup({ sessionId: 's2', callId: 'read', title: 'FYI', share: share({ recipients: ['Olena'], expectAnswer: false }) });
+    await runtime.uploadDocument('s2', 'read', { html: '<p>C</p>' });
+
+    const first = await runtime.listWaiting();
+    expect(first.pages.map(({ title, recipients }) => [title, recipients.map(({ label }) => label)])).toEqual([
+      ['Budget', ['Olena']],
+      ['Schema', ['Юля', 'Denis']],
+    ]);
+    expect(first.pages[1].recipients[0]).toMatchObject({ delivery: 'link', status: 'open', link: a.recipients[0].link, pin: a.recipients[0].pin });
+
+    await relayFake.answer(a.recipients[0].link, a.recipients[0].pin, { data: 1, summary: 'yes' });
+    await runtime.poll();
+    await runtime.cancelRecipient('s1', 'a', 'r2');
+    expect((await runtime.listWaiting()).pages.map(({ title }) => title)).toEqual(['Budget']);
+
+    advance(5 * 24 * 60 * 60_000);
+    const shareId = b.recipients[0].link.split('/p/')[1].split('#')[0];
+    relayFake.shares.get(shareId).status = 'expired';
+    await runtime.poll();
+    expect((await runtime.listWaiting()).pages[0].recipients[0]).toMatchObject({ label: 'Olena', status: 'expired' });
+    await expect(runtime.cancelRecipient('s2', 'b', 'r1')).rejects.toMatchObject({ statusCode: 409 });
+    await expect(runtime.dismissRecipient('s1', 'a', 'r1')).rejects.toMatchObject({ statusCode: 409 });
+    const dismissed = await runtime.dismissRecipient('s2', 'b', 'r1');
+    expect(dismissed.recipients[0].status).toBe('expired');
+    expect((await runtime.listWaiting()).pages).toEqual([]);
+  });
+
+  it('resends a new link and PIN with a fresh lifetime, withdrawing the old one unless it was answered', async () => {
+    const { runtime, relayFake, advance } = await createHarness();
+    await runtime.createGroup({ sessionId: 's', callId: 'again', title: 'T', share: share() });
+    const before = await runtime.uploadDocument('s', 'again', { html: '<p>A</p>' });
+    advance(60 * 60_000);
+
+    const after = await runtime.resendRecipient('s', 'again', 'r1');
+    const [old, fresh] = [before.recipients[0], after.recipients[0]];
+    expect(fresh.status).toBe('open');
+    expect(fresh.link).not.toBe(old.link);
+    expect(fresh.expiresAt).toBeGreaterThan(before.expiresAt);
+    expect(after.recipients[1].expiresAt).toBe(before.expiresAt);
+    const oldId = old.link.split('/p/')[1].split('#')[0];
+    expect(relayFake.shares.get(oldId)).toMatchObject({ status: 'cancelled', closed: true });
+    expect(await relayFake.answer(fresh.link, fresh.pin, { data: null, summary: '' })).toMatchObject({ html: '<p>A</p>' });
+
+    await relayFake.answer(after.recipients[1].link, after.recipients[1].pin, { data: 2, summary: 'no' });
+    await expect(runtime.resendRecipient('s', 'again', 'r2')).rejects.toMatchObject({ statusCode: 409 });
+    expect((await runtime.getGroup('s', 'again')).recipients[1].status).toBe('answered');
+  });
+
   it('refuses every card route once sharing is unavailable or its relay no longer allowed', async () => {
     let available = true;
     let allowed = true;
@@ -357,6 +520,7 @@ describe('share pages runtime review fixes', () => {
         () => runtime.getGroup('s', 'ent'),
         () => runtime.preview('s', 'ent'),
         () => runtime.cancelRecipient('s', 'ent', 'r1'),
+        () => runtime.resendRecipient('s', 'ent', 'r1'),
         () => runtime.uploadDocument('s', 'ent', { html: '<p>A</p>' }),
       ]) {
         await expect(call()).rejects.toMatchObject({ statusCode: 403, code: 'enterprise_mode' });

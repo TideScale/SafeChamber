@@ -1,9 +1,31 @@
 import type { Message, Part, Session, SessionStatus, UserMessage } from "@/lib/opencode/model"
+import { isSentMessage, noteSentMessage } from "@/lib/opencode/prompt-resend"
 
 export type OptimisticItem = {
   message: Message
   parts: Part[]
   admitted?: true
+}
+
+const localRows = new WeakMap<Message, "unechoed" | "echoed">()
+const queuedUntilEcho = new WeakSet<Message>()
+const heldAboveAnswer = new WeakSet<Message>()
+
+export const isUnechoedOptimistic = (message: Message): boolean => localRows.get(message) === "unechoed"
+
+export function queueUntilEcho(message: Message): void {
+  if (isUnechoedOptimistic(message)) queuedUntilEcho.add(message)
+}
+
+export function acknowledgeOptimisticEcho(message: Message): void {
+  if (isUnechoedOptimistic(message)) localRows.set(message, "echoed")
+}
+
+export function createOptimisticItem(message: Message, parts: Part[], status?: SessionStatus): OptimisticItem {
+  localRows.set(message, "unechoed")
+  noteSentMessage(message.id)
+  if (status && status.type !== "idle") queuedUntilEcho.add(message)
+  return { message, parts }
 }
 
 export const createOptimisticUserMessage = (
@@ -63,7 +85,7 @@ export const mergePendingInboxRecords = (
     if (existingIndex !== undefined) {
       const existing = messages[existingIndex]
       if (optimistic.get(info.id)?.message === existing && !isPendingInboxMessage(existing)) {
-        messages[existingIndex] = info
+        messages[existingIndex] = findAnswer(messages, existingIndex) >= 0 ? holdAboveAnswer(info) : info
         if (parts) part[info.id] = parts
         changed = true
       }
@@ -167,12 +189,17 @@ export const withoutEchoedOptimisticRecords = <S extends WindowState>(
   optimistic: ReadonlyMap<string, OptimisticItem>,
 ): S => {
   const messages = state.message[sessionID]
-  if (!messages || optimistic.size === 0) return state
-  const pageIDs = new Set(page.session.map((message) => message.id))
-  const kept = messages.filter((message) => (
-    !pageIDs.has(message.id) || optimistic.get(message.id)?.message !== message
-  ))
-  return kept.length === messages.length ? state : { ...state, message: { ...state.message, [sessionID]: kept } }
+  if (!messages || (optimistic.size === 0 && !messages.some((message) => localRows.has(message)))) return state
+  const pageByID = new Map(page.session.map((message) => [message.id, message]))
+  const kept: Message[] = []
+  for (const message of messages) {
+    const server = pageByID.get(message.id)
+    if (server && optimistic.get(message.id)?.message === message) continue
+    kept.push(server && !isPendingInboxMessage(message) && localRows.has(message) ? server : message)
+  }
+  return kept.length === messages.length && kept.every((message, index) => message === messages[index])
+    ? state
+    : { ...state, message: { ...state.message, [sessionID]: kept } }
 }
 
 export function confirmedOptimisticIDs(
@@ -189,6 +216,33 @@ export function confirmedOptimisticIDs(
   return confirmed
 }
 
+export const isAwaitingDelivery = (message: Message): boolean =>
+  isPendingInboxMessage(message) || (isUnechoedOptimistic(message) && queuedUntilEcho.has(message))
+
+const RECORDED_BEFORE_ADMISSION: ReadonlySet<Message["role"]> = new Set(["model-switched", "agent-switched", "location-switched", "system", "skill"])
+
+export function holdAboveAnswer<T extends Message>(message: T): T {
+  heldAboveAnswer.add(message)
+  return message
+}
+
+export const findAnswer = (messages: readonly Message[], index: number): number => {
+  const row = messages[index]
+  if (!isSentMessage(row.id) || queuedUntilEcho.has(row) || (isPendingInboxMessage(row) && !heldAboveAnswer.has(row))) return -1
+  for (let i = index + 1; i < messages.length; i++) {
+    const message = messages[i]
+    if (message.role === "assistant" || (message.role === "compaction" && message.reason === "auto")) return i
+    if (!RECORDED_BEFORE_ADMISSION.has(message.role) && !(message.role === "synthetic" && isSentMessage(message.id))) return -1
+  }
+  return -1
+}
+
+const pendingSuffixStart = (messages: readonly Message[]): number => {
+  let index = messages.length
+  while (index > 0 && isAwaitingDelivery(messages[index - 1])) index -= 1
+  return index
+}
+
 export function mergeMessages<T extends Message>(
   existingMessages: T[],
   incomingMessages: readonly T[],
@@ -202,7 +256,8 @@ export function mergeMessages<T extends Message>(
     ? 0
     : existingMessages.findIndex((item) => incomingIDs.has(item.id) && !movedIDs.has(item.id))
   const anchor = settledAnchor >= 0 ? settledAnchor : existingMessages.findIndex((item) => incomingIDs.has(item.id))
-  const index = anchor < 0 ? (placement === "head" ? 0 : existingMessages.length) : anchor
+  const admitted = incomingMessages.some((item) => !isAwaitingDelivery(item))
+  const index = anchor < 0 ? (placement === "head" ? 0 : admitted ? pendingSuffixStart(existingMessages) : existingMessages.length) : anchor
   const messages = [
     ...existingMessages.slice(0, index).filter((item) => !incomingIDs.has(item.id)),
     ...incomingMessages.map((item) => existingByID.get(item.id) ?? item),

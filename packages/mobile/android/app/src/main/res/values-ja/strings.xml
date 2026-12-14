@@ -3,6 +3,7 @@
     <string name="tile_new_session">新しいセッション</string>
     <string name="tile_new_session_description">新しい OpenChamber セッションを開始</string>
     <string name="shortcut_new_session">新しいセッション</string>
+    <string name="shortcut_waiting">自分待ち</string>
     <string name="shortcut_dictate">音声入力</string>
     <string name="sealed_push_channel_name">エージェントの更新</string>
     <string name="widget_usage_label">使用量</string>
@@ -12,4 +13,8 @@
     <string name="widget_open_to_sync">OpenChamber を開いて同期</string>
     <string name="widget_refresh">更新</string>
     <string name="widget_new_session">新しいセッション</string>
+    <string name="enrolment_push_title">この新しいデバイスを追加しますか？</string>
+    <string name="enrolment_push_body">%1$s をアカウントに追加しますか？</string>
+    <string name="page_push_title">新しいページ</string>
+    <string name="page_push_body">%1$s さんからページが届きました</string>
 </resources>

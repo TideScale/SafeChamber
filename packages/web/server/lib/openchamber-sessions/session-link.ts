@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { sourceControlProviderDescriptors } from '../source-control/provider-descriptors.js';
-import { buildLinkedIssuesPatch } from './session-linked-issues.js';
+import { buildLinkedIssuesPatch, withoutExtensionLinkOwner } from './session-linked-issues.js';
 import type { TrackerRegistry, TrackerImplementation } from '../trackers/tracker-contract.js';
 import type { LinkedIssuesPatch } from './session-linked-issues.js';
 import type { JsonValue } from '@opencode/client';
@@ -15,11 +15,12 @@ export interface LinkEntry {
   number?: number;
   provider?: string;
   identifier?: string;
+  instance?: string;
   thread?: 'change' | 'issue';
 }
 
 type LinkEntryResult = { entry: LinkEntry; error?: never } | { error: string; entry?: never };
-type MatchTrackerUrl = (url: string) => { provider: string; identifier: string } | null;
+type MatchTrackerUrl = (url: string) => { provider: string; identifier: string; instance?: string | null } | null;
 interface LinkMatchOptions {
   matchTrackerUrl?: MatchTrackerUrl | undefined;
 }
@@ -99,15 +100,18 @@ export const buildLinkEntry = (input: LinkRequest['link'], linkedAt: number, { m
   const tracked = matchTrackerUrl(url.toString());
   if (tracked) {
     const itemIdentifier = tracked.identifier.toUpperCase();
-    return { entry: {
-      id: `${tracked.provider}:${itemIdentifier}`,
+    const site = tracked.instance || null;
+    const entry: LinkEntry = {
+      id: site ? `${tracked.provider}:${itemIdentifier}@${site}` : `${tracked.provider}:${itemIdentifier}`,
       kind: trackerEntryKind(tracked.provider),
       provider: tracked.provider,
       identifier: itemIdentifier,
       title,
       url: url.toString(),
       linkedAt,
-    } };
+    };
+    if (site) entry.instance = site;
+    return { entry };
   }
 
   url.hash = '';
@@ -129,18 +133,24 @@ const linkMetadataSchema = z.looseObject({
   openchamber: z.looseObject({ linked_issues: z.array(z.unknown()).catch([]) }).catch({ linked_issues: [] }),
 }).catch({ openchamber: { linked_issues: [] } });
 
-const SNAPSHOT_KEYS = ['number', 'identifier', 'title', 'url', 'kind', 'thread'] as const;
+const SNAPSHOT_KEYS = ['number', 'identifier', 'instance', 'title', 'url', 'kind', 'thread'] as const;
 
 export const buildLinkPatch = (metadata: SessionMetadata | JsonValue | undefined, entry: LinkEntry): LinkedIssuesPatch | null => {
   const current = linkMetadataSchema.parse(metadata ?? {}).openchamber.linked_issues;
-  const index = current.findIndex((item) => linkedEntrySchema.safeParse(item).data?.id === entry.id);
+  const address = comparableUrl(entry.url);
+  const index = current.findIndex((item) => {
+    const stored = storedLinkSchema.safeParse(item);
+    if (!stored.success) return false;
+    if (stored.data.id === entry.id) return true;
+    return stored.data.url !== undefined && address !== null && comparableUrl(stored.data.url) === address;
+  });
   if (index === -1) return { openchamber: { linked_issues: [...current, entry] } };
 
   const existing = linkedEntrySchema.parse(current[index]);
   const refreshed = { ...existing, ...entry, linkedAt: existing.linkedAt ?? entry.linkedAt };
   if (SNAPSHOT_KEYS.every((key) => existing[key] === refreshed[key])) return null;
   const next = [...current];
-  next[index] = refreshed;
+  next[index] = withoutExtensionLinkOwner(refreshed);
   return { openchamber: { linked_issues: next } };
 };
 
@@ -154,8 +164,8 @@ const trackerUrlMatcher = async (trackers: TrackerRegistry | null) => {
   }
   return (url: string) => {
     for (const { provider, matchUrl } of matchers) {
-      const identifier = matchUrl(url);
-      if (identifier) return { provider, identifier };
+      const match = matchUrl(url);
+      if (match) return { provider, identifier: match.identifier, instance: match.instance ?? null };
     }
     return null;
   };
@@ -165,6 +175,7 @@ const storedLinkSchema = z.looseObject({
   id: z.string(),
   url: z.string().optional().catch(undefined),
   identifier: z.string().optional().catch(undefined),
+  instance: z.string().optional().catch(undefined),
   number: z.number().optional().catch(undefined),
   kind: z.string().optional().catch(undefined),
   title: z.string().optional().catch(undefined),

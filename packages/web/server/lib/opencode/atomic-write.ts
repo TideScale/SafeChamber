@@ -19,13 +19,20 @@ function resolveWriteTarget(filePath: string) {
   return target;
 }
 
-export function writeFileAtomic(filePath: string, content: string) {
-  const target = resolveWriteTarget(filePath);
-  const exists = fs.existsSync(target);
+export function writeFileAtomic(filePath: string, content: string, { requireAtomic = false, privateFile = false } = {}) {
+  writeTarget(resolveWriteTarget(filePath), content, { checkExisting: true, requireAtomic, privateFile });
+}
+
+export function writePrivateFileAtomic(filePath: string, content: string) {
+  writeTarget(filePath, content, { checkExisting: false, requireAtomic: true, privateFile: true });
+}
+
+function writeTarget(target: string, content: string, { checkExisting, requireAtomic, privateFile }: { checkExisting: boolean; requireAtomic: boolean; privateFile: boolean }) {
+  const exists = checkExisting && fs.existsSync(target);
   if (exists) {
     fs.accessSync(target, fs.constants.W_OK);
   }
-  const mode = exists ? fs.statSync(target).mode & 0o7777 : null;
+  const mode = privateFile ? 0o600 : exists ? fs.statSync(target).mode & 0o7777 : null;
   const tmp = `${target}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
     const fd = fs.openSync(tmp, 'wx', mode ?? 0o666);
@@ -41,7 +48,7 @@ export function writeFileAtomic(filePath: string, content: string) {
     try {
       fs.renameSync(tmp, target);
     } catch (error) {
-      if (!isTransientWindowsReplaceError(error)) {
+      if (requireAtomic || !isTransientWindowsReplaceError(error)) {
         throw error;
       }
       fs.copyFileSync(tmp, target);

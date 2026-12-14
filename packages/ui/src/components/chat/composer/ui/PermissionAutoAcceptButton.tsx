@@ -10,12 +10,14 @@ import type { PermissionMode } from '@/stores/utils/permissionAutoAccept';
 import { TooltipLabelWithShortcut } from '@/components/ui/action-toolbar';
 import { formatShortcutForDisplay, getEffectiveShortcutCombo } from '@/lib/shortcuts';
 import { useUIStore } from '@/stores/useUIStore';
+import { permissionModesLockLabelKey, type PermissionModesLock } from '@/stores/usePermissionHookStore';
 
 type PermissionAutoAcceptButtonProps = {
     footerIconButtonClass: string;
     iconSizeClass: string;
     isInteractive: boolean;
     permissionMode: PermissionMode;
+    modesLock?: PermissionModesLock | null;
     handlePermissionModeCycle: () => void;
     withTooltip?: boolean;
 };
@@ -34,11 +36,14 @@ export const PermissionAutoAcceptButton = React.memo(function PermissionAutoAcce
         iconSizeClass,
         isInteractive,
         permissionMode,
+        modesLock = null,
         handlePermissionModeCycle,
         withTooltip = false,
     } = props;
 
-    const label = permissionMode === 'safety'
+    const label = modesLock
+        ? t(permissionModesLockLabelKey(modesLock))
+        : permissionMode === 'safety'
         ? t('chat.chatInput.permissionMode.safety')
         : permissionMode === 'auto'
             ? t('chat.chatInput.permissionMode.auto')
@@ -52,7 +57,7 @@ export const PermissionAutoAcceptButton = React.memo(function PermissionAutoAcce
             className={cn(
                 footerIconButtonClass,
                 'rounded-md hover:bg-transparent',
-                !isInteractive && 'opacity-30',
+                (!isInteractive || Boolean(modesLock)) && 'opacity-30',
             )}
             onMouseDown={(event) => {
                 event.preventDefault();

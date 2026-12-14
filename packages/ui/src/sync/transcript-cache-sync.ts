@@ -1,12 +1,15 @@
 import type { StoreApi } from "zustand"
 import type { Message, Part } from "@/lib/opencode/model"
+import { historyPartImageBytes } from "@/lib/opencode/history-image"
 import { captureRuntimeInstance, getRuntimeKey } from "@/lib/runtime-switch"
 import { afterDelay } from "@/lib/timing/afterDelay"
 import { reportStartupContentReady } from "@/lib/startupContentSignal"
-import { isOpencodeNotFound } from "@/lib/opencode/client"
+import { isOpencodeNotFound, opencodeClient } from "@/lib/opencode/client"
+import { nodeIdOfLocation, upstreamRootDirectory } from "@/lib/locations/location"
+import { resolveGlobalSessionDirectory, useGlobalSessionsStore } from "@/stores/useGlobalSessionsStore"
 import { isLocationNotFoundError } from "@/lib/opencode/location-errors"
 import type { DirectoryStore } from "./child-store"
-import { isPendingInboxMessage } from "./optimistic"
+import { isPendingInboxMessage, isUnechoedOptimistic } from "./optimistic"
 import { getInitialPageSize } from "./session-message-loader"
 import {
   type CachedTranscriptRecord,
@@ -53,7 +56,7 @@ async function seedFromCache({ store, loader, target, isCurrent }: SeedRequest):
 }
 
 const isSettled = (message: Message): boolean => {
-  if (isPendingInboxMessage(message)) return false
+  if (isPendingInboxMessage(message) || isUnechoedOptimistic(message)) return false
   if (message.role === "assistant") return message.time.completed !== undefined
   if (message.role === "shell") return message.status !== "running"
   if (message.role === "compaction") return message.status !== "running"
@@ -68,20 +71,34 @@ const lastConversationRole = (messages: readonly Message[]): Message["role"] | u
   return undefined
 }
 
-const tailStart = (messages: readonly Message[], turns: number, records: number): number => {
+const tailStart = (messages: readonly Message[], turns: number, records: number): number | null => {
   const floor = Math.max(0, messages.length - CACHED_MAX_RECORDS)
-  let start = Math.max(floor, messages.length - records)
+  const recordFloor = records > 0 ? Math.max(floor, messages.length - records) : messages.length
+  let promptStart = -1
   let prompts = 0
   for (let index = messages.length - 1; index >= floor; index -= 1) {
     if (messages[index].role !== "user") continue
+    promptStart = index
     prompts += 1
-    if (prompts >= turns) {
-      start = Math.min(start, index)
-      break
-    }
+    if (prompts >= turns && index <= recordFloor) break
   }
+  if (promptStart < 0) return null
+  let start = promptStart
   while (start > 0 && messages[start - 1].role === "synthetic") start -= 1
   return start
+}
+
+const fitsTranscriptCache = (records: readonly CachedTranscriptRecord[]): boolean => {
+  let attachmentChars = 0
+  let binaryBytes = 0
+  for (const { parts } of records) {
+    for (const part of parts) {
+      if (part.type === "file") attachmentChars += part.url?.length ?? 0
+      binaryBytes += historyPartImageBytes(part)
+      if (attachmentChars + binaryBytes > CACHED_MAX_CHARS) return false
+    }
+  }
+  return JSON.stringify(records).length + binaryBytes <= CACHED_MAX_CHARS
 }
 
 export function buildCachedTranscript(
@@ -93,8 +110,10 @@ export function buildCachedTranscript(
   if ((status && status !== "idle") || lastConversationRole(messages) !== "assistant" || !messages.every(isSettled)) return "unsettled"
   const firstPage = getInitialPageSize()
   for (let turns = CACHED_USER_TURNS; turns >= 1; turns = turns === 1 ? 0 : Math.ceil(turns / 2)) {
-    const records = messages.slice(tailStart(messages, turns, turns === CACHED_USER_TURNS ? firstPage : 0)).map((info) => ({ info, parts: state.part[info.id] ?? [] }))
-    if (JSON.stringify(records).length <= CACHED_MAX_CHARS) return records
+    const start = tailStart(messages, turns, turns === CACHED_USER_TURNS ? firstPage : 0)
+    if (start === null) return "too-large"
+    const records = messages.slice(start).map((info) => ({ info, parts: state.part[info.id] ?? [] }))
+    if (fitsTranscriptCache(records)) return records
   }
   return "too-large"
 }
@@ -156,24 +175,42 @@ export function settleSessionRead(read: SessionRead, attempt = 0): void {
     const { status, error } = read.loader.getSnapshot(read.target)
     if (status !== "error") return
     if (isOpencodeNotFound(error) && !isLocationNotFoundError(error ?? undefined)) {
-      read.onMissing({ runtimeKey: read.runtimeKey, directory: read.target.directory, sessionId: read.target.sessionID })
+      const { directory, sessionID } = read.target
+      const node = nodeIdOfLocation(directory)
+      const isCurrent = captureRuntimeInstance()
+      const confirm = () => {
+        const owner = useGlobalSessionsStore.getState().entityById.get(sessionID)
+        if (isCurrent() && (!owner || resolveGlobalSessionDirectory(owner) === directory)) {
+          read.onMissing({ runtimeKey: read.runtimeKey, directory, sessionId: sessionID })
+        }
+      }
+      if (node) {
+        void opencodeClient.getSession(sessionID, upstreamRootDirectory(`node:${node}`)).catch((detailError: Error) => {
+          if (isOpencodeNotFound(detailError) && !isLocationNotFoundError(detailError)) confirm()
+          else if (isCurrent()) scheduleReadRetry(read, attempt)
+        })
+      } else confirm()
       return
     }
-    const delay = READ_RETRY_DELAYS_MS[attempt]
-    if (delay === undefined || !showsCachedRows(read)) return
-    const key = `${read.runtimeKey}\n${read.target.directory}\n${read.target.sessionID}`
-    pendingReadRetries.get(key)?.()
-    let cancelled = false
-    const cancelTimer = (read.schedule ?? afterDelay)(delay, () => {
-      if (cancelled) return
-      pendingReadRetries.delete(key)
-      if (getRuntimeKey() !== read.runtimeKey || !showsCachedRows(read)) return
-      void read.loader.ensure(read.target, { force: true, reason: "navigation" }).then(() => settleSessionRead(read, attempt + 1))
-    })
-    pendingReadRetries.set(key, () => {
-      cancelled = true
-      cancelTimer?.()
-    })
+    scheduleReadRetry(read, attempt)
+  })
+}
+
+function scheduleReadRetry(read: SessionRead, attempt: number): void {
+  const delay = READ_RETRY_DELAYS_MS[attempt]
+  if (delay === undefined || !showsCachedRows(read)) return
+  const key = `${read.runtimeKey}\n${read.target.directory}\n${read.target.sessionID}`
+  pendingReadRetries.get(key)?.()
+  let cancelled = false
+  const cancelTimer = (read.schedule ?? afterDelay)(delay, () => {
+    if (cancelled) return
+    pendingReadRetries.delete(key)
+    if (getRuntimeKey() !== read.runtimeKey || !showsCachedRows(read)) return
+    void read.loader.ensure(read.target, { force: true, reason: "navigation" }).then(() => settleSessionRead(read, attempt + 1))
+  })
+  pendingReadRetries.set(key, () => {
+    cancelled = true
+    cancelTimer?.()
   })
 }
 

@@ -131,11 +131,13 @@ test('a title mark stands right before the title on the first line, with or with
   const titleMark = <span data-title-mark />;
   for (const overrides of [{ titleMark }, { titleMark, branchLabel: 'main', marks: <span data-mark /> }]) {
     await act(async () => renderRow(false, false, overrides));
-    const mark = document.querySelector('[data-title-mark]');
-    expect(mark?.parentElement?.className).toContain('h-5');
-    expect(mark?.nextElementSibling?.textContent).toBe(title);
-    // The title starts after the mark, so its hover fade moves in by the mark and the gap.
-    expect(mark?.nextElementSibling?.className).toContain('[--oc-actions-inset:1.125rem]');
+    // The mark sits in a column as wide as the second line's project mark, so both marks share one axis.
+    const column = document.querySelector('[data-title-mark]')?.parentElement;
+    expect(column?.className).toContain('size-3');
+    expect(column?.parentElement?.className).toContain('h-5');
+    expect(column?.nextElementSibling?.textContent).toBe(title);
+    // The title starts after the column, so its hover fade moves in by the column and the gap.
+    expect(column?.nextElementSibling?.className).toContain('[--oc-actions-inset:1rem]');
     expect(document.querySelectorAll('[data-title-mark]')).toHaveLength(1);
   }
   // A title mark alone opens no second line.
@@ -143,25 +145,20 @@ test('a title mark stands right before the title on the first line, with or with
   expect(document.querySelector('.h-4')).toBeNull();
 });
 
-test('a branch name opens its line without an icon, and the chevron sits over it on hover', async () => {
+test('a branch name opens its line without an icon, and the chevron takes its own place before it', async () => {
   const toggle = <button data-toggle>Expand</button>;
   for (const withProject of [false, true]) {
     await act(async () => renderRow(false, withProject, { branchLabel: 'main' }));
     expect(document.querySelector('[href="#oc-git-branch"]')).toBeNull();
   }
-  // Pointer layouts: the chevron overlays the name's start, which fades under it.
-  await act(async () => renderRow(false, false, { branchLabel: 'main', leadToggle: toggle, leadMaskClassName: 'mask-on-hover' }));
-  const name = Array.from(document.querySelectorAll('span')).find((node) => node.textContent === 'main');
-  expect(name?.className).toContain('mask-on-hover');
-  expect(document.querySelector('[data-toggle]')?.parentElement?.className).toContain('absolute');
-  // Touch layouts show the chevron always, so it takes its own place before the name.
+  // The chevron is in the line's flow, so the whole name stays readable after it.
   await act(async () => renderRow(false, false, { branchLabel: 'main', leadToggle: toggle }));
-  expect(Array.from(document.querySelectorAll('span')).find((node) => node.textContent === 'main')?.className).not.toContain('mask-on-hover');
-  expect(document.querySelector('[data-toggle]')?.parentElement?.className).not.toContain('absolute');
-  // A space keeps its mark, and the chevron stands on it.
-  await act(async () => renderRow(false, false, { branchLabel: 'Fix login', spaceMark: 'Space', leadToggle: toggle, leadMaskClassName: 'mask-on-hover' }));
-  expect(document.querySelector('[href="#oc-instance"]')).not.toBeNull();
-  expect(Array.from(document.querySelectorAll('span')).find((node) => node.textContent === 'Fix login')?.className).not.toContain('mask-on-hover');
+  const slot = document.querySelector('[data-toggle]')?.parentElement;
+  expect(slot?.className).not.toContain('absolute');
+  expect(slot?.nextElementSibling?.textContent).toBe('main');
+  // A space's mark shares the chevron's place.
+  await act(async () => renderRow(false, false, { branchLabel: 'Fix login', placeMark: { place: 'space', label: 'Space' }, leadToggle: toggle }));
+  expect(document.querySelector('[data-toggle]')?.parentElement?.querySelector('[href="#oc-instance"]')).not.toBeNull();
 });
 
 test('a zone row prints its project name once there are several projects, and the name gives way before the branch', async () => {
@@ -193,7 +190,7 @@ test('a zone row prints its project name once there are several projects, and th
     // No dot with nothing after the name, or before what brings its own icon.
     await act(async () => renderRow(false, true, { project: named }));
     expect(secondLine()?.textContent).toBe('openchamber-website');
-    await act(async () => renderRow(false, true, { project: named, branchLabel: 'Fix login', spaceMark: 'Space' }));
+    await act(async () => renderRow(false, true, { project: named, branchLabel: 'Fix login', placeMark: { place: 'space', label: 'Space' } }));
     expect(secondLine()?.textContent).toBe('openchamber-websiteFix login');
 
     // Under its project header a row names no project.

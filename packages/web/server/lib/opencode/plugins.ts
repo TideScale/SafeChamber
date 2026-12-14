@@ -422,12 +422,15 @@ function createPluginEntry(entry: PluginInput, workingDirectory?: string | null)
   writeConfig(config, targetPath);
 }
 
-function updatePluginEntry(id: string, updates: PluginInput | null | undefined, workingDirectory?: string | null) {
+function updatePluginEntry(id: string, updates: PluginInput | null | undefined, workingDirectory?: string | null, paired = false) {
   const target = getPluginTarget(id, workingDirectory);
   if (!target) {
     throw codedError('Plugin entry not found', 'NOT_FOUND');
   }
   const existing = parsePluginRaw(target.plugin[target.index]);
+  if (paired && existing.options !== undefined && (updates?.options !== undefined || (updates?.spec !== undefined && updates.spec !== existing.spec))) {
+    throw codedError('Edit this plugin on the machine that stores its options.', 'STORED_OPTIONS');
+  }
   let nextSpec = updates?.spec === undefined ? existing.spec : validatePluginSpec(updates.spec);
   if (nextSpec !== existing.spec) nextSpec = requireLoadablePluginSpec(nextSpec);
   const nextOptions = updates?.options === undefined ? existing.options : updates.options;
@@ -445,6 +448,46 @@ function deletePluginEntry(id: string, workingDirectory?: string | null) {
     delete target.source.config[PLUGIN_SECTION.v2];
   }
   writeConfig(target.source.config, target.source.filePath);
+}
+
+const syncPluginSources = (configDir: string) => ['opencode.json', 'opencode.jsonc'].flatMap((name) => {
+  const file = path.join(configDir, name);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return [];
+  if (!stat.isFile()) throw new Error('OpenCode configuration is not a regular file');
+  const config = readConfigFile(file);
+  const entries = readPluginList(config);
+  let count = 0;
+  for (const section of [PLUGIN_SECTION.v1, PLUGIN_SECTION.v2]) {
+    const value = config[section];
+    if (value === undefined) continue;
+    if (!Array.isArray(value)) throw new Error('Invalid global plugin list');
+    count += value.length;
+  }
+  if (entries.length !== count) throw new Error('Invalid global plugin entry');
+  return [{ file, config, entries }];
+});
+
+export function readSyncPluginEntries(configDir: string) {
+  return syncPluginSources(configDir).flatMap(({ entries }) => entries.map(({ entry }) => entry));
+}
+
+export function importSyncPluginEntry(configDir: string, spec: string, mutate: (current: ReturnType<typeof readSyncPluginEntries>[number] | undefined) => 'put' | 'delete' | undefined) {
+  const sources = syncPluginSources(configDir);
+  const matched = sources.flatMap((source) => source.entries.filter(({ entry }) => entry.package === spec).map(({ entry }) => ({ source, entry })));
+  const current = matched.find(({ entry }) => entry.options)?.entry ?? matched[0]?.entry;
+  const operation = mutate(current);
+  if (operation === 'delete' && current) {
+    for (const target of new Set(matched.map(({ source }) => source))) {
+      target.config[PLUGIN_SECTION.v2] = pluginArrayForWrite(target.config).filter((raw) => toPluginEntity(raw)?.package !== spec);
+      writeConfig(target.config, target.file);
+    }
+  }
+  if (operation === 'put' && !current) {
+    const target = sources.find((source) => source.entries.length > 0) ?? sources[0] ?? { file: path.join(configDir, 'opencode.json'), config: {} };
+    pluginArrayForWrite(target.config).push(serializePluginEntry({ spec: requireLoadablePluginSpec(spec) }));
+    writeConfig(target.config, target.file);
+  }
 }
 
 function recordPluginSwitch(switchStore: PluginSwitchStore, resource: string, enabled: boolean, workingDirectory?: string | null) {

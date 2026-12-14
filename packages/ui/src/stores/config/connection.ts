@@ -7,7 +7,7 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { fromDirectoryKey, normalizeConfigPath as resolveConfigDirectory, toDirectoryKey } from './directories';
 import { resolveProjectDirectory } from './worktreeProjects';
 import { isChatDraftOpen, getFallbackProjectDirectory } from './projectDefaults';
-import { isSpaceDirectory } from '@/lib/spaces/space-route';
+import { traitsOf } from '@/lib/locations/traits';
 import { resolveProjectForSessionDirectory } from '@/lib/projectResolution';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useSessionUIStore } from '@/sync/session-ui-store';
@@ -16,6 +16,7 @@ import { hydrateConfigCatalogFromCache } from './catalogHydration';
 import { _agentsLoadErrors } from './projectErrors';
 import { isOpenCodeTrustPending } from '@/lib/opencodeTrust';
 import { isLocationNotFoundError } from '@/lib/opencode/location-errors';
+import { getWorktreeBootstrapState } from '@/lib/worktrees/worktreeBootstrap';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const CONNECTION_PROBE_TIMEOUT_MS = 800;
@@ -154,7 +155,7 @@ export const createConfigConnection: ConfigSlice<'probeConnection' | 'checkConne
                 const initialDirectory = opencodeClient.getDirectory()
                     ?? useDirectoryStore.getState().currentDirectory
                     ?? fromDirectoryKey(get().activeDirectoryKey);
-                const resolvedProject = isSpaceDirectory(initialDirectory) ? null : resolveProjectForSessionDirectory(
+                const resolvedProject = traitsOf(initialDirectory).foreignDisk ? null : resolveProjectForSessionDirectory(
                     useProjectsStore.getState().projects,
                     useSessionUIStore.getState().availableWorktreesByProject,
                     initialDirectory ?? null,
@@ -206,6 +207,8 @@ export const createConfigConnection: ConfigSlice<'probeConnection' | 'checkConne
                         markStartupTrace('initializeApp:projectConfigInvalid', { configDirectoryKey, name: configError.name });
                     } else if (awaitsTrust) {
                         markStartupTrace('initializeApp:projectAwaitsTrust', { configDirectoryKey });
+                    } else if (getWorktreeBootstrapState(configDirectory)?.status === 'failed') {
+                        markStartupTrace('initializeApp:worktreeSetupFailed', { configDirectoryKey });
                     } else if (isLocationNotFoundError(agentsError)
                         || await opencodeClient.getDirectoryAvailability(configDirectory) === 'missing') {
                         if (!isConfigRuntimeContextCurrent(runtimeContext)) return;

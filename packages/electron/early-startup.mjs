@@ -7,9 +7,12 @@ import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createShellEnvironmentLoader } from './shell-environment.mjs';
+import { savedWindowBoundsAreNormal } from './window-state.mjs';
 import { isSplashColor } from './remote-page-policy.mjs';
+import { shouldUseLinuxTransparency } from './linux-window-transparency.mjs';
 import { clearAppImageArgv0FromProcessEnv } from '@openchamber/web/server/lib/inherited-env.js';
 import { WINDOWS_REGISTRY_PATH_KEYS, expandWindowsEnvReferences, parseWindowsRegistryPath, windowsRegistryPathQuery } from '@openchamber/web/server/lib/opencode/windows-registry-path.js';
+import { parseJsonFileText } from '@openchamber/web/server/lib/shared/json-values.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const isDev = process.env.OPENCHAMBER_ELECTRON_DEV === '1' || !app.isPackaged;
@@ -83,7 +86,7 @@ export const settingsFilePath = () => {
 
 const readJsonFile = (filePath) => {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parseJsonFileText(fs.readFileSync(filePath, 'utf8'));
   } catch (error) {
     if (error && error.code === 'ENOENT') return {};
     console.warn('[electron] failed to read JSON file', filePath, error);
@@ -144,7 +147,7 @@ const readWindowState = () => {
   return stateValue && typeof stateValue === 'object' ? stateValue : null;
 };
 
-export const clampWindowBoundsToVisibleWorkArea = (bounds) => {
+const clampWindowBoundsToVisibleWorkArea = (bounds, displayBounds = bounds) => {
   const width = Math.max(MIN_RESTORE_WINDOW_WIDTH, Math.round(Number(bounds?.width) || 0));
   const height = Math.max(MIN_RESTORE_WINDOW_HEIGHT, Math.round(Number(bounds?.height) || 0));
   const x = Math.round(Number(bounds?.x));
@@ -155,7 +158,12 @@ export const clampWindowBoundsToVisibleWorkArea = (bounds) => {
   }
 
   try {
-    const display = screen.getDisplayMatching({ x, y, width, height }) || screen.getPrimaryDisplay();
+    const display = screen.getDisplayMatching(displayBounds === bounds ? { x, y, width, height } : {
+      x,
+      y,
+      width: Math.max(1, Math.round(Number(displayBounds.width) || 0)),
+      height: Math.max(1, Math.round(Number(displayBounds.height) || 0)),
+    }) || screen.getPrimaryDisplay();
     const workArea = display.workArea;
     const clampedWidth = Math.min(width, Math.max(MIN_WINDOW_WIDTH, workArea.width));
     const clampedHeight = Math.min(height, Math.max(MIN_WINDOW_HEIGHT, workArea.height));
@@ -254,16 +262,28 @@ const buildStartupSplashHtml = () => {
 };
 
 
+export const resolveRestoredWindowBounds = (saved) => {
+  if (!saved || typeof saved.width !== 'number' || typeof saved.height !== 'number') return null;
+  if (savedWindowBoundsAreNormal(saved)) return clampWindowBoundsToVisibleWorkArea(saved);
+
+  const fallback = { width: DEFAULT_WINDOW_WIDTH, height: DEFAULT_WINDOW_HEIGHT };
+  if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+    fallback.x = saved.x;
+    fallback.y = saved.y;
+  }
+  return clampWindowBoundsToVisibleWorkArea(fallback, saved);
+};
+
 export const resolveMainWindowBounds = () => {
   const saved = readWindowState();
-  const useSaved = Boolean(saved && typeof saved.width === 'number' && typeof saved.height === 'number');
   return {
-    bounds: useSaved ? clampWindowBoundsToVisibleWorkArea(saved) : null,
-    maximized: useSaved && saved.maximized === true,
+    bounds: resolveRestoredWindowBounds(saved),
+    maximized: saved?.maximized === true,
   };
 };
 
 export const resolveSplashBackgroundColor = (themeSource = nativeTheme.themeSource) => {
+  if (usesTransparentWindow()) return '#00000000';
   const settings = readSettingsRoot();
   const dark = themeSource === 'dark' || (themeSource !== 'light' && nativeTheme.shouldUseDarkColors);
   return dark
@@ -276,7 +296,7 @@ export const isMacMenuBarEnabled = () => (
 );
 
 export const resolvePreloadPath = () => (
-  isDev ? path.join(__dirname, 'preload.mjs') : path.join(app.getAppPath(), 'preload.mjs')
+  isDev ? path.join(__dirname, 'preload.cjs') : path.join(app.getAppPath(), 'preload.cjs')
 );
 
 export const resolveBrowserPanelPreloadPath = () => (
@@ -295,9 +315,11 @@ export const buildRendererAdditionalArguments = ({
   requestHeaders = {},
   bootOutcome = null,
   relayHostId = '',
+  runtimeKey = '',
   explicitRuntime = false,
   trayEnabled = isMacMenuBarEnabled(),
   nativeFrame = usesLinuxNativeFrame(),
+  transparentWindow = usesTransparentWindow(),
 } = {}) => [
   `--openchamber-local-origin=${localOrigin}`,
   `--openchamber-dev-ui-origin=${devUiOrigin}`,
@@ -309,20 +331,37 @@ export const buildRendererAdditionalArguments = ({
   `--openchamber-tray-enabled=${trayEnabled ? '1' : '0'}`,
   `--openchamber-boot-outcome=${JSON.stringify(bootOutcome)}`,
   `--openchamber-relay-host-id=${relayHostId}`,
+  `--openchamber-runtime-key=${runtimeKey}`,
   `--openchamber-explicit-runtime=${explicitRuntime ? '1' : '0'}`,
   `--openchamber-native-frame=${nativeFrame ? '1' : '0'}`,
+  `--openchamber-transparent-window=${transparentWindow ? '1' : '0'}`,
 ];
 
-export const usesLinuxNativeFrame = () => (
+const usesLinuxNativeFrame = () => (
   process.platform === 'linux' && readSettingsRoot().desktopLinuxNativeFrame === true
 );
 
-export const usesFramelessChrome = () => (
+const usesFramelessChrome = () => (
   process.platform === 'win32' || (process.platform === 'linux' && !usesLinuxNativeFrame())
 );
 
-export const buildMainWindowOptions = ({ bounds, backgroundColor, additionalArguments }) => {
+const usesTransparentWindow = () => shouldUseLinuxTransparency({
+  platform: process.platform,
+  frameless: usesFramelessChrome(),
+  requested: process.env.OPENCHAMBER_TRANSPARENT_WINDOW,
+});
+
+export const buildWindowChromeOptions = () => {
   const usesCustomTitleBar = process.platform === 'darwin' || usesFramelessChrome();
+  return {
+    transparent: usesTransparentWindow(),
+    frame: usesLinuxNativeFrame(),
+    autoHideMenuBar: process.platform !== 'darwin',
+    titleBarStyle: usesCustomTitleBar ? 'hidden' : 'default',
+  };
+};
+
+export const buildMainWindowOptions = ({ bounds, backgroundColor, additionalArguments }) => {
   const options = {
     title: 'OpenChamber',
     width: bounds?.width ?? DEFAULT_WINDOW_WIDTH,
@@ -332,9 +371,7 @@ export const buildMainWindowOptions = ({ bounds, backgroundColor, additionalArgu
     icon: getWindowIconPath(),
     show: false,
     backgroundColor,
-    frame: usesLinuxNativeFrame(),
-    autoHideMenuBar: process.platform !== 'darwin',
-    titleBarStyle: usesCustomTitleBar ? 'hidden' : 'default',
+    ...buildWindowChromeOptions(),
     titleBarOverlay: false,
     trafficLightPosition: process.platform === 'darwin' ? macTrafficLightPosition() : undefined,
     acceptFirstMouse: true,
@@ -345,7 +382,7 @@ export const buildMainWindowOptions = ({ bounds, backgroundColor, additionalArgu
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
-      sandbox: false,
+      sandbox: true,
     },
   };
   if (Number.isFinite(bounds?.x) && Number.isFinite(bounds?.y)) {
