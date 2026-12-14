@@ -123,6 +123,9 @@ RUN cat > /home/openchamber/dind-entrypoint.sh <<'SCRIPT'
 #!/bin/sh
 set -eu
 
+sudo killall -9 dockerd containerd 2>/dev/null
+sudo rm -f /var/run/docker.pid /var/run/docker.sock
+
 sudo dockerd \
   --host=unix:///var/run/docker.sock \
   --storage-driver="vfs" \

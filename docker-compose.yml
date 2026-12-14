@@ -9,7 +9,7 @@ services:
     # build:
     #   context: .
     #   dockerfile: Dockerfile
-    container_name: openchamber
+    container_name: openchamber_legacy
     # >>> docker-in-docker (sysbox): Sysbox system container. `sysbox-runc`
     # must be installed and registered as a runtime on the host. Sysbox gives
     # the container its own user namespace, so the inner Docker daemon (and the
